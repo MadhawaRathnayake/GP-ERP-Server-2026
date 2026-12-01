@@ -31,6 +31,7 @@ beforeAll(async () => {
       draftNumber: `TEST-${stamp}-draft`,
       invoiceNumber: `TEST-${stamp}`,
       status: "finalized",
+      salesOrderId: (await db.salesOrder.create({ data: {} })).id,
       customerId,
       salesManagerId: user.id,
       dueDate: new Date(),
@@ -40,8 +41,10 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  const orders = await db.salesOrder.findMany({ where: { invoices: { some: { customerId } } }, select: { id: true } })
   await db.deliveryNote.deleteMany({ where: { invoice: { customerId } } })
   await db.invoice.deleteMany({ where: { customerId } })
+  await db.salesOrder.deleteMany({ where: { id: { in: orders.map((o) => o.id) } } })
   await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
   await restoreVerifiers()
   await restoreIssuers()

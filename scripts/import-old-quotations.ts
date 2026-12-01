@@ -79,6 +79,8 @@ const oidTime = (id: OldId) => new Date(parseInt(id.$oid.slice(0, 8), 16) * 1000
 const text = (v: string | null | undefined) => v?.trim() || null
 const letters = (v: string | null | undefined) => (v ?? "").toLowerCase().replace(/[^a-z]/g, "")
 const lastDigits = (v: string) => v.replace(/\D/g, "").slice(-9)
+// The number next_sales_order_number() gives order n (20261123090000_sales_orders).
+const salesOrderNumber = (n: number) => `GPSO-${String(n).padStart(7, "0")}`
 const csv = (rows: Record<string, unknown>[]) =>
   rows.length === 0
     ? ""
@@ -144,7 +146,8 @@ const oldQuotations = lines<OldQuotation>("quotations.json").sort(
 )
 
 type Line = LinePricing & LineAmounts & { lineNo: number; productId: string; description: string; unitCost: Prisma.Decimal }
-type Converted = { quotation: Prisma.QuotationCreateManyInput; items: Line[] }
+// salesOrderId is given when writing: each quotation starts its own order.
+type Converted = { quotation: Omit<Prisma.QuotationCreateManyInput, "salesOrderId">; items: Line[] }
 const converted: Converted[] = []
 
 for (const q of oldQuotations) {
@@ -302,11 +305,18 @@ if (mode !== "report") {
     await db.$transaction(
       async (tx) => {
         if ((await tx.quotation.count()) > 0) throw new Error("Quotation already has rows; this script only fills an empty table.")
-        const quotations = converted.map((c, i) => ({ ...c.quotation, id: i + 1 }))
+        if ((await tx.salesOrder.count()) > 0) throw new Error("SalesOrder already has rows; this script only fills an empty table.")
+        const quotations = converted.map((c, i) => ({ ...c.quotation, id: i + 1, salesOrderId: i + 1 }))
+        // Each quotation starts a sales order, made by whoever made the quotation, when they made it.
+        await tx.salesOrder.createMany({
+          data: quotations.map((q) => ({ id: q.salesOrderId, orderNumber: salesOrderNumber(q.salesOrderId), createdBy: q.createdBy, createdAt: q.createdAt })),
+        })
         let itemId = 0
         const items = converted.flatMap((c, i) => c.items.map((item) => ({ ...item, id: ++itemId, quotationId: i + 1, createdBy: c.quotation.createdBy, createdAt: c.quotation.createdAt })))
         await tx.quotation.createMany({ data: quotations })
         await tx.quotationItem.createMany({ data: items })
+        await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"SalesOrder"', 'id'), ${Math.max(quotations.length, 1)}, ${quotations.length > 0})`)
+        await tx.$executeRawUnsafe(`SELECT setval('sales_order_number_seq', ${Math.max(quotations.length, 1)}, ${quotations.length > 0})`)
         await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"Quotation"', 'id'), ${Math.max(quotations.length, 1)}, ${quotations.length > 0})`)
         await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"QuotationItem"', 'id'), ${Math.max(items.length, 1)}, ${items.length > 0})`)
         // New quotations continue after the old system's last number.

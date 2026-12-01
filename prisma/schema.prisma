@@ -134,6 +134,8 @@ model User {
   salesPersonCustomers             Customer[]                      @relation("CustomerSalesPerson")
   createdSuppliers                 Supplier[]                      @relation("SupplierCreatedBy")
   modifiedSuppliers                Supplier[]                      @relation("SupplierModifiedBy")
+  createdSalesOrders               SalesOrder[]                    @relation("SalesOrderCreatedBy")
+  modifiedSalesOrders              SalesOrder[]                    @relation("SalesOrderModifiedBy")
   salesManagerQuotations           Quotation[]                     @relation("QuotationSalesManager")
   confirmedQuotations              Quotation[]                     @relation("QuotationConfirmedBy")
   createdQuotations                Quotation[]                     @relation("QuotationCreatedBy")
@@ -646,6 +648,30 @@ model Supplier {
   @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "Supplier_email_trgm_idx")
 }
 
+// ─── Sales orders ─────────────────────────────────────────────────────────────────
+
+// One sale from its first document to its last: a quotation and the invoices made from it (the cancelled ones are its
+// history; at most one isn't cancelled, index "Invoice_salesOrderId_live_key"), or a direct invoice. Made in the same
+// transaction as its first document. It holds only its number: statuses, dates, people and totals stay on the
+// documents, and modules/sales-orders works the order's stage out from them. Never deleted itself; an order whose
+// quotation is deleted is left out of the overview.
+// Hand-written SQL (20261123090000_sales_orders): next_sales_order_number() and the backfill of existing documents.
+model SalesOrder {
+  id          Int        @id @default(autoincrement())
+  orderNumber String     @unique @default(dbgenerated("next_sales_order_number()")) // GPSO-0000001; never derived from id
+  quotation   Quotation?
+  invoices    Invoice[]
+  creator     User?      @relation("SalesOrderCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy   String?
+  createdAt   DateTime   @default(now()) @db.Timestamptz(3)
+  modifier    User?      @relation("SalesOrderModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy  String?
+  modifiedAt  DateTime?  @db.Timestamptz(3)
+  isDeleted   Boolean    @default(false)
+
+  @@index([orderNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "SalesOrder_orderNumber_trgm_idx") // overview searches (`contains`)
+}
+
 // ─── Quotations ───────────────────────────────────────────────────────────────────
 
 // active (every saved quotation) → cancelled | creditConfirmed | paymentConfirmed, set by users; cancelling a confirmed
@@ -695,6 +721,8 @@ enum SalesDocumentType {
 model Quotation {
   id                  Int               @id @default(autoincrement())
   quotationNumber     String            @unique @default(dbgenerated("next_quotation_number()")) // GPQ-0000001, next_quotation_number(); never derived from id
+  salesOrderId        Int               @unique // the order it starts
+  salesOrder          SalesOrder        @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
   customerId          String
   customer            Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesManagerId      String
@@ -742,6 +770,7 @@ model Quotation {
   @@index([oldInvoiceId])
   @@index([oldSerialItemId])
   @@index([confirmedById])
+  @@index([quotationNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Quotation_quotationNumber_trgm_idx") // overview searches (`contains`)
 }
 
 // One product line of a quotation. description, unitPrice, unitCost and taxRate are copied from the product and
@@ -808,7 +837,8 @@ enum InvoicePaymentMethod {
 // Quotation's: sums of the non-deleted lines, or the service charge plus VAT, always worked out by the server.
 // Hand-written SQL (20261106090000_invoices): the CHECKs "Invoice_type_fields_check", "Invoice_service_charge_check",
 // "Invoice_payment_details_check" and "Invoice_number_check", and the partial unique index
-// "Invoice_quotationId_live_key" (one invoice that isn't cancelled per quotation).
+// "Invoice_quotationId_live_key" (one invoice that isn't cancelled per quotation); "Invoice_salesOrderId_live_key"
+// (20261123090000_sales_orders: the same per order).
 // NOT BUILT YET: as on Quotation, repairReceiveNoteId and troubleshootId are plain text with no foreign key.
 model Invoice {
   id                    Int                   @id @default(autoincrement())
@@ -818,6 +848,8 @@ model Invoice {
   quotationId           Int?
   quotation             Quotation?            @relation(fields: [quotationId], references: [id], onDelete: Restrict)
   quotationStatusBefore QuotationStatus? // the quotation's status before it was invoiced; given back on cancel
+  salesOrderId          Int // the quotation's order, or a new one for a direct invoice
+  salesOrder            SalesOrder            @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
   customerId            String
   customer              Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesManagerId        String
@@ -870,6 +902,7 @@ model Invoice {
   isDeleted             Boolean               @default(false)
 
   @@index([quotationId])
+  @@index([salesOrderId])
   @@index([customerId])
   @@index([salesManagerId])
   @@index([status, id]) // the list: filtered by status, newest first
@@ -879,6 +912,8 @@ model Invoice {
   @@index([oldSerialItemId])
   @@index([finalizedBy])
   @@index([cancelledBy])
+  @@index([invoiceNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Invoice_invoiceNumber_trgm_idx") // overview searches (`contains`)
+  @@index([draftNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Invoice_draftNumber_trgm_idx")
 }
 
 // One product line of an invoice: the same columns and formulas as QuotationItem. It keeps its own price and cost,
@@ -986,6 +1021,7 @@ model DeliveryNote {
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([itemVerifierId])
   @@index([itemIssuerId])
+  @@index([deliveryNoteNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "DeliveryNote_deliveryNoteNumber_trgm_idx") // overview searches (`contains`)
 }
 
 // Document number sequences for every screen: the last value given per sequence code (invoice.draft, invoice.final),
@@ -1098,6 +1134,7 @@ model InternalRequisition {
   @@index([supplierId])
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([createdAt])
+  @@index([internalRequisitionNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "InternalRequisition_internalRequisitionNumber_trgm_idx") // overview searches (`contains`)
 }
 
 // One product line of an internal requisition. stockInHand and minimumStock are copied from the product when the line
@@ -1178,6 +1215,7 @@ model PurchaseOrder {
   @@index([supplierId])
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([createdAt])
+  @@index([purchaseOrderNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "PurchaseOrder_purchaseOrderNumber_trgm_idx") // overview searches (`contains`)
 }
 
 // One product line of a purchase order; its product is one of the IR's. Same discount and tax formulas as
@@ -1249,6 +1287,7 @@ model GoodsReceivedNote {
   @@index([supplierId])
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([createdAt])
+  @@index([grnNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "GoodsReceivedNote_grnNumber_trgm_idx") // overview searches (`contains`)
 }
 
 // One line per line of the order (the PO's, or the international IR's), made with the GRN and never replaced.
@@ -1304,6 +1343,7 @@ model GoodsReceivedNoteDelivery {
   isDeleted             Boolean                         @default(false)
 
   @@unique([goodsReceivedNoteId, deliveryNo])
+  @@index([supplierInvoiceNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "GoodsReceivedNoteDelivery_supplierInvoiceNumber_trgm_idx") // overview searches (`contains`)
 }
 
 // What one delivery brought of a product (more than 0; products that didn't come have no row), on its GRN line

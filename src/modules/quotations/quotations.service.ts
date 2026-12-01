@@ -96,9 +96,12 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
   const lines = await buildLines(items, vatRate)
 
   const { id } = await db.$transaction(async (tx) => {
+    // A quotation starts a sales order; its invoices join that order (modules/sales-orders).
+    const order = await tx.salesOrder.create({ data: { createdBy: actor.id } })
     const quotation = await tx.quotation.create({
       data: {
         ...data,
+        salesOrderId: order.id,
         ...(await referenceNumbers(data, tx)),
         quotationDate,
         ...pricing(data.type, data.serviceCharge, lines, vatRate),

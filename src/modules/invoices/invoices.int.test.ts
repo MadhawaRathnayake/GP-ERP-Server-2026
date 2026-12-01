@@ -36,6 +36,7 @@ beforeAll(async () => {
   customerId = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })).id
   const quotation = await db.quotation.create({
     data: {
+      salesOrderId: (await db.salesOrder.create({ data: {} })).id,
       customerId,
       salesManagerId: user.id,
       quotationDate: new Date(),
@@ -62,6 +63,10 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const units = { serialItem: { product: { sku: { startsWith: `TEST-${stamp}` } } } }
+  const orders = await db.salesOrder.findMany({
+    where: { OR: [{ quotation: { customerId } }, { invoices: { some: { customerId } } }] },
+    select: { id: true },
+  })
   await db.invoiceSerialItem.deleteMany({ where: { invoice: { customerId } } })
   await db.serialItemMovement.deleteMany({ where: units })
   await db.serialItem.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
@@ -70,6 +75,7 @@ afterAll(async () => {
   await db.invoice.deleteMany({ where: { customerId } })
   await db.quotationItem.deleteMany({ where: { quotation: { customerId } } })
   await db.quotation.deleteMany({ where: { customerId } })
+  await db.salesOrder.deleteMany({ where: { id: { in: orders.map((o) => o.id) } } })
   await db.stockMovement.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
   await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
   await db.product.deleteMany({ where: { sku: { startsWith: `TEST-${stamp}` } } })
@@ -152,7 +158,14 @@ describe("serial numbers on invoices", () => {
       await db.serialItem.create({ data: { productId: serialProductId, serialNumber: serial(n), palletNumber: n < 3 ? `TEST-PAL-${stamp}` : null } })
     }
     const quotation = await db.quotation.create({
-      data: { customerId, salesManagerId: user.id, quotationDate: new Date(), status: "paymentConfirmed", grandTotal: 1000 },
+      data: {
+        salesOrderId: (await db.salesOrder.create({ data: {} })).id,
+        customerId,
+        salesManagerId: user.id,
+        quotationDate: new Date(),
+        status: "paymentConfirmed",
+        grandTotal: 1000,
+      },
     })
     const draft = await post(user, "", {
       quotationId: quotation.id,

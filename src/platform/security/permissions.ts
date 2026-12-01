@@ -94,6 +94,9 @@ export const PERMISSIONS = {
     SET_VERIFIER: "Add or change the item verifier of draft delivery notes",
     SET_ISSUER: "Add the item issuer, which issues the delivery note",
   },
+  SALES_OVERVIEW: {
+    VIEW: "View the sales overview: every sales order from quotation to delivery, with its documents' numbers, totals and stage",
+  },
   INTERNAL_REQUISITIONS: {
     VIEW: "View internal requisitions",
     CREATE: "Create internal requisitions",
@@ -114,6 +117,9 @@ export const PERMISSIONS = {
     VIEW: "View goods received notes (GRNs)",
     CREATE: "Record deliveries of an approved purchase order or international internal requisition (adds the goods to stock)",
     ADD_SERIALS: "Add the serial numbers of received serial-tracked goods (each unit goes into stock)",
+  },
+  PURCHASE_OVERVIEW: {
+    VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",
   },
   REPORTS: { VIEW: "Open reports" },
 } as const satisfies Record<string, Record<string, string>>

@@ -153,6 +153,7 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
         draftNumber: await nextNumber(tx, "draft", settings, actor),
         quotationId,
         quotationStatusBefore: quotation.status,
+        salesOrderId: quotation.salesOrderId,
         customerId: quotation.customerId,
         salesManagerId: quotation.salesManagerId,
         type: quotation.type,
@@ -190,9 +191,12 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
   await assertStock(lines)
 
   const { id } = await db.$transaction(async (tx) => {
+    // Without a quotation, the invoice starts its own sales order (modules/sales-orders).
+    const order = await tx.salesOrder.create({ data: { createdBy: actor.id } })
     const invoice = await tx.invoice.create({
       data: {
         ...data,
+        salesOrderId: order.id,
         ...(await referenceNumbers(data, tx)),
         draftNumber: await nextNumber(tx, "draft", settings, actor),
         ...pricing(data.type, data.serviceCharge, lines, settings.vatRate),

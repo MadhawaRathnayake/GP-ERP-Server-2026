@@ -100,6 +100,8 @@ const oidTime = (id: OldId) => new Date(parseInt(id.$oid.slice(0, 8), 16) * 1000
 const text = (v: string | null | undefined) => v?.trim() || null
 const letters = (v: string | null | undefined) => (v ?? "").toLowerCase().replace(/[^a-z]/g, "")
 const lastDigits = (v: string) => v.replace(/\D/g, "").slice(-9)
+// The number next_sales_order_number() gives order n (20261123090000_sales_orders).
+const salesOrderNumber = (n: number) => `GPSO-${String(n).padStart(7, "0")}`
 // "10 years" → 120, "5 Years" → 60; null when there's none.
 const warrantyMonthsOf = (v: string | undefined) => {
   const match = v?.trim().match(/^(\d+)\s*(year|month)s?$/i)
@@ -116,7 +118,7 @@ const [users, customers, products, quotations] = await Promise.all([
   db.user.findMany({ select: { id: true, name: true, email: true } }),
   db.customer.findMany({ select: { id: true, code: true, phones: true, contactPhones: true } }),
   db.product.findMany({ select: { id: true, sku: true, title: true, cost: true, warrantyMonths: true } }),
-  db.quotation.findMany({ select: { id: true, quotationNumber: true } }),
+  db.quotation.findMany({ select: { id: true, quotationNumber: true, salesOrderId: true } }),
 ])
 const fallbackUser = users.find((u) => u.email.toLowerCase() === FALLBACK_USER_EMAIL)
 
@@ -153,6 +155,7 @@ for (const c of customers) {
 }
 const productBySku = new Map(products.map((p) => [p.sku.trim().toUpperCase(), p]))
 const quotationIdByNumber = new Map(quotations.map((q) => [q.quotationNumber, q.id]))
+const salesOrderIdByQuotation = new Map(quotations.map((q) => [q.id, q.salesOrderId]))
 const repairNoteNumbers = new Map(lines<{ _id: OldId; rrnNumber?: string }>("repairreceivednotes.json").map((r) => [r._id.$oid, text(r.rrnNumber)]))
 const troubleshootNumbers = new Map(lines<{ _id: OldId; trsfNumber?: string }>("troubleshootings.json").map((t) => [t._id.$oid, text(t.trsfNumber)]))
 
@@ -169,7 +172,8 @@ const oldInvoices = lines<OldInvoice>("invoices.json").sort(
 )
 
 type Line = LinePricing & LineAmounts & { lineNo: number; productId: string; description: string; unitCost: Prisma.Decimal; warrantyMonths: number; warrantyEndsAt: Date | null }
-type Converted = { invoice: Prisma.InvoiceCreateManyInput & { id: number }; items: Line[]; oldInvoiceNum: string | null }
+// salesOrderId is given when writing: the quotation's order, or a new one.
+type Converted = { invoice: Omit<Prisma.InvoiceCreateManyInput, "salesOrderId"> & { id: number }; items: Line[]; oldInvoiceNum: string | null }
 const converted: Converted[] = []
 const report: Record<string, unknown>[] = []
 const unmappedUsers = new Map<string, number>()
@@ -394,7 +398,21 @@ if (mode !== "report") {
     await db.$transaction(
       async (tx) => {
         if ((await tx.invoice.count()) > 0) throw new Error("Invoice already has rows; this script only fills an empty table.")
-        await insertInChunks("Invoice", converted.map((c) => c.invoice), (data) => tx.invoice.createMany({ data }))
+        // An invoice from an imported quotation joins that quotation's sales order; any other starts its own, numbered
+        // after the quotations' orders.
+        let lastOrderId = (await tx.salesOrder.aggregate({ _max: { id: true } }))._max.id ?? 0
+        const orders: Prisma.SalesOrderCreateManyInput[] = []
+        const invoices = converted.map(({ invoice }) => {
+          const quotationOrderId = invoice.quotationId == null ? undefined : salesOrderIdByQuotation.get(invoice.quotationId)
+          if (quotationOrderId !== undefined) return { ...invoice, salesOrderId: quotationOrderId }
+          lastOrderId += 1
+          orders.push({ id: lastOrderId, orderNumber: salesOrderNumber(lastOrderId), createdBy: invoice.createdBy, createdAt: invoice.createdAt })
+          return { ...invoice, salesOrderId: lastOrderId }
+        })
+        await insertInChunks("SalesOrder", orders, (data) => tx.salesOrder.createMany({ data }))
+        await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"SalesOrder"', 'id'), ${Math.max(lastOrderId, 1)}, ${lastOrderId > 0})`)
+        await tx.$executeRawUnsafe(`SELECT setval('sales_order_number_seq', ${Math.max(lastOrderId, 1)}, ${lastOrderId > 0})`)
+        await insertInChunks("Invoice", invoices, (data) => tx.invoice.createMany({ data }))
         let itemId = 0
         const items = converted.flatMap((c) =>
           c.items.map((item) => ({ ...item, id: ++itemId, invoiceId: c.invoice.id, createdBy: c.invoice.createdBy, createdAt: c.invoice.createdAt as Date })),
