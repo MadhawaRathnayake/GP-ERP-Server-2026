@@ -162,6 +162,13 @@ export const invoice = invoiceSummary.extend({
 export const invoicePage = pageResult(invoiceSummary)
 
 export const listInvoicesQuery = pageQuery.extend({
+  q: z
+    .string()
+    .trim()
+    .min(3, "Type at least 3 characters to search")
+    .optional()
+    .describe("Case-insensitive partial match on the invoice or draft number, the quotation number or the customer's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
   status: invoiceStatus.optional(),
   type: quotationType.optional(),
   customerId: customerId.optional(),

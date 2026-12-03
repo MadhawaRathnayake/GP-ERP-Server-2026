@@ -71,16 +71,25 @@ const detailInclude = {
 
 const cancelledStatuses: PurchaseOrderStatus[] = ["cancelled", "cancelledAfterApproved"]
 
-export function listPurchaseOrders({ q, status, supplierId, ...page }: ListPurchaseOrdersQuery) {
+// POs still under way: waiting for approval, or approved with goods still to arrive (completed once everything has).
+// `since` keeps them in a list however old they are. A rejected one brings no goods, so it isn't.
+const openPurchaseOrderStatuses: PurchaseOrderStatus[] = ["pending", "approved"]
+
+export function listPurchaseOrders({ q, since, status, supplierId, ...page }: ListPurchaseOrdersQuery) {
   const where: Prisma.PurchaseOrderWhereInput = {
-    ...(q && {
-      OR: [
-        { purchaseOrderNumber: { contains: q, mode: "insensitive" } },
-        { internalRequisition: { internalRequisitionNumber: { contains: q, mode: "insensitive" } } },
-        { supplier: { code: { contains: q, mode: "insensitive" } } },
-        { supplier: { name: { contains: q, mode: "insensitive" } } },
-      ],
-    }),
+    AND: [
+      q
+        ? {
+            OR: [
+              { purchaseOrderNumber: { contains: q, mode: "insensitive" } },
+              { internalRequisition: { internalRequisitionNumber: { contains: q, mode: "insensitive" } } },
+              { supplier: { code: { contains: q, mode: "insensitive" } } },
+              { supplier: { name: { contains: q, mode: "insensitive" } } },
+            ],
+          }
+        : {},
+      since ? { OR: [{ createdAt: { gte: since } }, { status: { in: openPurchaseOrderStatuses } }] } : {},
+    ],
     ...(status && { status }),
     ...(supplierId && { supplierId }),
     isDeleted: false,

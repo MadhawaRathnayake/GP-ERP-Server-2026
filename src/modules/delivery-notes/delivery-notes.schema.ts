@@ -100,6 +100,13 @@ export const deliveryNoteIdsQuery = z.object({
 export const deliveryNoteSummaryList = z.array(deliveryNoteSummary)
 
 export const listDeliveryNotesQuery = pageQuery.extend({
+  q: z
+    .string()
+    .trim()
+    .min(3, "Type at least 3 characters to search")
+    .optional()
+    .describe("Case-insensitive partial match on the delivery note or invoice number or the customer's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
   status: deliveryNoteStatus.optional(),
   invoiceId: intId.optional(),
 })

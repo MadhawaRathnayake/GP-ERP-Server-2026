@@ -150,9 +150,10 @@ export const listGoodsReceivedNotesQuery = pageQuery.extend({
   q: z
     .string()
     .trim()
-    .min(1)
+    .min(3, "Type at least 3 characters to search")
     .optional()
     .describe("Case-insensitive partial match on the GRN, IR or PO number, the supplier's code or name, or a supplier invoice number"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (goods or serial numbers still to come): a list's usual window"),
   status: goodsReceivedNoteStatus.optional(),
   supplierId: supplierId.optional(),
 })

@@ -64,15 +64,29 @@ const detailInclude = {
 
 const cancelledStatuses: InternalRequisitionStatus[] = ["cancelled", "cancelledAfterApproved"]
 
-export function listInternalRequisitions({ q, status, supplierId, ...page }: ListInternalRequisitionsQuery) {
+// IRs still under way: waiting for approval, or approved with goods still to arrive (no GRN yet, or one still
+// receiving). `since` keeps them in a list however old they are. A rejected one brings no goods, so it isn't.
+const openInternalRequisition: Prisma.InternalRequisitionWhereInput = {
+  OR: [
+    { status: "pending" },
+    { status: "approved", goodsReceivedNotes: { none: { status: { in: ["needSerialNumbers", "completed"] }, isDeleted: false } } },
+  ],
+}
+
+export function listInternalRequisitions({ q, since, status, supplierId, ...page }: ListInternalRequisitionsQuery) {
   const where: Prisma.InternalRequisitionWhereInput = {
-    ...(q && {
-      OR: [
-        { internalRequisitionNumber: { contains: q, mode: "insensitive" } },
-        { supplier: { code: { contains: q, mode: "insensitive" } } },
-        { supplier: { name: { contains: q, mode: "insensitive" } } },
-      ],
-    }),
+    AND: [
+      q
+        ? {
+            OR: [
+              { internalRequisitionNumber: { contains: q, mode: "insensitive" } },
+              { supplier: { code: { contains: q, mode: "insensitive" } } },
+              { supplier: { name: { contains: q, mode: "insensitive" } } },
+            ],
+          }
+        : {},
+      since ? { OR: [{ createdAt: { gte: since } }, openInternalRequisition] } : {},
+    ],
     ...(status && { status }),
     ...(supplierId && { supplierId }),
     isDeleted: false,

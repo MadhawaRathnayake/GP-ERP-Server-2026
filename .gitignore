@@ -6,6 +6,10 @@ src/generated
 .claude/settings.local.json
 coverage
 
+# Development plans: kept locally, not shared
+docs/plans/
+docs/screens/
+
 # Redis snapshot written by a local redis-server
 dump.rdb
 

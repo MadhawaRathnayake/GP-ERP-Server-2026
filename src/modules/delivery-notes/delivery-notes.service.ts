@@ -80,8 +80,27 @@ const detailInclude = {
   creator: person,
 } satisfies Prisma.DeliveryNoteInclude
 
-export function listDeliveryNotes({ status, invoiceId, ...page }: ListDeliveryNotesQuery) {
-  const where: Prisma.DeliveryNoteWhereInput = { ...(status && { status }), ...(invoiceId && { invoiceId }), isDeleted: false }
+export function listDeliveryNotes({ q, since, status, invoiceId, ...page }: ListDeliveryNotesQuery) {
+  const contains = q && { contains: q, mode: "insensitive" as const }
+  const where: Prisma.DeliveryNoteWhereInput = {
+    AND: [
+      contains
+        ? {
+            OR: [
+              { deliveryNoteNumber: contains },
+              { invoice: { invoiceNumber: contains } },
+              { invoice: { customer: { code: contains } } },
+              { invoice: { customer: { name: contains } } },
+            ],
+          }
+        : {},
+      // A draft still needs someone, so it stays in a list however old it is.
+      since ? { OR: [{ createdAt: { gte: since } }, { status: "draft" }] } : {},
+    ],
+    ...(status && { status }),
+    ...(invoiceId && { invoiceId }),
+    isDeleted: false,
+  }
   return paginate(
     page,
     (args) => db.deliveryNote.findMany({ where, include: summaryInclude, orderBy: { id: "desc" }, ...args }),

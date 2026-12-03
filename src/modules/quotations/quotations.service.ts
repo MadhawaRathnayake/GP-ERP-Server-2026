@@ -54,8 +54,16 @@ const detailInclude = {
 
 export type QuotationDetail = Prisma.QuotationGetPayload<{ include: typeof detailInclude }>
 
-export function listQuotations({ customerId, salesManagerId, status, type, from, to, includeDeleted, ...page }: ListQuotationsQuery) {
+// Quotations that still need someone: not yet invoiced or cancelled. `since` keeps them in a list however old they are.
+const openQuotationStatuses: QuotationStatus[] = ["active", "creditConfirmed", "paymentConfirmed"]
+
+export function listQuotations({ q, since, customerId, salesManagerId, status, type, from, to, includeDeleted, ...page }: ListQuotationsQuery) {
+  const contains = q && { contains: q, mode: "insensitive" as const }
   const where: Prisma.QuotationWhereInput = {
+    AND: [
+      contains ? { OR: [{ quotationNumber: contains }, { customer: { code: contains } }, { customer: { name: contains } }] } : {},
+      since ? { OR: [{ createdAt: { gte: since } }, { status: { in: openQuotationStatuses } }] } : {},
+    ],
     ...(customerId && { customerId }),
     ...(salesManagerId && { salesManagerId }),
     ...(status && { status }),

@@ -6,6 +6,52 @@ docs: `README.md` (how to add an API, permissions, caching, errors) and `ARCHITE
 and a build plan per screen (`docs/screens/`). Add to it when you set up something that happens on its own.
 Read the relevant section there instead of guessing.
 
+## Principles of this ERP (mandatory, read first)
+
+GP ERP holds the company's money and stock. Every design and every change follows these three, in this order:
+
+1. **No wrong.** Nobody can do something wrong, by accident or on purpose: every penny balances, stock matches,
+   nothing breaks the rules of a document's life. This server enforces every rule (money, VAT, stock, status changes,
+   permissions, which records may be linked). The frontend helps users, but it is never a guard: a rule the server
+   doesn't check doesn't exist.
+2. **Mistakes can be corrected.** Nobody is perfect. A user who made a mistake can put it right through a proper
+   correcting action (edit a draft, cancel, reverse, adjust), and the system keeps a record of who, when and why.
+   A finished document is never silently rewritten.
+3. **Foolproof.** Anyone can work the app without training, and the API makes the right thing easy: it offers only
+   valid choices (e.g. on an IR, only the products bought from the chosen supplier) and rejects the rest with a clear,
+   plain-language error.
+
+**Who uses it, and what each needs first:**
+
+| Team | Works on | Needs |
+|---|---|---|
+| Sales | quotations, invoices | create quotations fast; right customer, product, price and stock |
+| Procurement | internal requisitions, purchase orders | the supplier's products, stock levels |
+| Warehouse (Zebra TC21 phones) | delivery notes, GRNs, serial numbers | verify and record deliveries quickly on a small screen |
+| Management and Finance | overviews, reports | accurate figures they can trust |
+
+**Speed and load:**
+
+- After pressing Sign in, the user is inside the app at once. Nothing blocks the first screen; data loads behind it.
+- Master data (customers, suppliers, products) is always ready for every user, whatever their team.
+- Documents keep growing (28,585 invoices in December 2026, more every day). A design must stay fast at many times
+  today's numbers, and keep the load on the server low: every endpoint sends only what its screen needs.
+- The code stays simple and direct.
+
+**Money (never change a value):**
+
+- This server is the only source of an amount that is saved. Money is `Decimal @db.Decimal(14, 2)`, calculated with
+  `Prisma.Decimal` only: never with JS numbers (`toNumber()` is for the JSON response, never for arithmetic).
+- Totals, VAT, discounts and line amounts are calculated here from the lines (`quotations.amounts.ts` is the
+  reference). Totals sent by a client are never trusted or stored.
+- Reading, listing, syncing, caching and migrating data never round, convert or recalculate a stored amount. An import
+  or migration proves that totals match before and after.
+- Rounding rules, VAT calculation, decimal precision and how amounts are stored or sent change only with the user's
+  explicit approval, and with tests that prove the old and new results match where they should.
+
+**Agents:** do the right thing for performance and accuracy, not what pleases the person asking. Disagree when a
+request or idea is wrong, and say why.
+
 ## Rules for AI agents (mandatory)
 
 1. **Git is read-only.** Allowed: commands that only read: `git status`, `git log`, `git diff`, `git show`,

@@ -86,7 +86,8 @@ export const internalRequisitionIdsQuery = z.object({
 export const internalRequisitionSummaryList = z.array(internalRequisitionSummary)
 
 export const listInternalRequisitionsQuery = pageQuery.extend({
-  q: z.string().trim().min(1).optional().describe("Case-insensitive partial match on the IR number or the supplier's code or name"),
+  q: z.string().trim().min(3, "Type at least 3 characters to search").optional().describe("Case-insensitive partial match on the IR number or the supplier's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (pending, or approved and goods still to arrive): a list's usual window"),
   status: internalRequisitionStatus.optional(),
   supplierId: supplierId.optional(),
 })

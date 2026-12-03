@@ -128,6 +128,8 @@ export const quotation = quotationSummary.extend({ customer: documentCustomer, i
 export const quotationPage = pageResult(quotationSummary)
 
 export const listQuotationsQuery = pageQuery.extend({
+  q: z.string().trim().min(3, "Type at least 3 characters to search").optional().describe("Case-insensitive partial match on the quotation number or the customer's code or name"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (active, or confirmed and not invoiced): a list's usual window"),
   customerId: customerId.optional(),
   salesManagerId: userId.optional(),
   status: quotationStatus.optional(),

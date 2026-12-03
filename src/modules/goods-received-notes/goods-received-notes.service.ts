@@ -95,19 +95,25 @@ const orderLineSelect = {
   select: { productId: true, quantity: true, product: productRef },
 } as const
 
-export function listGoodsReceivedNotes({ q, status, supplierId, ...page }: ListGoodsReceivedNotesQuery) {
+export function listGoodsReceivedNotes({ q, since, status, supplierId, ...page }: ListGoodsReceivedNotesQuery) {
   const contains = q && { contains: q, mode: "insensitive" as const }
   const where: Prisma.GoodsReceivedNoteWhereInput = {
-    ...(contains && {
-      OR: [
-        { grnNumber: contains },
-        { deliveries: { some: { supplierInvoiceNumber: contains, isDeleted: false } } },
-        { internalRequisition: { internalRequisitionNumber: contains } },
-        { internalRequisition: { purchaseOrder: { is: { purchaseOrderNumber: contains } } } },
-        { supplier: { code: contains } },
-        { supplier: { name: contains } },
-      ],
-    }),
+    AND: [
+      contains
+        ? {
+            OR: [
+              { grnNumber: contains },
+              { deliveries: { some: { supplierInvoiceNumber: contains, isDeleted: false } } },
+              { internalRequisition: { internalRequisitionNumber: contains } },
+              { internalRequisition: { purchaseOrder: { is: { purchaseOrderNumber: contains } } } },
+              { supplier: { code: contains } },
+              { supplier: { name: contains } },
+            ],
+          }
+        : {},
+      // Goods or serial numbers still to come: it stays in a list however old it is.
+      since ? { OR: [{ createdAt: { gte: since } }, { status: { not: "completed" } }] } : {},
+    ],
     ...(status && { status }),
     ...(supplierId && { supplierId }),
     isDeleted: false,

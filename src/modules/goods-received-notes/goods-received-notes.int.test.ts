@@ -61,6 +61,8 @@ afterAll(async () => {
   await db.serialItem.deleteMany({ where: { productId: serialProductId } })
   await db.approval.deleteMany({ where: { screen: "PURCHASE_ORDERS", documentId: { in: orders } } })
   await db.approval.deleteMany({ where: { screen: "INTERNAL_REQUISITIONS", documentId: { in: requisitions } } })
+  // Before the GRNs: the stock movements of their deliveries and serials point to them.
+  await db.stockMovement.deleteMany({ where: { OR: [{ goodsReceivedNote: byRequisition }, { product: { sku: { startsWith: `TEST-${stamp}` } } }] } })
   await db.goodsReceivedNoteDeliveryItem.deleteMany({ where: { delivery: { goodsReceivedNote: byRequisition } } })
   await db.goodsReceivedNoteDelivery.deleteMany({ where: { goodsReceivedNote: byRequisition } })
   await db.goodsReceivedNoteItem.deleteMany({ where: { goodsReceivedNote: byRequisition } })
@@ -69,7 +71,6 @@ afterAll(async () => {
   await db.purchaseOrder.deleteMany({ where: byRequisition })
   await db.internalRequisitionItem.deleteMany({ where: { internalRequisition: { supplierId } } })
   await db.internalRequisition.deleteMany({ where: { supplierId } })
-  await db.stockMovement.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
   await db.supplier.deleteMany({ where: { code: `TEST-${stamp}` } })
   await db.product.deleteMany({ where: { sku: { startsWith: `TEST-${stamp}` } } })
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })

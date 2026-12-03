@@ -101,8 +101,24 @@ const detailInclude = {
   canceller: person,
 } satisfies Prisma.InvoiceInclude
 
-export function listInvoices({ status, type, customerId, quotationId, ...page }: ListInvoicesQuery) {
+export function listInvoices({ q, since, status, type, customerId, quotationId, ...page }: ListInvoicesQuery) {
+  const contains = q && { contains: q, mode: "insensitive" as const }
   const where: Prisma.InvoiceWhereInput = {
+    AND: [
+      contains
+        ? {
+            OR: [
+              { invoiceNumber: contains },
+              { draftNumber: contains },
+              { quotation: { is: { quotationNumber: contains } } },
+              { customer: { code: contains } },
+              { customer: { name: contains } },
+            ],
+          }
+        : {},
+      // A draft still needs someone, so it stays in a list however old it is.
+      since ? { OR: [{ createdAt: { gte: since } }, { status: "draft" }] } : {},
+    ],
     ...(status && { status }),
     ...(type && { type }),
     ...(customerId && { customerId }),
