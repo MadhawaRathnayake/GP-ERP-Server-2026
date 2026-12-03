@@ -8,6 +8,7 @@ import { isApprovalRequired, listApprovals, recordApproval } from "#modules/appr
 import { assertNoGoodsReceived } from "#modules/goods-received-notes/goods-received-notes.service.js"
 import { lineAmounts, quotationTotals, roundMoney } from "#modules/quotations/quotations.amounts.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
+import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
   PurchaseOrderNotCancellableError,
   PurchaseOrderNotEditableError,
@@ -78,16 +79,18 @@ const openPurchaseOrderStatuses: PurchaseOrderStatus[] = ["pending", "approved"]
 export function listPurchaseOrders({ q, since, status, supplierId, ...page }: ListPurchaseOrdersQuery) {
   const where: Prisma.PurchaseOrderWhereInput = {
     AND: [
-      q
-        ? {
-            OR: [
-              { purchaseOrderNumber: { contains: q, mode: "insensitive" } },
-              { internalRequisition: { internalRequisitionNumber: { contains: q, mode: "insensitive" } } },
-              { supplier: { code: { contains: q, mode: "insensitive" } } },
-              { supplier: { name: { contains: q, mode: "insensitive" } } },
-            ],
-          }
-        : {},
+      // Every word must match one of these.
+      ...searchWords(q).map((word) => {
+        const contains = { contains: word, mode: "insensitive" as const }
+        return {
+          OR: [
+            { purchaseOrderNumber: contains },
+            { internalRequisition: { internalRequisitionNumber: contains } },
+            { supplier: { code: contains } },
+            { supplier: { name: contains } },
+          ],
+        }
+      }),
       since ? { OR: [{ createdAt: { gte: since } }, { status: { in: openPurchaseOrderStatuses } }] } : {},
     ],
     ...(status && { status }),

@@ -11,7 +11,7 @@ import { QuotationInvoicedError, QuotationNotActiveError } from "./quotations.er
 import { permissionsForChange } from "./quotations.permissions.js"
 import { referenceNumbers } from "./quotations.references.js"
 import { contentProblems, fieldsNotAllowed, FIELDS_OF_TYPE, type QuotationContent } from "./quotations.types.js"
-import type { CreateQuotationBody, ListQuotationsQuery, QuotationItemInput, UpdateQuotationBody } from "./quotations.schema.js"
+import { searchWords, type CreateQuotationBody, type ListQuotationsQuery, type QuotationItemInput, type UpdateQuotationBody } from "./quotations.schema.js"
 
 // A quotation and its lines are saved together. The server works out every amount from the lines (quotations.amounts.ts)
 // and copies the product's cost and the VAT rate onto each line, so a saved quotation never changes when they do.
@@ -58,10 +58,13 @@ export type QuotationDetail = Prisma.QuotationGetPayload<{ include: typeof detai
 const openQuotationStatuses: QuotationStatus[] = ["active", "creditConfirmed", "paymentConfirmed"]
 
 export function listQuotations({ q, since, customerId, salesManagerId, status, type, from, to, includeDeleted, ...page }: ListQuotationsQuery) {
-  const contains = q && { contains: q, mode: "insensitive" as const }
   const where: Prisma.QuotationWhereInput = {
     AND: [
-      contains ? { OR: [{ quotationNumber: contains }, { customer: { code: contains } }, { customer: { name: contains } }] } : {},
+      // Every word must match one of these.
+      ...searchWords(q).map((word) => {
+        const contains = { contains: word, mode: "insensitive" as const }
+        return { OR: [{ quotationNumber: contains }, { customer: { code: contains } }, { customer: { name: contains } }] }
+      }),
       since ? { OR: [{ createdAt: { gte: since } }, { status: { in: openQuotationStatuses } }] } : {},
     ],
     ...(customerId && { customerId }),

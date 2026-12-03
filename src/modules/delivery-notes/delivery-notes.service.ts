@@ -4,6 +4,7 @@ import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
+import { searchWords } from "#modules/quotations/quotations.schema.js"
 import { DeliveryNoteNotDraftError, ItemVerifierRequiredError, SameVerifierAndIssuerError } from "./delivery-notes.errors.js"
 import type { ListDeliveryNotesQuery } from "./delivery-notes.schema.js"
 
@@ -81,19 +82,20 @@ const detailInclude = {
 } satisfies Prisma.DeliveryNoteInclude
 
 export function listDeliveryNotes({ q, since, status, invoiceId, ...page }: ListDeliveryNotesQuery) {
-  const contains = q && { contains: q, mode: "insensitive" as const }
   const where: Prisma.DeliveryNoteWhereInput = {
     AND: [
-      contains
-        ? {
-            OR: [
-              { deliveryNoteNumber: contains },
-              { invoice: { invoiceNumber: contains } },
-              { invoice: { customer: { code: contains } } },
-              { invoice: { customer: { name: contains } } },
-            ],
-          }
-        : {},
+      // Every word must match one of these.
+      ...searchWords(q).map((word) => {
+        const contains = { contains: word, mode: "insensitive" as const }
+        return {
+          OR: [
+            { deliveryNoteNumber: contains },
+            { invoice: { invoiceNumber: contains } },
+            { invoice: { customer: { code: contains } } },
+            { invoice: { customer: { name: contains } } },
+          ],
+        }
+      }),
       // A draft still needs someone, so it stays in a list however old it is.
       since ? { OR: [{ createdAt: { gte: since } }, { status: "draft" }] } : {},
     ],

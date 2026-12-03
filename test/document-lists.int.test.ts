@@ -80,11 +80,28 @@ function checks<T extends Row>({ path, expected, isOpen, numberOf, nameOf }: Cas
     expect((await list(path, { q: "zz-no-such-document-zz" })).total).toBe(0)
   })
 
-  it("refuses a search shorter than 3 characters, and never sends more than 100 rows", async () => {
-    const short = await app.inject({ url: `/api/v1/${path}`, query: { q: "ab" }, headers: { cookie: viewer.cookie } })
-    expect(short.statusCode).toBe(400)
-    const tooMany = await app.inject({ url: `/api/v1/${path}`, query: { limit: "101" }, headers: { cookie: viewer.cookie } })
-    expect(tooMany.statusCode).toBe(400)
+  it("needs a word of 3 characters; only a search may ask for more than 100 rows, and never more than 1,000", async () => {
+    const status = async (query: Record<string, string>) =>
+      (await app.inject({ url: `/api/v1/${path}`, query, headers: { cookie: viewer.cookie } })).statusCode
+    expect(await status({ q: "ab" })).toBe(400)
+    expect(await status({ q: "ab cd" })).toBe(400)
+    expect(await status({ limit: "101" })).toBe(400)
+    expect(await status({ q: "zz-no-such-document-zz", limit: "1000" })).toBe(200)
+    expect(await status({ q: "zz-no-such-document-zz", limit: "1001" })).toBe(400)
+  })
+
+  it("matches every word, in any order, and leaves out words under 3 characters", async () => {
+    const { data } = await list(path, {})
+    if (data.length === 0) return
+    const row = data[0] as T
+    const words = `${nameOf(row).split(/\s+/).find((word) => word.length >= 3) ?? numberOf(row)} ${numberOf(row)}`
+    const both = await list(path, { q: words })
+    expect(both.data.map((found) => found.id)).toContain(row.id)
+    expect(both.total).toBeLessThanOrEqual((await list(path, { q: numberOf(row) })).total)
+    // Reversed, with a short word: the same matches.
+    const reversed = await list(path, { q: `${words.split(" ").reverse().join(" ")} xy` })
+    expect(reversed.total).toBe(both.total)
+    expect((await list(path, { q: `${numberOf(row)} zz-no-such-word-zz` })).total).toBe(0)
   })
 
   it("searches inside the window when both are given", async () => {

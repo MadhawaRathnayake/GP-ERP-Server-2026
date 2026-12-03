@@ -18,6 +18,21 @@ export const dateOnly = z
   })
   .meta({ type: "string", format: "date", example: "2026-11-04" })
 
+// The six document lists' search (`q`, Advanced search): every word of at least 3 characters must match, in any order
+// ("26JUL perera"). Shorter words are left out: they would match nearly everything and can't use the indexes.
+export const searchWords = (q: string | undefined) => (q ?? "").split(/\s+/).filter((word) => word.length >= 3)
+export const searchText = z
+  .string()
+  .trim()
+  .refine((q) => searchWords(q).length > 0, "Type a word of at least 3 characters to search")
+
+// A document list's page: up to 100 rows, or up to 1,000 for a search (Advanced search lets the user choose).
+export const documentListLimit = z.coerce.number().int().min(1).max(1000).default(20)
+export const onlySearchesAbove100: [(query: { q?: string; limit: number }) => boolean, { message: string; path: string[] }] = [
+  (query) => query.limit <= 100 || query.q !== undefined,
+  { message: "Only a search (q) may ask for more than 100 rows", path: ["limit"] },
+]
+
 export const quotationStatus = z
   .enum([
     "active",
@@ -128,7 +143,9 @@ export const quotation = quotationSummary.extend({ customer: documentCustomer, i
 export const quotationPage = pageResult(quotationSummary)
 
 export const listQuotationsQuery = pageQuery.extend({
-  q: z.string().trim().min(3, "Type at least 3 characters to search").optional().describe("Case-insensitive partial match on the quotation number or the customer's code or name"),
+  limit: documentListLimit,
+  q: searchText
+    .optional().describe("Every word (3+ characters) must match part of the quotation number or the customer's code or name"),
   since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (active, or confirmed and not invoiced): a list's usual window"),
   customerId: customerId.optional(),
   salesManagerId: userId.optional(),
@@ -137,7 +154,7 @@ export const listQuotationsQuery = pageQuery.extend({
   from: dateOnly.optional().describe("Quotation date on or after this day"),
   to: dateOnly.optional().describe("Quotation date on or before this day"),
   includeDeleted: z.stringbool().default(false).describe("Include deleted quotations"),
-})
+}).refine(...onlySearchesAbove100)
 
 export const quotationIdsQuery = z.object({
   ids: z

@@ -2,7 +2,7 @@ import { z } from "zod"
 import { money } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { approvalList } from "#modules/approvals/approvals.schema.js"
-import { dateOnly, discountType } from "#modules/quotations/quotations.schema.js"
+import { dateOnly, discountType, documentListLimit, onlySearchesAbove100, searchText } from "#modules/quotations/quotations.schema.js"
 
 const supplierId = z.string().regex(/^SUP\d{5,}$/, "Must be a supplier id like SUP00001")
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -96,11 +96,13 @@ export const purchaseOrderIdsQuery = z.object({
 export const purchaseOrderSummaryList = z.array(purchaseOrderSummary)
 
 export const listPurchaseOrdersQuery = pageQuery.extend({
-  q: z.string().trim().min(3, "Type at least 3 characters to search").optional().describe("Case-insensitive partial match on the PO or IR number or the supplier's code or name"),
+  limit: documentListLimit,
+  q: searchText
+    .optional().describe("Every word (3+ characters) must match part of the PO or IR number or the supplier's code or name"),
   since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (pending, or approved and goods still to arrive): a list's usual window"),
   status: purchaseOrderStatus.optional(),
   supplierId: supplierId.optional(),
-})
+}).refine(...onlySearchesAbove100)
 
 const price = money.refine((value) => value.gt(0), "Must be more than 0")
 const amount = money.refine((value) => value.gte(0), "Must be 0 or more")

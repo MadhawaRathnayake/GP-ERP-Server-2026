@@ -6,6 +6,7 @@ import type { Actor } from "#security/auth.plugin.js"
 import { addUnits } from "#modules/serial-items/serial-items.service.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { changeStock } from "#modules/stock/stock.service.js"
+import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
   GoodsAlreadyReceivedError,
   GoodsReceivedNoteQuantityError,
@@ -96,21 +97,22 @@ const orderLineSelect = {
 } as const
 
 export function listGoodsReceivedNotes({ q, since, status, supplierId, ...page }: ListGoodsReceivedNotesQuery) {
-  const contains = q && { contains: q, mode: "insensitive" as const }
   const where: Prisma.GoodsReceivedNoteWhereInput = {
     AND: [
-      contains
-        ? {
-            OR: [
-              { grnNumber: contains },
-              { deliveries: { some: { supplierInvoiceNumber: contains, isDeleted: false } } },
-              { internalRequisition: { internalRequisitionNumber: contains } },
-              { internalRequisition: { purchaseOrder: { is: { purchaseOrderNumber: contains } } } },
-              { supplier: { code: contains } },
-              { supplier: { name: contains } },
-            ],
-          }
-        : {},
+      // Every word must match one of these.
+      ...searchWords(q).map((word) => {
+        const contains = { contains: word, mode: "insensitive" as const }
+        return {
+          OR: [
+            { grnNumber: contains },
+            { deliveries: { some: { supplierInvoiceNumber: contains, isDeleted: false } } },
+            { internalRequisition: { internalRequisitionNumber: contains } },
+            { internalRequisition: { purchaseOrder: { is: { purchaseOrderNumber: contains } } } },
+            { supplier: { code: contains } },
+            { supplier: { name: contains } },
+          ],
+        }
+      }),
       // Goods or serial numbers still to come: it stays in a list however old it is.
       since ? { OR: [{ createdAt: { gte: since } }, { status: { not: "completed" } }] } : {},
     ],

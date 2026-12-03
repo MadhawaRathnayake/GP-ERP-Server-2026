@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { purchaseOrderStatus } from "#modules/purchase-orders/purchase-orders.schema.js"
-import { dateOnly } from "#modules/quotations/quotations.schema.js"
+import { dateOnly, documentListLimit, onlySearchesAbove100, searchText } from "#modules/quotations/quotations.schema.js"
 import { unitInput } from "#modules/serial-items/serial-items.schema.js"
 
 const supplierId = z.string().regex(/^SUP\d{5,}$/, "Must be a supplier id like SUP00001")
@@ -147,16 +147,14 @@ export const orderReceipt = z.object({
 })
 
 export const listGoodsReceivedNotesQuery = pageQuery.extend({
-  q: z
-    .string()
-    .trim()
-    .min(3, "Type at least 3 characters to search")
+  limit: documentListLimit,
+  q: searchText
     .optional()
-    .describe("Case-insensitive partial match on the GRN, IR or PO number, the supplier's code or name, or a supplier invoice number"),
+    .describe("Every word (3+ characters) must match part of the GRN, IR or PO number, the supplier's code or name, or a supplier invoice number"),
   since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (goods or serial numbers still to come): a list's usual window"),
   status: goodsReceivedNoteStatus.optional(),
   supplierId: supplierId.optional(),
-})
+}).refine(...onlySearchesAbove100)
 
 // What a client sends for a delivery: what came of each product (0 or more; lines with 0 aren't stored).
 export const deliveryItemInput = z.object({

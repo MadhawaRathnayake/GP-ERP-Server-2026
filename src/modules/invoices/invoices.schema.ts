@@ -3,6 +3,9 @@ import { money } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import {
   dateOnly,
+  documentListLimit,
+  onlySearchesAbove100,
+  searchText,
   discountType,
   paymentTerms,
   quotationItemInput,
@@ -162,18 +165,16 @@ export const invoice = invoiceSummary.extend({
 export const invoicePage = pageResult(invoiceSummary)
 
 export const listInvoicesQuery = pageQuery.extend({
-  q: z
-    .string()
-    .trim()
-    .min(3, "Type at least 3 characters to search")
+  limit: documentListLimit,
+  q: searchText
     .optional()
-    .describe("Case-insensitive partial match on the invoice or draft number, the quotation number or the customer's code or name"),
+    .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation number or the customer's code or name"),
   since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
   status: invoiceStatus.optional(),
   type: quotationType.optional(),
   customerId: customerId.optional(),
   quotationId: intId.optional(),
-})
+}).refine(...onlySearchesAbove100)
 
 export const invoiceIdsQuery = z.object({
   ids: z

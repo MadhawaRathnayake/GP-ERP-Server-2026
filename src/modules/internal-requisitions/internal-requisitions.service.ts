@@ -6,6 +6,7 @@ import type { Actor } from "#security/auth.plugin.js"
 import { isApprovalRequired, listApprovals, recordApproval } from "#modules/approvals/approvals.service.js"
 import { assertNoGoodsReceived } from "#modules/goods-received-notes/goods-received-notes.service.js"
 import { cancelPurchaseOrderOfRequisition } from "#modules/purchase-orders/purchase-orders.service.js"
+import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
   InternalRequisitionCancelledError,
   InternalRequisitionNotEditableError,
@@ -76,15 +77,17 @@ const openInternalRequisition: Prisma.InternalRequisitionWhereInput = {
 export function listInternalRequisitions({ q, since, status, supplierId, ...page }: ListInternalRequisitionsQuery) {
   const where: Prisma.InternalRequisitionWhereInput = {
     AND: [
-      q
-        ? {
-            OR: [
-              { internalRequisitionNumber: { contains: q, mode: "insensitive" } },
-              { supplier: { code: { contains: q, mode: "insensitive" } } },
-              { supplier: { name: { contains: q, mode: "insensitive" } } },
-            ],
-          }
-        : {},
+      // Every word must match one of these.
+      ...searchWords(q).map((word) => {
+        const contains = { contains: word, mode: "insensitive" as const }
+        return {
+          OR: [
+            { internalRequisitionNumber: contains },
+            { supplier: { code: contains } },
+            { supplier: { name: contains } },
+          ],
+        }
+      }),
       since ? { OR: [{ createdAt: { gte: since } }, openInternalRequisition] } : {},
     ],
     ...(status && { status }),

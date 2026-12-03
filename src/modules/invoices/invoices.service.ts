@@ -9,6 +9,7 @@ import { referenceNumbers } from "#modules/quotations/quotations.references.js"
 import type { QuotationItemInput } from "#modules/quotations/quotations.schema.js"
 import { getSettings, today, type Settings } from "#modules/settings/settings.service.js"
 import { changeStock } from "#modules/stock/stock.service.js"
+import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
   InsufficientStockError,
   InvoiceCancelledError,
@@ -102,20 +103,21 @@ const detailInclude = {
 } satisfies Prisma.InvoiceInclude
 
 export function listInvoices({ q, since, status, type, customerId, quotationId, ...page }: ListInvoicesQuery) {
-  const contains = q && { contains: q, mode: "insensitive" as const }
   const where: Prisma.InvoiceWhereInput = {
     AND: [
-      contains
-        ? {
-            OR: [
-              { invoiceNumber: contains },
-              { draftNumber: contains },
-              { quotation: { is: { quotationNumber: contains } } },
-              { customer: { code: contains } },
-              { customer: { name: contains } },
-            ],
-          }
-        : {},
+      // Every word must match one of these.
+      ...searchWords(q).map((word) => {
+        const contains = { contains: word, mode: "insensitive" as const }
+        return {
+          OR: [
+            { invoiceNumber: contains },
+            { draftNumber: contains },
+            { quotation: { is: { quotationNumber: contains } } },
+            { customer: { code: contains } },
+            { customer: { name: contains } },
+          ],
+        }
+      }),
       // A draft still needs someone, so it stays in a list however old it is.
       since ? { OR: [{ createdAt: { gte: since } }, { status: "draft" }] } : {},
     ],

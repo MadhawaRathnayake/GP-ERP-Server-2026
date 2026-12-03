@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { pageQuery, pageResult } from "#http/pagination.js"
-import { dateOnly, quotationType } from "#modules/quotations/quotations.schema.js"
+import { dateOnly, documentListLimit, onlySearchesAbove100, quotationType, searchText } from "#modules/quotations/quotations.schema.js"
 
 const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
 // Integer ids: anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
@@ -100,16 +100,14 @@ export const deliveryNoteIdsQuery = z.object({
 export const deliveryNoteSummaryList = z.array(deliveryNoteSummary)
 
 export const listDeliveryNotesQuery = pageQuery.extend({
-  q: z
-    .string()
-    .trim()
-    .min(3, "Type at least 3 characters to search")
+  limit: documentListLimit,
+  q: searchText
     .optional()
-    .describe("Case-insensitive partial match on the delivery note or invoice number or the customer's code or name"),
+    .describe("Every word (3+ characters) must match part of the delivery note or invoice number or the customer's code or name"),
   since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
   status: deliveryNoteStatus.optional(),
   invoiceId: intId.optional(),
-})
+}).refine(...onlySearchesAbove100)
 
 export const setItemVerifierBody = z.object({ userId: userId.describe("One of GET /delivery-notes/item-verifiers") })
 
