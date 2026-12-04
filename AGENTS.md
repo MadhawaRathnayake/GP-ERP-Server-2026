@@ -123,6 +123,13 @@ test/                        helpers.ts · app.test.ts (wiring + access matrix)
 - **Access:** every route under `/api/v1` needs a session by default. `config: { public: true }` or
   `config: { permission: "SCREEN.ACTION" }`. Codes live in `src/platform/security/permissions.ts` (synced to the DB at
   boot). Users get permissions only through their role. Add every new route to the access matrix in `test/app.test.ts`.
+- **Big lists** (see `docs/plans/list-loading.md`). A document list takes `since` (its window: created on or after that
+  day plus every older one still open) and `q` (Advanced search: every word of 3+ characters must match; more than 100
+  rows only with `q`, never more than 1,000); copy an existing one (`invoices`). Master data (customers, suppliers,
+  products) has `GET /<list>/sync[?since=]`: lean rows (`<name>Row`, only what lists, pickers and forms show, never
+  cost), and with `since` only the rows whose `changedAtMs` (set by a database trigger on every write) is newer, deleted
+  ones included (`src/platform/http/pagination.ts`). `/by-ids` sends the same lean rows. A field a list, picker or form
+  needs goes into the row schema and the client's `<name>RowFields` together.
 - **Every new feature (screen or entity) gets its own permission group.** Add `<SCREEN>: { VIEW, CREATE, EDIT, DELETE }`
   to `permissions.ts` (only the actions it has) and use those codes on its routes. Never reuse another screen's codes,
   even for a closely related feature (categories get `CATEGORIES.*`, not `PRODUCTS.*`); otherwise an admin can't grant
@@ -184,3 +191,6 @@ verifier, then item issuer; "Delivered", dispatch date, delivery method and the 
   reset fields. Build update schemas from fields without defaults (see `products.schema.ts`).
 - `Prisma.<Model>GetPayload` ignores the global `omit` (`passwordHash`): wrap it in `Omit<…, "passwordHash">`.
 - Log in to `/docs` via `POST /api/v1/auth/login` before trying protected routes there (cookie auth).
+- The database session runs in `Asia/Colombo` and the Prisma pg adapter sends times without an offset, so a time the
+  app saves and one the database makes (`now()`, a trigger, a SQL migration) are 5:30 apart (`docs/known-issues.md`).
+  Never compare the two kinds; for "changed since" use database milliseconds, like `changedAtMs`.

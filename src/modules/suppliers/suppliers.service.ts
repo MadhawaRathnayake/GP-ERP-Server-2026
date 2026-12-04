@@ -26,7 +26,7 @@ export function listSuppliers({ q, includeDeleted, ...page }: ListSuppliersQuery
 /** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
 export async function syncSuppliers(query: SyncQuery) {
   const { where, syncedAt } = await syncWindow(query)
-  const rows = await db.supplier.findMany({ where, select: selectOf(supplierRow), orderBy: { id: "asc" } })
+  const rows = await db.supplier.findMany({ where, select: selectOf(supplierRow), orderBy: { name: "asc" } })
   return { rows, syncedAt }
 }
 

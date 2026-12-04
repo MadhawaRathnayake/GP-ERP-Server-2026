@@ -50,8 +50,11 @@ beforeAll(async () => {
 
 // Quotations first: their sales manager is a test user, and a user with quotations can't be removed.
 afterAll(async () => {
+  // Every quotation starts a sales order (Restrict): collect them first, remove them after their quotations.
+  const orders = await db.salesOrder.findMany({ where: { quotation: { customerId } }, select: { id: true } })
   await db.quotationItem.deleteMany({ where: { quotation: { customerId } } })
   await db.quotation.deleteMany({ where: { customerId } })
+  await db.salesOrder.deleteMany({ where: { id: { in: orders.map((order) => order.id) } } })
   await db.serialItem.deleteMany({ where: { serialNumber: `TEST-Q-${stamp}` } })
   await restoreSalesManagers()
   await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })

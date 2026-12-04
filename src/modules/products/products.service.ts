@@ -35,7 +35,7 @@ export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListP
 /** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
 export async function syncProducts(query: SyncQuery) {
   const { where, syncedAt } = await syncWindow(query)
-  const rows = await db.product.findMany({ where, select: selectOf(productRow), orderBy: { id: "asc" } })
+  const rows = await db.product.findMany({ where, select: selectOf(productRow), orderBy: { createdAt: "desc" } })
   return { rows, syncedAt }
 }
 

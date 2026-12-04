@@ -30,7 +30,7 @@ export function listCustomers({ q, city, district, includeDeleted, ...page }: Li
 /** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
 export async function syncCustomers(query: SyncQuery) {
   const { where, syncedAt } = await syncWindow(query)
-  const rows = await db.customer.findMany({ where, select: selectOf(customerRow), orderBy: { id: "asc" } })
+  const rows = await db.customer.findMany({ where, select: selectOf(customerRow), orderBy: { name: "asc" } })
   return { rows, syncedAt }
 }
 

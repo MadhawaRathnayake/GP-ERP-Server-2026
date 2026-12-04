@@ -693,7 +693,9 @@ export type SupplierUpdate = Partial<NewSupplier & { isDeleted: boolean }> & { i
 
 Use only the shared `http` instance, which sends the session cookie and turns errors into `ApiError`. Pages use the
 hooks and never call axios. The list is paginated on the server, so `fetchAll` reads every page and `DataGrid` pages
-in the browser.
+in the browser. That's right for a small list. Suppliers have since become master data, loaded from
+`GET /suppliers/sync` as lean rows and saved in the browser (`AGENTS.md` → "Big lists"); a big list follows that, or
+a document list's window and Advanced search.
 
 ```ts
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"

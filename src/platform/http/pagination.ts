@@ -26,7 +26,7 @@ export async function paginate<T>(
 }
 
 // Sync: a client keeps a whole master-data list (customers, suppliers, products) and asks only for what changed.
-//   GET /<list>/sync          every live row (one request), and syncedAt
+//   GET /<list>/sync          every live row (one request, in the list's usual order), and syncedAt
 //   GET /<list>/sync?since=…  the rows whose changedAtMs (set by the database on every write) is at or after `since`,
 //                             deleted ones included so the client drops them, and a new syncedAt
 // changedAtMs and syncedAt are milliseconds from the database's clock, so the device's clock and timezones play no
