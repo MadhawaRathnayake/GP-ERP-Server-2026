@@ -38,6 +38,12 @@ export const PERMISSIONS = {
     EDIT: "Rename and restore branches",
     DELETE: "Delete branches nobody belongs to",
   },
+  WAREHOUSES: {
+    VIEW: "See warehouses (admin screen)",
+    CREATE: "Create warehouses",
+    EDIT: "Rename and restore warehouses",
+    DELETE: "Delete warehouses",
+  },
   DASHBOARD: { VIEW: "Open the dashboard" },
   PRODUCTS: {
     VIEW: "View products",

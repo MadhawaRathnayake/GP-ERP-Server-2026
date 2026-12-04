@@ -203,6 +203,13 @@ puts every existing user in it.
   direct invoice's); a delivery note gets the branch of the user who finalized its invoice. Documents can cross branches:
   an invoice made at 02 from a quotation made at 01 keeps 02. List rows and details return `branchId` (the client takes
   the name from `GET /branches`), as do the sales and procurement overview rows. Imported and existing documents are 01.
+
+**Warehouses** (`/api/v1/warehouses`, [docs/plans/warehouses.md](docs/plans/warehouses.md)): where stock physically is.
+Not tied to branches or users: any warehouse serves any branch, and a worker picks one only where goods are handled.
+Reading them needs only a session; `WAREHOUSES.VIEW` shows the Admin card, and creating, renaming and deleting need
+`WAREHOUSES.CREATE` / `EDIT` / `DELETE` (any admin may give them). Names are unique, ignoring case (409). Delete is soft,
+with restore (`PATCH { isDeleted: false }`). The migration creates **Main** and **Replacement**. Stock isn't kept per
+warehouse yet (step 5b of the plan, which also stops a warehouse holding stock from being deleted).
 - **Ids** are `USER00001`, `USER00002`, … from the `next_user_id()` database function. They widen past `USER99999` rather than truncating. A rolled-back insert leaves a gap.
 - **Audit columns:**
   - `createdBy` + `createdAt` are set on create.

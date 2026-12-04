@@ -195,6 +195,8 @@ model User {
   modifiedNumberSequences          NumberSequence[]                @relation("NumberSequenceModifiedBy")
   createdBranches                  Branch[]                        @relation("BranchCreatedBy")
   modifiedBranches                 Branch[]                        @relation("BranchModifiedBy")
+  createdWarehouses                Warehouse[]                     @relation("WarehouseCreatedBy")
+  modifiedWarehouses               Warehouse[]                     @relation("WarehouseModifiedBy")
 
   @@index([roleId])
   @@index([branchId])
@@ -222,6 +224,21 @@ model Branch {
   modifiedBy           String?
   modifiedAt           DateTime?             @db.Timestamptz(3)
   isDeleted            Boolean               @default(false)
+}
+
+// A warehouse is where stock physically is (docs/plans/warehouses.md). Not tied to branches: any warehouse serves any
+// branch. Picked only where goods are handled (GRN, serial scans, delivery note, adjustment, transfer). The migration
+// creates Main and Replacement. Never deleted: "deleting" one sets isDeleted = true.
+model Warehouse {
+  id         Int       @id @default(autoincrement())
+  name       String    @unique
+  creator    User?     @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy  String?
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  modifier   User?     @relation("WarehouseModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy String?
+  modifiedAt DateTime? @db.Timestamptz(3)
+  isDeleted  Boolean   @default(false)
 }
 
 // Signed-in sessions; Redis caches them in front of this table. See platform/security/sessions.ts.
