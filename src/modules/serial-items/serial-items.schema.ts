@@ -30,6 +30,10 @@ export const serialItemSummary = z.object({
   invoiceId: z.number().int().nullable(),
   invoice: z.object({ id: z.number().int(), invoiceNumber: z.string().nullable() }).nullable().describe("The invoice it is sold on"),
   accessories: z.array(z.object({ serialNumber: z.string(), accessory: z.object({ id: z.string(), name: z.string() }) })),
+  pickedOn: z
+    .object({ id: z.number().int(), draftNumber: z.string() })
+    .nullable()
+    .describe("The draft invoice it is scanned on: kept for it, so it can't be removed or picked elsewhere"),
   createdAt: z.date(),
 })
 

@@ -3,7 +3,7 @@ import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
-import { SerialItemsNotAvailableError, SerialNumbersTakenError } from "./serial-items.errors.js"
+import { SerialItemsNotAvailableError, SerialItemsPickedError, SerialNumbersTakenError } from "./serial-items.errors.js"
 import type { ListSerialItemsQuery, UnitInput, UpdateSerialItemBody } from "./serial-items.schema.js"
 
 // Units of serial-tracked products (docs/plans/serial-numbers.md). A unit is registered in stock (a GRN delivery or a
@@ -29,8 +29,19 @@ const summarySelect = {
     select: { serialNumber: true, accessory: { select: { id: true, name: true } } },
     orderBy: { id: "asc" },
   },
+  // A live pick on a draft (a finalized invoice's picks stay, but its units are sold); at most one.
+  invoicePicks: {
+    where: { releasedAt: null, isDeleted: false, invoice: { status: "draft" } },
+    select: { invoice: { select: { id: true, draftNumber: true } } },
+    take: 1,
+  },
   createdAt: true,
 } satisfies Prisma.SerialItemSelect
+
+/** A unit read with `invoicePicks`, with the draft it is scanned on as `pickedOn` (serial-items.schema.ts). */
+function withPickedOn<T extends { invoicePicks: { invoice: { id: number; draftNumber: string } }[] }>({ invoicePicks, ...unit }: T) {
+  return { ...unit, pickedOn: invoicePicks[0]?.invoice ?? null }
+}
 
 const person = { select: { id: true, name: true } } as const
 
@@ -76,7 +87,7 @@ export function listSerialItems({ search, productId, status, warehouseId, ...pag
   }
   return paginate(
     page,
-    (args) => db.serialItem.findMany({ where, select: summarySelect, orderBy: { id: "desc" }, ...args }),
+    async (args) => (await db.serialItem.findMany({ where, select: summarySelect, orderBy: { id: "desc" }, ...args })).map(withPickedOn),
     () => db.serialItem.count({ where }),
   )
 }
@@ -84,7 +95,7 @@ export function listSerialItems({ search, productId, status, warehouseId, ...pag
 export async function getSerialItem(id: number) {
   const item = await db.serialItem.findFirst({ where: { id, isDeleted: false }, select: detailSelect })
   if (!item) throw new NotFoundError("Serial item", String(id))
-  return item
+  return withPickedOn(item)
 }
 
 /** For each serial, in order: new, repeated earlier in the list, or already used (by a unit or an accessory). */
@@ -248,7 +259,10 @@ export async function removeUnits(
   })
 }
 
-/** Locks the units (id order) and checks they are this product's and in stock in the warehouse. */
+/**
+ * Locks the units (id order) and checks they are this product's, in stock in the warehouse and not scanned on a draft
+ * invoice (kept for it, docs/plans/serial-numbers.md §3.5).
+ */
 export async function lockUnits(tx: Prisma.TransactionClient, productId: string, serialItemIds: readonly number[], warehouseId: number) {
   const ids = [...new Set(serialItemIds)].toSorted((a, b) => a - b)
   if (ids.length !== serialItemIds.length) throw new BadRequestError("A unit is listed twice")
@@ -264,6 +278,15 @@ export async function lockUnits(tx: Prisma.TransactionClient, productId: string,
   })
   if (unavailable.length > 0) {
     throw new SerialItemsNotAvailableError(unavailable.map((id) => units.find((u) => u.id === id)?.serialNumber ?? `#${id}`))
+  }
+  const picks = await tx.invoiceSerialItem.findMany({
+    where: { serialItemId: { in: ids }, releasedAt: null, isDeleted: false },
+    select: { serialItem: { select: { serialNumber: true } }, invoice: { select: { draftNumber: true, invoiceNumber: true } } },
+  })
+  if (picks.length > 0) {
+    throw new SerialItemsPickedError(
+      picks.map((pick) => ({ serialNumber: pick.serialItem.serialNumber, invoice: pick.invoice.invoiceNumber ?? pick.invoice.draftNumber })),
+    )
   }
   return units
 }

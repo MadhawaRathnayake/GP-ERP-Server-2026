@@ -114,7 +114,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     {
       schema: {
         description:
-          "Changes stock on hand in `warehouseId` by hand, with a reason: `quantity` for a quantity-tracked product; `add`, `remove` or `register` units for a serial-tracked one (409 TRACKING_MISMATCH otherwise). 409 NOT_ENOUGH_STOCK when it would take on hand or available stock below zero.",
+          "Changes stock on hand in `warehouseId` by hand, with a reason: `quantity` for a quantity-tracked product; `add`, `remove` or `register` units for a serial-tracked one (409 TRACKING_MISMATCH otherwise). 409 NOT_ENOUGH_STOCK when it would take on hand or available stock below zero. 409 SERIAL_ITEMS_PICKED when a unit to remove is scanned on a draft invoice.",
         params: productIdParams,
         body: stockAdjustmentBody,
         response: { 200: product },

@@ -13,3 +13,11 @@ export class SerialItemsNotAvailableError extends AppError {
     super(409, "SERIAL_ITEMS_NOT_AVAILABLE", `Not in stock for this product: ${serialNumbers.join(", ")}`, { serialNumbers })
   }
 }
+
+/** Units scanned on a draft invoice: they're kept for it until it is finalized, cancelled or they're taken off it. */
+export class SerialItemsPickedError extends AppError {
+  constructor(picks: { serialNumber: string; invoice: string }[]) {
+    const list = picks.map(({ serialNumber, invoice }) => `${serialNumber} (on ${invoice})`).join(", ")
+    super(409, "SERIAL_ITEMS_PICKED", `Scanned on an invoice, take them off it first: ${list}`, { picks })
+  }
+}

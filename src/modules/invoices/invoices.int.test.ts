@@ -41,6 +41,8 @@ beforeAll(async () => {
     "INVOICES.CANCEL",
     "DELIVERY_NOTES.SET_VERIFIER",
     "DELIVERY_NOTES.SET_ISSUER",
+    "PRODUCTS.ADJUST_STOCK",
+    "SERIAL_ITEMS.VIEW",
   ])
   viewer = await signIn(app, ["INVOICES.VIEW"])
   branchId = await mainBranchId()
@@ -303,6 +305,22 @@ describe("serial numbers on invoices", () => {
     const res = await app.inject({ method: "DELETE", url: `/api/v1/invoices/${id}/serials/${unit.id}`, headers: { cookie: user.cookie } })
     expect(res.statusCode).toBe(204)
     expect((await scan(serial(3))).json().added).toHaveLength(1)
+  })
+
+  it("keeps a scanned unit for the draft: a stock adjustment can't remove it", async () => {
+    const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(1) } })
+    const res = await app.inject({
+      method: "POST",
+      url: `/api/v1/products/${serialProductId}/stock-adjustments`,
+      headers: { cookie: user.cookie },
+      payload: { warehouseId: mainId, reason: "Damaged", remove: [unit.id] },
+    })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().error).toMatchObject({ code: "SERIAL_ITEMS_PICKED", details: { picks: [{ serialNumber: serial(1) }] } })
+    expect((await db.serialItem.findUniqueOrThrow({ where: { id: unit.id } })).status).toBe("inStock")
+    const list = await app.inject({ method: "GET", url: `/api/v1/serial-items?productId=${serialProductId}`, headers: { cookie: user.cookie } })
+    const shown = list.json().data.find((row: { id: number }) => row.id === unit.id)
+    expect(shown.pickedOn).toEqual({ id, draftNumber: expect.stringMatching(/-draft$/) })
   })
 
   it("finalizes: sells the scanned units, takes the stock and starts the warranty", async () => {
