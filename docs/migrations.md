@@ -96,5 +96,6 @@
 | `20261203090100_issue_old_imported_delivery_notes` | Data only: the 1,556 delivery notes imported as drafts before 2026-09-03 whose invoices are finalized become issued, `issuedAt` = their `createdAt`; item verifier System Bot, item issuer Administrator (`gpadminit@gundapower.com`), or System Bot when the note already had a verifier. Stops if either user is missing |
 | `20261203100000_master_data_changed_at` | `Product.changedAt`, `Customer.changedAt`, `Supplier.changedAt` (TIMESTAMPTZ(3), indexed; after the audit columns in the database, like `Product.stockVersion`), stamped with `clock_timestamp()` by the `<Table>_set_changed_at` triggers (`set_changed_at()`) on every insert and update, whoever writes; for `GET /<list>/sync?since=` |
 | `20261203110000_master_data_changed_at_ms` | `changedAt` → `changedAtMs` on the same three tables: BIGINT milliseconds since 1970 (default 0; the trigger always sets it), so the sync doesn't depend on timezones ([known-issues.md](known-issues.md)); indexes renamed, `set_changed_at()` replaced |
+| `20261204090000_product_change_ignores_changed_at` | `Product_notify_product_change` recreated with `changedAtMs` left out of its comparison, so a stock movement isn't also announced as a product change |
 
 Add a row for every new migration.

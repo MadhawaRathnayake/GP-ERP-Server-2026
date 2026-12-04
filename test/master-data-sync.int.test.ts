@@ -93,8 +93,9 @@ describe("lean rows", () => {
     expect(product).not.toHaveProperty("cost")
     expect(product).not.toHaveProperty("createdBy")
     const customer = (await sync("customers")).rows[0]
-    expect(customer).not.toHaveProperty("street")
+    expect(customer).toHaveProperty("street") // the forms show the chosen customer's address
     expect(customer).not.toHaveProperty("notes")
+    expect(customer).not.toHaveProperty("vatNumber")
   })
 
   it("a stock change made without modifiedAt still counts as a change", async () => {
