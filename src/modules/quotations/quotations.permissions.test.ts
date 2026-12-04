@@ -37,6 +37,7 @@ describe("permissionsForChange", () => {
 
   it("needs REOPEN to reopen, and UNDO_CONFIRMATION too when it was confirmed before cancelling", () => {
     expect(statusChange("cancelled", "active")).toEqual(["QUOTATIONS.REOPEN"])
+    expect(statusChange("autoCancelled", "active")).toEqual(["QUOTATIONS.REOPEN"])
     expect(statusChange("cancelledAfterPayment", "active")).toEqual(["QUOTATIONS.REOPEN", "QUOTATIONS.UNDO_CONFIRMATION"])
     expect(statusChange("cancelled", "paymentConfirmed")).toEqual(["QUOTATIONS.REOPEN", "QUOTATIONS.CONFIRM_PAYMENT"])
   })

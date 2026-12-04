@@ -42,10 +42,12 @@ export const quotationStatus = z
     "creditConfirmed",
     "paymentConfirmed",
     "invoiceCreated",
+    "autoCancelled",
   ])
   .describe(
     "New quotations are active. Cancelling a credit- or payment-confirmed quotation stores cancelledAfterCredit or " +
-      "cancelledAfterPayment. invoiceCreated is set by the invoice feature and locks the quotation",
+      "cancelledAfterPayment. invoiceCreated is set by the invoice feature and locks the quotation. autoCancelled is set " +
+      "by the server on an active quotation nobody has dated or changed in 3 months; it reopens like cancelled",
   )
 
 export const quotationType = z

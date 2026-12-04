@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { pageQuery, pageResult } from "#http/pagination.js"
+import { pageQuery, pageResult, syncResult } from "#http/pagination.js"
 import { countryCode } from "#modules/countries/countries.schema.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
@@ -42,6 +42,29 @@ export const customer = z.object({
 
 export const customerPage = pageResult(customer)
 
+// A row of the list every client keeps (GET /customers/sync): what lists, pickers and forms show and search (the
+// forms show the chosen customer's address), nothing more.
+// The full record is GET /customers/:id.
+export const customerRow = customer.pick({
+  id: true,
+  code: true,
+  type: true,
+  name: true,
+  email: true,
+  phones: true,
+  houseNumber: true,
+  street: true,
+  city: true,
+  district: true,
+  isCommissioned: true,
+  isActive: true,
+  isDormant: true,
+  totalInvoices: true,
+  isDeleted: true,
+})
+
+export const customerSync = syncResult(customerRow)
+
 export const customerIdsQuery = z.object({
   ids: z
     .string()
@@ -51,7 +74,8 @@ export const customerIdsQuery = z.object({
     .describe("Comma-separated customer ids, at most 100"),
 })
 
-export const customerList = z.array(customer)
+// GET /customers/by-ids: the same rows as the sync, for the list the client keeps.
+export const customerList = z.array(customerRow)
 
 export const listCustomersQuery = pageQuery.extend({
   q: z.string().trim().min(1).optional().describe("Case-insensitive partial match on code, name or email"),

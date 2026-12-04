@@ -67,6 +67,7 @@ describe("salesStage", () => {
     ["paymentConfirmed", "paymentConfirmed"],
     ["creditConfirmed", "creditConfirmed"],
     ["cancelled", "quotationCancelled"],
+    ["autoCancelled", "quotationAutoCancelled"],
     ["cancelledAfterPayment", "cancelledAfterPayment"],
     ["cancelledAfterCredit", "cancelledAfterCredit"],
     ["invoiceCreated", "invoiceNotLinked"],

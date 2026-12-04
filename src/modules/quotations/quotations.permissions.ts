@@ -11,7 +11,7 @@ export interface QuotationState {
   isDeleted: boolean
 }
 
-const CANCELLED: readonly QuotationStatus[] = ["cancelled", "cancelledAfterCredit", "cancelledAfterPayment"]
+const CANCELLED: readonly QuotationStatus[] = ["cancelled", "cancelledAfterCredit", "cancelledAfterPayment", "autoCancelled"]
 // Cancelling keeps the confirmation (cancelledAfter…), so reopening one of those undoes it.
 const CONFIRMED: readonly QuotationStatus[] = ["paymentConfirmed", "creditConfirmed", "cancelledAfterPayment", "cancelledAfterCredit"]
 

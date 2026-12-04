@@ -1,7 +1,7 @@
 import type { Prisma, Product } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
-import { paginate } from "#http/pagination.js"
+import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { addUnits, countUnitsInStock, removeUnits } from "#modules/serial-items/serial-items.service.js"
 import { changeStock } from "#modules/stock/stock.service.js"
@@ -13,6 +13,7 @@ import {
   TrackingTypeLockedError,
 } from "./products.errors.js"
 import type { CreateProductBody, ListProductsQuery, StockAdjustmentBody, UpdateProductBody } from "./products.schema.js"
+import { productRow } from "./products.schema.js"
 
 // Product holds the current price, cost and stock; every change to them is also recorded as a movement, in the same
 // transaction, so the movement tables are the full history and the product row is always their latest value. Price
@@ -31,12 +32,19 @@ export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListP
   )
 }
 
+/** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
+export async function syncProducts(query: SyncQuery) {
+  const { where, syncedAt } = await syncWindow(query)
+  const rows = await db.product.findMany({ where, select: selectOf(productRow), orderBy: { id: "asc" } })
+  return { rows, syncedAt }
+}
+
 /**
  * Just these products, e.g. the ones a live `product` event named. Deleted ones too (`isDeleted`), so a client
  * keeping the list can take them out.
  */
 export function listProductsByIds(ids: string[]) {
-  return db.product.findMany({ where: { id: { in: ids } }, orderBy: { id: "asc" } })
+  return db.product.findMany({ where: { id: { in: ids } }, select: selectOf(productRow), orderBy: { id: "asc" } })
 }
 
 export async function getProduct(id: string) {

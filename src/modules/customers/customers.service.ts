@@ -1,9 +1,10 @@
 import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { NotFoundError } from "#http/errors.js"
-import { paginate } from "#http/pagination.js"
+import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { CreateCustomerBody, ListCustomersQuery, UpdateCustomerBody } from "./customers.schema.js"
+import { customerRow } from "./customers.schema.js"
 
 // city and district are exact matches, so they use the Customer_city_idx and Customer_district_idx indexes.
 export function listCustomers({ q, city, district, includeDeleted, ...page }: ListCustomersQuery) {
@@ -26,12 +27,19 @@ export function listCustomers({ q, city, district, includeDeleted, ...page }: Li
   )
 }
 
+/** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
+export async function syncCustomers(query: SyncQuery) {
+  const { where, syncedAt } = await syncWindow(query)
+  const rows = await db.customer.findMany({ where, select: selectOf(customerRow), orderBy: { id: "asc" } })
+  return { rows, syncedAt }
+}
+
 /**
  * Just these customers, e.g. the ones a live `customer` event named. Deleted ones too (`isDeleted`), so a client
  * keeping the list can take them out.
  */
 export function listCustomersByIds(ids: string[]) {
-  return db.customer.findMany({ where: { id: { in: ids } }, orderBy: { id: "asc" } })
+  return db.customer.findMany({ where: { id: { in: ids } }, select: selectOf(customerRow), orderBy: { id: "asc" } })
 }
 
 export async function getCustomer(id: string) {

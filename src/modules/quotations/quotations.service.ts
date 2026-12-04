@@ -239,6 +239,7 @@ function cancelledStatus(current: QuotationStatus): QuotationStatus {
       return "cancelledAfterPayment"
     case "cancelledAfterCredit":
     case "cancelledAfterPayment":
+    case "autoCancelled":
       return current
     default:
       return "cancelled"

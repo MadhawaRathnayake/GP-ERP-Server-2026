@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { pageQuery, pageResult } from "#http/pagination.js"
+import { pageQuery, pageResult, syncResult } from "#http/pagination.js"
 import { countryCode } from "#modules/countries/countries.schema.js"
 
 const supplierId = z.string().regex(/^SUP\d{5,}$/, "Must be a supplier id like SUP00001")
@@ -30,6 +30,21 @@ export const supplier = z.object({
 
 export const supplierPage = pageResult(supplier)
 
+// A row of the list every client keeps (GET /suppliers/sync): what lists and pickers show and search, nothing more.
+// The full record is GET /suppliers/:id.
+export const supplierRow = supplier.pick({
+  id: true,
+  code: true,
+  name: true,
+  email: true,
+  phones: true,
+  city: true,
+  country: true,
+  isDeleted: true,
+})
+
+export const supplierSync = syncResult(supplierRow)
+
 export const supplierIdsQuery = z.object({
   ids: z
     .string()
@@ -39,7 +54,8 @@ export const supplierIdsQuery = z.object({
     .describe("Comma-separated supplier ids, at most 100"),
 })
 
-export const supplierList = z.array(supplier)
+// GET /suppliers/by-ids: the same rows as the sync, for the list the client keeps.
+export const supplierList = z.array(supplierRow)
 
 export const listSuppliersQuery = pageQuery.extend({
   q: z.string().trim().min(1).optional().describe("Case-insensitive partial match on code, name or email"),

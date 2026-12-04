@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { bigintNumber, money } from "#http/fields.js"
-import { pageQuery, pageResult } from "#http/pagination.js"
+import { pageQuery, pageResult, syncResult } from "#http/pagination.js"
 import { unitInput } from "#modules/serial-items/serial-items.schema.js"
 import { IMAGE_TYPES, type ImageType } from "./products.images.js"
 
@@ -39,6 +39,28 @@ export const product = z.object({
 
 export const productPage = pageResult(product)
 
+// A row of the list every client keeps (GET /products/sync): what lists, pickers and forms show and search, nothing
+// more. Never cost: the full record (GET /products/:id) has it, for users who open the product.
+export const productRow = product.pick({
+  id: true,
+  sku: true,
+  title: true,
+  description: true,
+  categoryId: true,
+  manufacturer: true,
+  countryOfOrigin: true,
+  imageUrl: true,
+  warrantyMonths: true,
+  price: true,
+  minimumStock: true,
+  stockInHand: true,
+  stockVersion: true,
+  trackingType: true,
+  isDeleted: true,
+})
+
+export const productSync = syncResult(productRow)
+
 export const productIdsQuery = z.object({
   ids: z
     .string()
@@ -48,7 +70,8 @@ export const productIdsQuery = z.object({
     .describe("Comma-separated product ids, at most 100"),
 })
 
-export const productList = z.array(product)
+// GET /products/by-ids: the same rows as the sync, for the list the client keeps.
+export const productList = z.array(productRow)
 
 export const listProductsQuery = pageQuery.extend({
   sku: z.string().trim().min(1).optional().describe("Case-insensitive partial match on SKU"),

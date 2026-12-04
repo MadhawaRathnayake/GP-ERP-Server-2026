@@ -25,6 +25,24 @@ Things that run without anyone calling them. If something "just works", it's pro
   every start.
 - Users get permission changes on their next request; they don't need to sign in again.
 
+## Every day
+
+Started by `src/server.ts` after the server listens (not by `buildApp`, so tests and scripts don't run it): once at
+start, then every 24 hours.
+
+| What | Where | Effect |
+|---|---|---|
+| Old quotations | `src/modules/quotations/quotations.expiry.ts` | An **active** quotation whose quotation date is over 3 months ago and that no person changed in 3 months (a change with no user, by the import or a migration, doesn't count) becomes `autoCancelled`, recorded as System Bot (`system@gundapower.com`). Confirmed ones (payment or credit) are never touched: a person invoices or cancels them. Reopening (QUOTATIONS.REOPEN) or any edit sets `modifiedAt`, which gives it another 3 months. Its `quotation_change` trigger tells open clients |
+
+## Change times of master data
+
+`Product`, `Customer` and `Supplier` have `changedAtMs` (milliseconds since 1970, from the database's clock), set by
+the database (`<Table>_set_changed_at`) on every insert and update, whoever writes: the app, a stock movement, a
+migration, psql. `GET /customers/sync`, `/suppliers/sync` and `/products/sync` use it to send a client only the rows
+changed since its last sync (`since` = the `syncedAt` it got last time, reaching back 2 minutes for transactions that
+committed late; `src/platform/http/pagination.ts`). A deleted row is a soft delete (`isDeleted: true`), so it comes in
+the sync like any other change and the client drops it.
+
 ## Cache invalidation
 
 - Every table has a `<Table>_notify_change` trigger. After any committed write (from the app, SQL, psql or another

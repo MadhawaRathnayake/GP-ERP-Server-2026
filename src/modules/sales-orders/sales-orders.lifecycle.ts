@@ -14,6 +14,7 @@ export const SALES_STAGES = [
   "paymentConfirmed",
   "creditConfirmed",
   "quotationCancelled",
+  "quotationAutoCancelled", // active and untouched for 3 months (quotations.expiry.ts)
   "cancelledAfterPayment",
   "cancelledAfterCredit",
   "invoiceCancelled", // the invoice was cancelled, which reopened the confirmed quotation for a new one
@@ -111,6 +112,8 @@ export function salesStage(order: LifecycleOrder): SalesStage {
       return invoice ? "invoiceCancelled" : "creditConfirmed"
     case "cancelled":
       return "quotationCancelled"
+    case "autoCancelled":
+      return "quotationAutoCancelled"
     case "cancelledAfterPayment":
       return "cancelledAfterPayment"
     case "cancelledAfterCredit":
@@ -126,6 +129,7 @@ const REACHED: Record<SalesStage, { step: SalesStepKey; stopped: boolean }> = {
   paymentConfirmed: { step: "confirmed", stopped: false },
   creditConfirmed: { step: "confirmed", stopped: false },
   quotationCancelled: { step: "quotation", stopped: true },
+  quotationAutoCancelled: { step: "quotation", stopped: true },
   cancelledAfterPayment: { step: "confirmed", stopped: true },
   cancelledAfterCredit: { step: "confirmed", stopped: true },
   invoiceCancelled: { step: "confirmed", stopped: false },

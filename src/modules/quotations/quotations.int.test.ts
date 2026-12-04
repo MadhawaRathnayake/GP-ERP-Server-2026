@@ -3,6 +3,7 @@ import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import { cleanupTestUsers, keepUserDropdown, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 import { getSettings } from "#modules/settings/settings.service.js"
+import { autoCancelOldQuotations } from "./quotations.expiry.js"
 
 let app: App
 let user: TestUser // every quotation permission
@@ -282,5 +283,32 @@ describe("quotations", () => {
 
   it("returns 404 for an unknown id", async () => {
     expect((await app.inject({ url: "/api/v1/quotations/999999999", headers: { cookie: user.cookie } })).statusCode).toBe(404)
+  })
+})
+
+// Also cancels the real old active quotations in ERP-DB, as the daily job does anyway.
+describe("automatic cancelling", () => {
+  it("cancels an active quotation no person dated or changed in 3 months, never a confirmed one; reopening gives 3 more", async () => {
+    const make = async () => (await create(user, { customerId, items: [{ productId, quantity: 1 }] })).json().id as number
+    const [stale, imported, confirmed, editedLately] = [await make(), await make(), await make(), await make()]
+    expect((await patch(user, confirmed, { status: "paymentConfirmed" })).statusCode).toBe(200)
+    const longAgo = new Date()
+    longAgo.setUTCMonth(longAgo.getUTCMonth() - 4)
+    await db.quotation.updateMany({ where: { id: { in: [stale, confirmed] } }, data: { quotationDate: longAgo, createdAt: longAgo, modifiedAt: longAgo } })
+    await db.quotation.update({ where: { id: editedLately }, data: { quotationDate: longAgo, createdAt: longAgo, modifiedAt: new Date(), modifiedBy: user.id } })
+    // Touched lately by the import, not by a person.
+    await db.quotation.update({ where: { id: imported }, data: { quotationDate: longAgo, createdAt: longAgo, modifiedAt: new Date(), modifiedBy: null } })
+
+    expect(await autoCancelOldQuotations()).toBeGreaterThanOrEqual(1)
+    const statusOf = async (id: number) => (await db.quotation.findUniqueOrThrow({ where: { id } })).status
+    expect(await statusOf(stale)).toBe("autoCancelled")
+    expect(await statusOf(imported)).toBe("autoCancelled")
+    expect(await statusOf(confirmed)).toBe("paymentConfirmed")
+    expect(await statusOf(editedLately)).toBe("active")
+
+    expect((await patch(seller, stale, { status: "active" })).statusCode).toBe(403)
+    expect((await patch(user, stale, { status: "active" })).json().status).toBe("active")
+    await autoCancelOldQuotations()
+    expect(await statusOf(stale)).toBe("active")
   })
 })

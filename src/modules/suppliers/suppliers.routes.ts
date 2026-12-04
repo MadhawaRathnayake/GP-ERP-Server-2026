@@ -1,6 +1,7 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
-import { createSupplierBody, listSuppliersQuery, supplier, supplierIdParams, supplierIdsQuery, supplierList, supplierPage, updateSupplierBody } from "./suppliers.schema.js";
-import { createSupplier, deleteSupplier, getSupplier, listSuppliers, listSuppliersByIds, updateSupplier } from "./suppliers.service.js";
+import { createSupplierBody, listSuppliersQuery, supplier, supplierIdParams, supplierIdsQuery, supplierList, supplierPage, supplierSync, updateSupplierBody } from "./suppliers.schema.js";
+import { createSupplier, deleteSupplier, getSupplier, listSuppliers, listSuppliersByIds, syncSuppliers, updateSupplier } from "./suppliers.service.js";
+import { syncQuery } from "#http/pagination.js";
 import { actorOf } from "#security/auth.plugin.js";
 
 const routes: FastifyPluginAsyncZod = async (app) => {
@@ -11,6 +12,17 @@ const routes: FastifyPluginAsyncZod = async (app) => {
             config: { permission: "SUPPLIERS.VIEW", cache: ["Supplier"]}
         },
         (req) => listSuppliers(req.query),
+    )
+
+    // The list every client keeps, then only what changed (pagination.ts → Sync). Not cached: every `since` is a new URL,
+    // and the query is small.
+    app.get(
+        "/sync",
+        {
+            schema: { querystring: syncQuery, response: { 200: supplierSync } },
+            config: { permission: "SUPPLIERS.VIEW" },
+        },
+        (req) => syncSuppliers(req.query),
     )
 
     // The rows a live `supplier` event names (GET /api/v1/events), deleted ones included, so a client keeping the whole

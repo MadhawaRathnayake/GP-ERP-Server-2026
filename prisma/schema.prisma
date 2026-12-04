@@ -332,6 +332,7 @@ model Product {
   purchaseOrderItems       PurchaseOrderItem[]
   goodsReceivedNoteItems   GoodsReceivedNoteItem[]
   grnDeliveryItems         GoodsReceivedNoteDeliveryItem[]
+  changedAtMs              BigInt                          @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator                  User?                           @relation("ProductCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                String?
   createdAt                DateTime                        @default(now()) @db.Timestamptz(3)
@@ -343,6 +344,7 @@ model Product {
   @@index([categoryId])
   @@index([sku(ops: raw("gin_trgm_ops"))], type: Gin, map: "Product_sku_trgm_idx") // `contains` searches
   @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "Product_title_trgm_idx")
+  @@index([changedAtMs])
 }
 
 // Movement tables are history: one row per change, appended and never edited. A product with history can't be
@@ -589,6 +591,7 @@ model Customer {
   notes                 String?
   quotations            Quotation[]
   invoices              Invoice[]
+  changedAtMs           BigInt       @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator               User?        @relation("CustomerCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime     @default(now()) @db.Timestamptz(3)
@@ -608,6 +611,7 @@ model Customer {
   @@index([code(ops: raw("gin_trgm_ops"))], type: Gin, map: "Customer_code_trgm_idx") // `contains` searches
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "Customer_name_trgm_idx")
   @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "Customer_email_trgm_idx")
+  @@index([changedAtMs])
 }
 
 // ─── Purchases ───────────────────────────────────────────────────────────────────
@@ -632,6 +636,7 @@ model Supplier {
   internalRequisitions InternalRequisition[]
   purchaseOrders       PurchaseOrder[]
   goodsReceivedNotes   GoodsReceivedNote[]
+  changedAtMs          BigInt                @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator              User?                 @relation("SupplierCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy            String?
   createdAt            DateTime              @default(now()) @db.Timestamptz(3)
@@ -646,6 +651,7 @@ model Supplier {
   @@index([vatNumber])
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "Supplier_name_trgm_idx") // `contains` searches
   @@index([email(ops: raw("gin_trgm_ops"))], type: Gin, map: "Supplier_email_trgm_idx")
+  @@index([changedAtMs])
 }
 
 // ─── Sales orders ─────────────────────────────────────────────────────────────────
@@ -686,6 +692,7 @@ enum QuotationStatus {
   creditConfirmed
   paymentConfirmed
   invoiceCreated // turned into an invoice
+  autoCancelled // by the server: active and untouched for 3 months (modules/quotations/quotations.expiry.ts)
 }
 
 // How a line's discountValue is read. fixed = an amount off the whole line, not per unit.

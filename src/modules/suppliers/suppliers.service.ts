@@ -1,9 +1,10 @@
 import { db } from "#core/db.js";
 import type { Prisma } from "#generated/prisma/client.js";
 import { NotFoundError } from "#http/errors.js";
-import { paginate } from "#http/pagination.js";
+import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js";
 import type { Actor } from "#security/auth.plugin.js";
-import type { CreateSupplierBody, ListSuppliersQuery, UpdateSupplierBody } from "./suppliers.schema.js";
+import type { CreateSupplierBody, ListSuppliersQuery, UpdateSupplierBody } from "./suppliers.schema.js"
+import { supplierRow } from "./suppliers.schema.js";
 
 export function listSuppliers({ q, includeDeleted, ...page }: ListSuppliersQuery) {
     const where: Prisma.SupplierWhereInput = {
@@ -22,12 +23,19 @@ export function listSuppliers({ q, includeDeleted, ...page }: ListSuppliersQuery
   )
 }
 
+/** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
+export async function syncSuppliers(query: SyncQuery) {
+  const { where, syncedAt } = await syncWindow(query)
+  const rows = await db.supplier.findMany({ where, select: selectOf(supplierRow), orderBy: { id: "asc" } })
+  return { rows, syncedAt }
+}
+
 /**
  * Just these suppliers, e.g. the ones a live `supplier` event named. Deleted ones too (`isDeleted`), so a client
  * keeping the list can take them out.
  */
 export function listSuppliersByIds(ids: string[]) {
-  return db.supplier.findMany({ where: { id: { in: ids } }, orderBy: { id: "asc" } })
+  return db.supplier.findMany({ where: { id: { in: ids } }, select: selectOf(supplierRow), orderBy: { id: "asc" } })
 }
 
 export async function getSupplier(id: string) {
