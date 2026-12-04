@@ -100,6 +100,8 @@ model User {
   passwordHash String // platform/security/password.ts; never selected unless asked for (global omit in platform/core/db.ts)
   roleId       String
   role         Role               @relation("UserRole", fields: [roleId], references: [id], onDelete: Restrict) // a role in use can't be deleted
+  branchId     Int // where the user works; their documents get this branch (docs/plans/warehouses.md)
+  branch       Branch             @relation("UserBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator      User               @relation("UserCreatedBy", fields: [createdBy], references: [id], onDelete: NoAction)
   createdBy    String
   createdAt    DateTime           @default(now()) @db.Timestamptz(3)
@@ -191,8 +193,28 @@ model User {
   modifiedInvoiceSerialItems       InvoiceSerialItem[]             @relation("InvoiceSerialItemModifiedBy")
   createdNumberSequences           NumberSequence[]                @relation("NumberSequenceCreatedBy")
   modifiedNumberSequences          NumberSequence[]                @relation("NumberSequenceModifiedBy")
+  createdBranches                  Branch[]                        @relation("BranchCreatedBy")
+  modifiedBranches                 Branch[]                        @relation("BranchModifiedBy")
 
   @@index([roleId])
+  @@index([branchId])
+}
+
+// A branch is where staff work (sales, procurement, finance); every user belongs to one (docs/plans/warehouses.md).
+// The code ("01", "02", …) is given by the server, the next after the highest, and never changes: it goes into every
+// new document number. Branches are never deleted: "deleting" one nobody belongs to sets isDeleted = true.
+model Branch {
+  id         Int       @id @default(autoincrement())
+  code       String    @unique @db.Char(2) // two digits (CHECK); "01" = Main Branch
+  name       String    @unique
+  users      User[]    @relation("UserBranch")
+  creator    User?     @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy  String?
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
+  modifier   User?     @relation("BranchModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy String?
+  modifiedAt DateTime? @db.Timestamptz(3)
+  isDeleted  Boolean   @default(false)
 }
 
 // Signed-in sessions; Redis caches them in front of this table. See platform/security/sessions.ts.

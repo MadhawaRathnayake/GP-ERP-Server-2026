@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { TEST_PASSWORD, TEST_PREFIX, cleanupTestUsers, createTestRole, login, signIn, startApp, systemRoleId, type TestUser } from "#test/helpers.js"
+import { TEST_PASSWORD, TEST_PREFIX, cleanupTestUsers, createTestRole, login, mainBranchId, signIn, startApp, systemRoleId, type TestUser } from "#test/helpers.js"
 
 let app: App
 let admin: TestUser // an admin whose role is directly under Super Admin
 let adminRoleId: string
 let roleId: string // a role under the admin's role, for users created through the API
+let branchId: number // the Main Branch
 const email = (label: string) => `${TEST_PREFIX}${label}-${Date.now()}@test.local`
 const ADMIN = ["USERS.VIEW", "USERS.CREATE", "USERS.EDIT"] as const
 
@@ -15,6 +16,7 @@ beforeAll(async () => {
   adminRoleId = (await createTestRole([...ADMIN])).id
   admin = await signIn(app, { roleId: adminRoleId })
   roleId = (await createTestRole(["DASHBOARD.VIEW"], adminRoleId)).id
+  branchId = await mainBranchId()
 })
 
 /** A signed-in user in a role the admin manages. */
@@ -22,6 +24,7 @@ const managedUser = () => signIn(app, { roleId })
 
 afterAll(async () => {
   await cleanupTestUsers()
+  await db.branch.deleteMany({ where: { name: { startsWith: TEST_PREFIX } } })
   await app.close()
 })
 
@@ -35,13 +38,13 @@ describe("users", () => {
   it("can be viewed with USERS.VIEW but only created with USERS.CREATE", async () => {
     const viewer = await signIn(app, ["USERS.VIEW"])
     expect((await app.inject({ url: "/api/v1/users", headers: { cookie: viewer.cookie } })).statusCode).toBe(200)
-    const res = await create({ name: "X", email: email("x"), password: "password1", roleId }, viewer.cookie)
+    const res = await create({ name: "X", email: email("x"), password: "password1", roleId, branchId }, viewer.cookie)
     expect(res.statusCode).toBe(403)
     expect(res.json().error.details).toEqual({ permission: "USERS.CREATE" })
   })
 
   it("creates a user with a USER00001-style id and audit fields", async () => {
-    const res = await create({ name: "Jane Doe", email: email("Jane").toUpperCase(), password: "password1", roleId })
+    const res = await create({ name: "Jane Doe", email: email("Jane").toUpperCase(), password: "password1", roleId, branchId })
     expect(res.statusCode).toBe(201)
     const created = res.json()
     expect(created.id).toMatch(/^USER\d{5,}$/)
@@ -49,6 +52,8 @@ describe("users", () => {
       name: "Jane Doe",
       roleId,
       roleName: expect.stringMatching(new RegExp(`^${TEST_PREFIX}`)),
+      branchId,
+      branchName: "Main Branch",
       isDeleted: false,
       canManage: true,
       createdBy: admin.id,
@@ -60,13 +65,13 @@ describe("users", () => {
   })
 
   it("numbers users in sequence", async () => {
-    const first = (await create({ name: "Seq A", email: email("a"), password: "password1", roleId })).json().id
-    const second = (await create({ name: "Seq B", email: email("b"), password: "password1", roleId })).json().id
+    const first = (await create({ name: "Seq A", email: email("a"), password: "password1", roleId, branchId })).json().id
+    const second = (await create({ name: "Seq B", email: email("b"), password: "password1", roleId, branchId })).json().id
     expect(Number(second.slice(4))).toBe(Number(first.slice(4)) + 1)
   })
 
   it("ignores audit fields sent by the client", async () => {
-    const res = await create({ name: "Sneaky", email: email("sneaky"), password: "password1", roleId, createdBy: "USER99999", id: "USER99999" })
+    const res = await create({ name: "Sneaky", email: email("sneaky"), password: "password1", roleId, branchId, createdBy: "USER99999", id: "USER99999" })
     expect(res.statusCode).toBe(201)
     expect(res.json()).toMatchObject({ createdBy: admin.id })
     expect(res.json().id).not.toBe("USER99999")
@@ -75,7 +80,7 @@ describe("users", () => {
   it("creates a user who can then sign in with their role's permissions", async () => {
     const role = await createTestRole(["REPORTS.VIEW"], adminRoleId)
     const address = email("role")
-    expect((await create({ name: "Role User", email: address, password: "password1", roleId: role.id })).statusCode).toBe(201)
+    expect((await create({ name: "Role User", email: address, password: "password1", roleId: role.id, branchId })).statusCode).toBe(201)
 
     const cookie = await login(app, address, "password1")
     expect((await app.inject({ url: "/api/v1/auth/me", headers: { cookie } })).json().permissions).toEqual(["REPORTS.VIEW"])
@@ -83,14 +88,14 @@ describe("users", () => {
 
   it("rejects a duplicate email with a clear message", async () => {
     const address = email("dup")
-    await create({ name: "First", email: address, password: "password1", roleId })
-    const res = await create({ name: "Second", email: address, password: "password1", roleId })
+    await create({ name: "First", email: address, password: "password1", roleId, branchId })
+    const res = await create({ name: "Second", email: address, password: "password1", roleId, branchId })
     expect(res.statusCode).toBe(409)
     expect(res.json().error.message).toBe("A user with this email already exists")
   })
 
   it("rejects an unknown role", async () => {
-    const res = await create({ name: "X", email: email("norole"), password: "password1", roleId: "ROLE999999" })
+    const res = await create({ name: "X", email: email("norole"), password: "password1", roleId: "ROLE999999", branchId })
     expect(res.statusCode).toBe(400)
     expect(res.json().error.message).toBe("The selected role does not exist")
   })
@@ -99,7 +104,7 @@ describe("users", () => {
     const res = await create({ name: "", email: "nope", password: "short" })
     expect(res.statusCode).toBe(400)
     const paths = res.json().error.details.map((d: { path: string }) => d.path)
-    expect(paths).toEqual(expect.arrayContaining(["/name", "/email", "/password", "/roleId"]))
+    expect(paths).toEqual(expect.arrayContaining(["/name", "/email", "/password", "/roleId", "/branchId"]))
   })
 
   it("records who modified a user and when", async () => {
@@ -153,10 +158,26 @@ describe("users", () => {
     await expect(login(app, user.email, TEST_PASSWORD)).resolves.toBeTruthy()
   })
 
-  it("lets users change their own name, email and password, not their own role or status", async () => {
+  it("puts a user only in a branch that isn't deleted", async () => {
+    const last = await db.branch.findFirst({ orderBy: { code: "desc" }, select: { code: true } })
+    const code = String(Number(last?.code ?? 0) + 1).padStart(2, "0")
+    const closed = await db.branch.create({ data: { code, name: `${TEST_PREFIX}closed-${Date.now()}`, isDeleted: true } })
+    const user = await managedUser()
+    const refused = [
+      await create({ name: "X", email: email("closed"), password: "password1", roleId, branchId: closed.id }),
+      await update(user.id, { branchId: closed.id }),
+      await update(user.id, { branchId: 2147483647 }),
+    ]
+    for (const res of refused) {
+      expect(res.statusCode).toBe(400)
+      expect(res.json().error.message).toBe("The selected branch does not exist or is deleted")
+    }
+  })
+
+  it("lets users change their own name, email and password, not their own role, branch or status", async () => {
     const self = await signIn(app, { roleId: adminRoleId })
     expect((await update(self.id, { name: "Me" }, self.cookie)).json()).toMatchObject({ name: "Me", canManage: false })
-    for (const change of [{ isDeleted: true }, { roleId }]) {
+    for (const change of [{ isDeleted: true }, { roleId }, { branchId }]) {
       const res = await update(self.id, change, self.cookie)
       expect(res.statusCode).toBe(403)
       expect(res.json().error.code).toBe("OWN_ACCOUNT")
@@ -176,7 +197,7 @@ describe("users", () => {
     // Nor give anyone a role outside the branch, or create a user in one.
     const user = await managedUser()
     expect((await update(user.id, { roleId: outsider.roleId })).json().error.code).toBe("OUTSIDE_BRANCH")
-    const created = await create({ name: "X", email: email("out"), password: "password1", roleId: adminRoleId })
+    const created = await create({ name: "X", email: email("out"), password: "password1", roleId: adminRoleId, branchId })
     expect(created.json().error.code).toBe("OUTSIDE_BRANCH")
   })
 
@@ -185,7 +206,7 @@ describe("users", () => {
     const superAdmin = await signIn(app, { roleId: systemId })
     const user = await managedUser()
     const refused = [
-      await create({ name: "X", email: email("sys"), password: "password1", roleId: systemId }, superAdmin.cookie),
+      await create({ name: "X", email: email("sys"), password: "password1", roleId: systemId, branchId }, superAdmin.cookie),
       await update(user.id, { roleId: systemId }, superAdmin.cookie),
     ]
     for (const res of refused) expect(res.json().error.code).toBe("SYSTEM_ROLE")
@@ -204,7 +225,7 @@ describe("users", () => {
 
   it("never stores the plain password", async () => {
     const address = email("hash")
-    await create({ name: "Hash Check", email: address, password: "password1", roleId })
+    await create({ name: "Hash Check", email: address, password: "password1", roleId, branchId })
     const row = await db.user.findUniqueOrThrow({ where: { email: address }, omit: { passwordHash: false } })
     expect(row.passwordHash).toMatch(/^scrypt\$/)
   })

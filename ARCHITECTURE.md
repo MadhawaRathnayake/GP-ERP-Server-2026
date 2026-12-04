@@ -20,8 +20,8 @@ For how to add an API, permissions, caching and errors, see the [README](README.
  ┌─ modules/ — business capabilities ────────────────────────────────────────────────────────────────┐
  │  products · categories · accessories · serial-items · stock · customers · suppliers · countries    │
  │  · quotations · invoices · delivery-notes · internal-requisitions · purchase-orders                │
- │  · goods-received-notes · approvals · dropdowns · settings · users · roles · auth · permissions    │
- │  · health                                                                                          │
+ │  · goods-received-notes · approvals · dropdowns · settings · branches · users · roles · auth       │
+ │  · permissions · health                                                                            │
  │  services hold the business rules and know nothing about HTTP, cookies or who called them          │
  └─────────────────┬──────────────────────────────────────────────────────┬───────────────────────────┘
                    ▼                                                      ▼

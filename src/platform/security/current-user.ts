@@ -11,6 +11,7 @@ export const currentUser = z.object({
   email: z.string(),
   roleId: z.string(),
   roleName: z.string(),
+  branch: z.object({ id: z.number().int(), code: z.string(), name: z.string() }).describe("Where the user works; their documents get this branch"),
   isSuperAdmin: z.boolean().describe("true = the user's role is the system role (Super Admin)"),
   permissions: z.array(permissionKeySchema).describe("The permissions of the user's role. Show a screen when it has <SCREEN>.VIEW"),
 })
@@ -23,11 +24,11 @@ export type CurrentUser = z.infer<typeof currentUser>
  * grants apply on the user's next request.
  */
 export function getCurrentUser(userId: string): Promise<CurrentUser | null> {
-  const tables = ["User", "Role", "Permission", "RolePermission"]
+  const tables = ["User", "Role", "Permission", "RolePermission", "Branch"]
   return cache.remember({ tables, key: `auth:user:${userId}` }, async () => {
     const user = await db.user.findUnique({
       where: { id: userId },
-      include: { role: { include: { permissions: grantsSelect } } },
+      include: { role: { include: { permissions: grantsSelect } }, branch: { select: { id: true, code: true, name: true } } },
     })
     if (!user || user.isDeleted) return null
     return {
@@ -36,6 +37,7 @@ export function getCurrentUser(userId: string): Promise<CurrentUser | null> {
       email: user.email,
       roleId: user.roleId,
       roleName: user.role.name,
+      branch: user.branch,
       isSuperAdmin: user.role.isSystem,
       permissions: roleKeys(user.role),
     }

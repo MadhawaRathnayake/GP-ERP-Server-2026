@@ -1,9 +1,9 @@
 import { AppError } from "#http/errors.js"
 
-/** A user tried to change their own role or status (deactivate or restore themselves). */
+/** A user tried to change their own role, branch or status (deactivate or restore themselves). */
 export class OwnAccountError extends AppError {
   constructor() {
-    super(403, "OWN_ACCOUNT", "You can change your own name, email and password, but not your own role or status")
+    super(403, "OWN_ACCOUNT", "You can change your own name, email and password, but not your own role, branch or status")
   }
 }
 

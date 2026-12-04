@@ -5,6 +5,7 @@ const name = z.string().trim().min(1).max(100)
 const email = z.string().trim().toLowerCase().pipe(z.email())
 const password = z.string().min(8, "Password must be at least 8 characters").max(200)
 const roleId = z.string().regex(/^ROLE\d{4,}$/, "Must be a role id like ROLE0001").describe("The user's permissions are the permissions of this role")
+const branchId = z.number().int().positive().describe("Where the user works; the documents they make get this branch")
 
 export const userIdParams = z.object({ id: userId })
 
@@ -15,6 +16,8 @@ export const user = z.object({
   email: z.string(),
   roleId: z.string(),
   roleName: z.string(),
+  branchId: z.number().int(),
+  branchName: z.string(),
   isDeleted: z.boolean(),
   createdAt: z.date(),
   createdBy: z.string(),
@@ -35,6 +38,7 @@ export const createUserBody = z.object({
   email,
   password,
   roleId,
+  branchId,
 })
 
 export const updateUserBody = z
@@ -43,6 +47,7 @@ export const updateUserBody = z
     email,
     password: password.describe("Replaces the current password and signs the user out of their other sessions"),
     roleId,
+    branchId,
     isDeleted: z.boolean().describe("true = deleted: can't sign in, hidden from lists by default"),
   })
   .partial()

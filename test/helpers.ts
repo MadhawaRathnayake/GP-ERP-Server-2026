@@ -26,6 +26,11 @@ export async function startApp(): Promise<App> {
   return app
 }
 
+/** The id of branch 01, the Main Branch, which the branches migration creates. Test users work there. */
+export async function mainBranchId() {
+  return (await db.branch.findUniqueOrThrow({ where: { code: "01" }, select: { id: true } })).id
+}
+
 /** The id of the system role (Super Admin), which `npm run db:seed` creates. */
 export async function systemRoleId() {
   return (await db.role.findFirstOrThrow({ where: { isSystem: true }, select: { id: true } })).id
@@ -51,6 +56,7 @@ export async function createTestRole(permissions: PermissionKey[], parentRoleId?
  */
 export async function signIn(app: App, access: PermissionKey[] | { roleId: string }): Promise<TestUser> {
   const roleId = Array.isArray(access) ? (await createTestRole(access)).id : access.roleId
+  const branchId = await mainBranchId()
   const id = await reserveUserId()
   const email = `${TEST_PREFIX}${randomUUID().slice(0, 8)}@test.local`
   await db.user.create({
@@ -61,6 +67,7 @@ export async function signIn(app: App, access: PermissionKey[] | { roleId: strin
       email,
       passwordHash: await hashPassword(TEST_PASSWORD),
       roleId,
+      branchId,
     },
   })
   return { id, email, roleId, cookie: await login(app, email, TEST_PASSWORD) }

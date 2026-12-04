@@ -10,17 +10,18 @@ import type { CreateUserBody, ListUsersQuery, UpdateUserBody } from "./users.sch
 
 // An admin creates, edits and deactivates the users in the roles below their own role (modules/roles/roles.access.ts);
 // nobody gives a user the Super Admin role. Every user can change their own name, email and password, but not their
-// own role or status: so nobody can promote, lock out or deactivate themselves, and the one Super Admin's account
+// own role, branch or status: so nobody can promote, lock out or deactivate themselves, and the one Super Admin's account
 // can only be changed by the Super Admin (or recovered with `npm run admin:restore`).
 
-const withRole = { role: { select: { name: true, isSystem: true } } } satisfies Prisma.UserInclude
+const withRole = { role: { select: { name: true, isSystem: true } }, branch: { select: { name: true } } } satisfies Prisma.UserInclude
 
 // GetPayload doesn't know about the global `omit` in platform/core/db.ts, so drop passwordHash here to match what queries return.
 type UserRow = Omit<Prisma.UserGetPayload<{ include: typeof withRole }>, "passwordHash">
 
-const toUser = ({ role, ...user }: UserRow, managed: ReadonlySet<string>) => ({
+const toUser = ({ role, branch, ...user }: UserRow, managed: ReadonlySet<string>) => ({
   ...user,
   roleName: role.name,
+  branchName: branch.name,
   canManage: managed.has(user.roleId),
 })
 
@@ -41,6 +42,7 @@ export async function getUser(id: string, manager: Manager) {
 export async function createUser({ password, ...data }: CreateUserBody, manager: Manager) {
   const managed = await managedBy(manager)
   await assertAssignable(data.roleId, managed)
+  await assertActiveBranch(data.branchId)
   const user = await db.user
     .create({
       data: { ...data, passwordHash: await hashPassword(password), createdBy: manager.id },
@@ -53,7 +55,7 @@ export async function createUser({ password, ...data }: CreateUserBody, manager:
 export async function updateUser(id: string, { password, ...changes }: UpdateUserBody, manager: Manager) {
   const target = await findUser(id)
   const managed = await managedBy(manager)
-  const changesAccess = changes.roleId !== undefined || changes.isDeleted !== undefined
+  const changesAccess = changes.roleId !== undefined || changes.branchId !== undefined || changes.isDeleted !== undefined
   if (id === manager.id) {
     if (changesAccess) throw new OwnAccountError()
   } else if (target.role.isSystem) {
@@ -62,6 +64,7 @@ export async function updateUser(id: string, { password, ...changes }: UpdateUse
     throw new OutsideBranchError("You can only manage the users in the roles under your own role")
   }
   if (changes.roleId !== undefined && changes.roleId !== target.roleId) await assertAssignable(changes.roleId, managed)
+  if (changes.branchId !== undefined && changes.branchId !== target.branchId) await assertActiveBranch(changes.branchId)
 
   const user = await db.user
     .update({
@@ -108,6 +111,12 @@ async function assertAssignable(roleId: string, managed: ReadonlySet<string>) {
   if (!role) throw new BadRequestError("The selected role does not exist")
   if (role.isSystem) throw new SystemRoleError()
   if (!managed.has(roleId)) throw new OutsideBranchError("You can only give users the roles under your own role")
+}
+
+/** A user can be put only in a branch that exists and isn't deleted. */
+async function assertActiveBranch(branchId: number) {
+  const branch = await db.branch.findUnique({ where: { id: branchId }, select: { isDeleted: true } })
+  if (!branch || branch.isDeleted) throw new BadRequestError("The selected branch does not exist or is deleted")
 }
 
 function toUserWriteError(err: unknown): never {

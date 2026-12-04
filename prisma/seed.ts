@@ -8,6 +8,7 @@ import { syncPermissions, toGrantRows } from "#security/permission-table.js"
 import { reserveUserId } from "#modules/users/users.service.js"
 
 const SUPER_ADMIN_ROLE = "Super Admin"
+const MAIN_BRANCH_CODE = "01"
 
 // PLACEHOLDER: first admin login. Set SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD in .env; change the password after first sign-in.
 const adminEmail = process.env.SEED_ADMIN_EMAIL?.trim().toLowerCase()
@@ -31,11 +32,21 @@ const role =
     },
   }))
 
-// The first user has nobody to be created by, so they are their own creator.
+// The first user has nobody to be created by, so they are their own creator. They work at the Main Branch, which the
+// branches migration creates.
 if (!(await db.user.findUnique({ where: { email: adminEmail } }))) {
   const id = await reserveUserId()
+  const branch = await db.branch.findUniqueOrThrow({ where: { code: MAIN_BRANCH_CODE } })
   await db.user.create({
-    data: { id, createdBy: id, name: "Administrator", email: adminEmail, passwordHash: await hashPassword(adminPassword), roleId: role.id },
+    data: {
+      id,
+      createdBy: id,
+      name: "Administrator",
+      email: adminEmail,
+      passwordHash: await hashPassword(adminPassword),
+      roleId: role.id,
+      branchId: branch.id,
+    },
   })
 }
 

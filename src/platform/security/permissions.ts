@@ -32,6 +32,12 @@ export const PERMISSIONS = {
     VIEW: "See which screens need approval (admin screen)",
     EDIT: "Turn approval on or off per screen",
   },
+  BRANCHES: {
+    VIEW: "See branches (admin screen)",
+    CREATE: "Create branches",
+    EDIT: "Rename and restore branches",
+    DELETE: "Delete branches nobody belongs to",
+  },
   DASHBOARD: { VIEW: "Open the dashboard" },
   PRODUCTS: {
     VIEW: "View products",
@@ -153,7 +159,7 @@ const PERMISSION_KEYS = PERMISSION_DEFINITIONS.map((p) => p.key) as [PermissionK
  * Permission groups only the Super Admin can grant or take away, on any role. An admin can't give them to the roles
  * under them even when their own role has them.
  */
-export const SUPER_ADMIN_ONLY_SCREENS: readonly ScreenCode[] = ["SETTINGS", "DROPDOWNS", "APPROVALS"]
+export const SUPER_ADMIN_ONLY_SCREENS: readonly ScreenCode[] = ["SETTINGS", "DROPDOWNS", "APPROVALS", "BRANCHES"]
 
 export const isSuperAdminOnly = (key: PermissionKey) => SUPER_ADMIN_ONLY_SCREENS.some((screen) => key.startsWith(`${screen}.`))
 

@@ -7,7 +7,7 @@ const permission = z.object({
   screenCode: z.string(),
   permissionCode: z.string(),
   description: z.string(),
-  superAdminOnly: z.boolean().describe("true = only the Super Admin can give or take it away (Settings, Dropdowns, Approvals)"),
+  superAdminOnly: z.boolean().describe("true = only the Super Admin can give or take it away (Settings, Dropdowns, Approvals, Branches)"),
 })
 
 const routes: FastifyPluginAsyncZod = async (app) => {

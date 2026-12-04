@@ -164,13 +164,13 @@ Authorization uses **permission codes**: a screen code plus a permission code, w
 
 **The system role (Super Admin, `Role.isSystem = true`):** there is one (`Role_one_system_key`), at the top of the role hierarchy. It has every permission, worked out in code by `roleKeys()` in `security/permission-table.ts`, whatever its grant rows say, so it also gets permissions added later. Nobody can change it or give it to a user (`409 SYSTEM_ROLE`), and only the Super Admin can change the Super Admin's own account (name, email, password; `403 SUPER_ADMIN_USER`). If the Super Admin is locked out, `npm run admin:restore -- <email>` on the server gives that user Super Admin again.
 
-**The role hierarchy** (`src/modules/roles/roles.access.ts`): every other role has a managing role (`Role.parentRoleId`). An admin manages the roles below their own role, at any depth, and the users in them: create roles under their own role or below it, edit those roles, and create, edit and deactivate their users (`403 OUTSIDE_BRANCH` otherwise). They never manage their own role, a role above or beside it, or the Super Admin. Everyone with `ROLES.VIEW` / `USERS.VIEW` sees every role and user; responses carry `canManage` for the signed-in user. An admin can give or take away only permissions their own role has, and never the Super-Admin-only groups `SETTINGS`, `DROPDOWNS` and `APPROVALS` (`SUPER_ADMIN_ONLY_SCREENS` in `permissions.ts`; `403 NOT_GRANTABLE`). Taking a permission from a role leaves the roles below it as they are. Only the Super Admin moves a role under another one (`parentRoleId`; `403 PARENT_CHANGE`). Roles directly under Super Admin with no admin of their own are managed by the Super Admin only.
+**The role hierarchy** (`src/modules/roles/roles.access.ts`): every other role has a managing role (`Role.parentRoleId`). An admin manages the roles below their own role, at any depth, and the users in them: create roles under their own role or below it, edit those roles, and create, edit and deactivate their users (`403 OUTSIDE_BRANCH` otherwise). They never manage their own role, a role above or beside it, or the Super Admin. Everyone with `ROLES.VIEW` / `USERS.VIEW` sees every role and user; responses carry `canManage` for the signed-in user. An admin can give or take away only permissions their own role has, and never the Super-Admin-only groups `SETTINGS`, `DROPDOWNS`, `APPROVALS` and `BRANCHES` (`SUPER_ADMIN_ONLY_SCREENS` in `permissions.ts`; `403 NOT_GRANTABLE`). Taking a permission from a role leaves the roles below it as they are. Only the Super Admin moves a role under another one (`parentRoleId`; `403 PARENT_CHANGE`). Roles directly under Super Admin with no admin of their own are managed by the Super Admin only.
 
 **Keeping the table in sync:** `src/platform/security/permissions.ts` is the source of truth. At boot, `security/permissions-sync.plugin.ts` creates any missing `Permission` rows and refreshes descriptions. Rows for codes that were removed from the file are logged as a warning and grant nothing.
 
 **Frontend:**
 - `GET /api/v1/auth/me` returns `permissions: ["PRODUCTS.VIEW", …]`. Show a screen when the user has `<SCREEN>.VIEW`, and a button when they have the matching code.
-- `GET /api/v1/auth/me` also returns `isSuperAdmin`.
+- `GET /api/v1/auth/me` also returns `isSuperAdmin` and the user's `branch` (`{ id, code, name }`).
 - `GET /api/v1/permissions` lists every code with its description and `superAdminOnly`, for the role editor's checkboxes.
 
 **Sessions** (`platform/security/sessions.ts`):
@@ -181,12 +181,21 @@ Authorization uses **permission codes**: a screen code plus a permission code, w
 - `POST /api/v1/auth/logout` ends the current session.
 
 **Each request:**
-- The auth hook loads the user and their role's permissions through `getCurrentUser()` (`platform/security/current-user.ts`). The result is cached in Redis against `User`, `Role`, `Permission` and `RolePermission`.
+- The auth hook loads the user and their role's permissions through `getCurrentUser()` (`platform/security/current-user.ts`). The result is cached in Redis against `User`, `Role`, `Permission`, `RolePermission` and `Branch`.
 - Because of that, admin changes apply on the user's next request without them signing in again: a new role, changed grants, or deactivation (which ends the session).
-- In handlers, `req.user` is `{ id, name, email, roleId, roleName, isSuperAdmin, permissions }`, and `actorOf(req)` gives `{ id, sessionId }` for audit fields (`managerOf(req)` adds the role, for the users and roles rules).
+- In handlers, `req.user` is `{ id, name, email, roleId, roleName, branch, isSuperAdmin, permissions }`, and `actorOf(req)` gives `{ id, sessionId }` for audit fields (`managerOf(req)` adds the role, for the users and roles rules).
 
 **Users** (`/api/v1/users`): viewing needs `USERS.VIEW`, creating `USERS.CREATE`, editing and deactivating `USERS.EDIT`, each limited to the users in the caller's branch (see the role hierarchy above).
-- **Role:** `roleId` is required when creating a user. Responses include `roleName`.
+- **Role and branch:** `roleId` and `branchId` are required when creating a user. Responses include `roleName` and
+  `branchName`. A user can be put only in a branch that isn't deleted (400). Nobody changes their own branch
+  (`403 OWN_ACCOUNT`).
+
+**Branches** (`/api/v1/branches`, [docs/plans/warehouses.md](docs/plans/warehouses.md)): where staff work; every user
+belongs to one. Reading them needs only a session (every screen shows branch names); `BRANCHES.VIEW` shows the Admin
+card, and creating, renaming and deleting need `BRANCHES.CREATE` / `EDIT` / `DELETE`, which only the Super Admin can
+give. The code (`01`, `02`, …) is given by the server, the next after the highest ever given, and never changes: it goes
+into every new document number. Names are unique, ignoring case (409). Delete is soft, and only for a branch no user
+(deactivated ones included) belongs to (409). The migration creates `01 Main Branch` and puts every existing user in it.
 - **Ids** are `USER00001`, `USER00002`, … from the `next_user_id()` database function. They widen past `USER99999` rather than truncating. A rolled-back insert leaves a gap.
 - **Audit columns:**
   - `createdBy` + `createdAt` are set on create.
