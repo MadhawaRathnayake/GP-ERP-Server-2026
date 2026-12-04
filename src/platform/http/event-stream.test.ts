@@ -59,10 +59,10 @@ describe("openEventStream", () => {
     expect(res.headers.get("access-control-allow-origin")).toBe("http://localhost:5173")
 
     await until(() => group.size === 1)
-    group.broadcast("stock", { id: "PROD000001", stockInHand: 4 })
+    group.broadcast("stock", { id: "PROD000001", stockAvailable: 4 })
     const text = await readUntil(res.body!, (t) => t.includes("\n\nevent: stock"))
     expect(text).toContain("retry: 3000\n\n")
-    expect(text).toMatch(/event: stock\ndata: \{"id":"PROD000001","stockInHand":4\}\n\n$/)
+    expect(text).toMatch(/event: stock\ndata: \{"id":"PROD000001","stockAvailable":4\}\n\n$/)
   })
 
   it("sends heartbeats while access holds and ends the stream once it doesn't", async () => {

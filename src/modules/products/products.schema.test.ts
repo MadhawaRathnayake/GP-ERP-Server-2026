@@ -16,8 +16,8 @@ describe("product bodies", () => {
   })
 
   it("doesn't take stock: it changes through documents and stock adjustments only", () => {
-    expect(createProductBody.parse({ ...required, stockInHand: 5 })).not.toHaveProperty("stockInHand")
-    expect(updateProductBody.parse({ stockInHand: 5 })).toEqual({})
+    expect(createProductBody.parse({ ...required, stockAvailable: 5 })).not.toHaveProperty("stockAvailable")
+    expect(updateProductBody.parse({ stockAvailable: 5 })).toEqual({})
   })
 
   it("leaves fields that a PATCH doesn't send untouched", () => {

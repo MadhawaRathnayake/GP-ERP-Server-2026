@@ -89,7 +89,7 @@ describe("lean rows", () => {
   it("send what lists and pickers use, never cost or the audit fields", async () => {
     await db.product.update({ where: { id: ids.product }, data: { isDeleted: false } })
     const product = (await sync("products")).rows.find((row) => row.id === ids.product)
-    expect(product).toMatchObject({ sku: `TEST-${stamp}`, price: 100, stockInHand: 0 })
+    expect(product).toMatchObject({ sku: `TEST-${stamp}`, price: 100, stockAvailable: 0 })
     expect(product).not.toHaveProperty("cost")
     expect(product).not.toHaveProperty("createdBy")
     const customer = (await sync("customers")).rows[0]
@@ -100,8 +100,8 @@ describe("lean rows", () => {
 
   it("a stock change made without modifiedAt still counts as a change", async () => {
     const { syncedAt } = await sync("products")
-    await db.product.update({ where: { id: ids.product }, data: { stockInHand: 3 } })
-    expect((await sync("products", syncedAt)).rows.find((row) => row.id === ids.product)).toMatchObject({ stockInHand: 3 })
-    await db.product.update({ where: { id: ids.product }, data: { stockInHand: 0 } })
+    await db.product.update({ where: { id: ids.product }, data: { stockAvailable: 3 } })
+    expect((await sync("products", syncedAt)).rows.find((row) => row.id === ids.product)).toMatchObject({ stockAvailable: 3 })
+    await db.product.update({ where: { id: ids.product }, data: { stockAvailable: 0 } })
   })
 })

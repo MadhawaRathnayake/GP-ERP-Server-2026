@@ -52,8 +52,8 @@ describe("stock", () => {
 
   it("lists the products without enough in hand", () => {
     const levels = [
-      { id: "PROD000001", sku: "A", stockInHand: 5 },
-      { id: "PROD000002", sku: "B", stockInHand: 1 },
+      { id: "PROD000001", sku: "A", stockAvailable: 5 },
+      { id: "PROD000002", sku: "B", stockAvailable: 1 },
     ]
     const needs = [
       { productId: "PROD000001", quantity: 5 },
@@ -61,8 +61,8 @@ describe("stock", () => {
       { productId: "PROD000003", quantity: 1 },
     ]
     expect(stockShortages(needs, levels)).toEqual([
-      { productId: "PROD000002", sku: "B", needed: 2, inHand: 1 },
-      { productId: "PROD000003", sku: "PROD000003", needed: 1, inHand: 0 },
+      { productId: "PROD000002", sku: "B", needed: 2, available: 1 },
+      { productId: "PROD000003", sku: "PROD000003", needed: 1, available: 0 },
     ])
   })
 })

@@ -352,7 +352,7 @@ for (const grn of oldGrns) {
 type Grn = {
   row: Prisma.GoodsReceivedNoteCreateManyInput & { id: number }
   items: Prisma.GoodsReceivedNoteItemCreateManyInput[]
-  deliveries: { row: Prisma.GoodsReceivedNoteDeliveryCreateManyInput & { id: number }; items: Prisma.GoodsReceivedNoteDeliveryItemCreateManyInput[] }[]
+  deliveries: { row: Omit<Prisma.GoodsReceivedNoteDeliveryCreateManyInput, "warehouseId"> & { id: number }; items: Prisma.GoodsReceivedNoteDeliveryItemCreateManyInput[] }[]
 }
 const grns: Grn[] = []
 let deliveryId = 0
@@ -499,7 +499,9 @@ if (mode !== "report") {
         await tx.purchaseOrderItem.createMany({ data: orders.flatMap((o) => o.items.map((item) => ({ ...item, purchaseOrderId: o.row.id }))) })
         await tx.goodsReceivedNote.createMany({ data: grns.map((g) => g.row) })
         await tx.goodsReceivedNoteItem.createMany({ data: grns.flatMap((g) => g.items.map((item) => ({ ...item, goodsReceivedNoteId: g.row.id }))) })
-        await tx.goodsReceivedNoteDelivery.createMany({ data: grns.flatMap((g) => g.deliveries.map((d) => d.row)) })
+        // The old deliveries went into the only warehouse there was: Main.
+        const main = await tx.warehouse.findFirstOrThrow({ orderBy: { id: "asc" }, select: { id: true } })
+        await tx.goodsReceivedNoteDelivery.createMany({ data: grns.flatMap((g) => g.deliveries.map((d) => ({ ...d.row, warehouseId: main.id }))) })
         // Each delivery item is on its GRN's line of the product (one per product).
         const lines = await tx.goodsReceivedNoteItem.findMany({ select: { id: true, goodsReceivedNoteId: true, productId: true } })
         const lineIds = new Map(lines.map((line) => [`${line.goodsReceivedNoteId} ${line.productId}`, line.id]))

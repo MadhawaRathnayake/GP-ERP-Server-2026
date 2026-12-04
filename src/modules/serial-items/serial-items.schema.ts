@@ -89,9 +89,9 @@ export const stockCheck = z.array(
     productId: z.string(),
     sku: z.string(),
     title: z.string(),
-    stockInHand: z.number().int(),
-    unitsInStock: z.number().int(),
-    withoutSerial: z.number().int().describe("stockInHand − unitsInStock: old stock still to register (below 0 = more units than stock)"),
+    onHand: z.number().int().describe("On hand in every warehouse"),
+    unitsOnHand: z.number().int().describe("Units in a warehouse: in stock, or sold and not yet issued"),
+    withoutSerial: z.number().int().describe("onHand − unitsOnHand: old stock still to register (below 0 = more units than stock)"),
   }),
 )
 

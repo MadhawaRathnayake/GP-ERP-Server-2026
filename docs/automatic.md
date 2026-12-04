@@ -72,12 +72,12 @@ permissions at every heartbeat, so a role change applies within 25 s.
 ### Live stock
 
 Two triggers on `Product` (migration `20261105090000_product_stock_version`, reduced to the one stock column by
-`20261112100000_single_stock`):
+`20261112100000_single_stock`, which `20261204170000_stock_per_warehouse` renamed `stockAvailable`):
 
-- `Product_set_stock_version`: when an UPDATE changes `stockInHand`, sets `stockVersion` to the next
+- `Product_set_stock_version`: when an UPDATE changes `stockAvailable`, sets `stockVersion` to the next
   value of `stock_version_seq` (one counter for all products). An update that leaves stock as it was keeps its version.
   A new product starts at 0.
-- `Product_notify_stock_change`: after a version change, sends the product's id, `stockInHand` and
+- `Product_notify_stock_change`: after a version change, sends the product's id, `stockAvailable` and
   `stockVersion` as JSON on channel `stock_change`. Postgres delivers it when the transaction commits; a rollback
   sends nothing.
 

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, putStockInMain, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // can view, create, edit and delete products, and adjust their stock
@@ -21,6 +21,7 @@ afterAll(async () => {
   await db.priceMovement.deleteMany({ where: testProduct })
   await db.costMovement.deleteMany({ where: testProduct })
   await db.stockMovement.deleteMany({ where: testProduct })
+  await db.stockLevel.deleteMany({ where: testProduct })
   await db.product.deleteMany({ where: { sku: { startsWith: "TEST-" } } })
   await db.category.deleteMany({ where: { name: { startsWith: "TEST-" } } })
   await cleanupTestUsers()
@@ -47,10 +48,10 @@ describe("products", () => {
       method: "POST",
       url: "/api/v1/products",
       headers: { cookie: user.cookie },
-      payload: { sku, title: "Test item", categoryId, warrantyMonths: 12, trackingType: "quantity", price: 10.5, cost: 7, stockInHand: 5, additionalInfo: "Black" },
+      payload: { sku, title: "Test item", categoryId, warrantyMonths: 12, trackingType: "quantity", price: 10.5, cost: 7, stockAvailable: 5, additionalInfo: "Black" },
     })
     expect(res.statusCode).toBe(201)
-    expect(res.json()).toMatchObject({ sku, description: null, price: 10.5, cost: 7, stockInHand: 0, additionalInfo: "Black", createdBy: user.id })
+    expect(res.json()).toMatchObject({ sku, description: null, price: 10.5, cost: 7, stockAvailable: 0, additionalInfo: "Black", createdBy: user.id })
     expect(res.json().id).toMatch(/^PROD\d{6,}$/)
     id = res.json().id
 
@@ -65,9 +66,9 @@ describe("products", () => {
       method: "PATCH",
       url: `/api/v1/products/${id}`,
       headers: { cookie: user.cookie },
-      payload: { price: 12, cost: 7, stockInHand: 3 },
+      payload: { price: 12, cost: 7, stockAvailable: 3 },
     })
-    expect(res.json()).toMatchObject({ price: 12, cost: 7, stockInHand: 0 })
+    expect(res.json()).toMatchObject({ price: 12, cost: 7, stockAvailable: 0 })
 
     const price = await db.priceMovement.findMany({ where: { productId: id }, orderBy: { id: "asc" } })
     expect(price.map((m) => [m.previousPrice?.toNumber() ?? null, m.price.toNumber()])).toEqual([[null, 10.5], [10.5, 12]])
@@ -87,8 +88,8 @@ describe("products", () => {
     })
 
     it("add and take stock, each recorded with its reason", async () => {
-      expect((await adjust(id, { quantity: 5, reason: "Opening count" })).json()).toMatchObject({ stockInHand: 5, modifiedBy: user.id })
-      expect((await adjust(id, { quantity: -2, reason: "Damaged" })).json()).toMatchObject({ stockInHand: 3 })
+      expect((await adjust(id, { quantity: 5, reason: "Opening count" })).json()).toMatchObject({ stockAvailable: 5, modifiedBy: user.id })
+      expect((await adjust(id, { quantity: -2, reason: "Damaged" })).json()).toMatchObject({ stockAvailable: 3 })
       const stock = await db.stockMovement.findMany({ where: { productId: id }, orderBy: { id: "asc" } })
       expect(stock.map((m) => [m.quantity, m.balanceAfter, m.remarks, m.reference, m.createdBy])).toEqual([
         [5, 5, "Opening count", null, user.id],
@@ -99,7 +100,10 @@ describe("products", () => {
     it("refuse to go below 0", async () => {
       const res = await adjust(id, { quantity: -4, reason: "Count" })
       expect(res.statusCode).toBe(409)
-      expect(res.json().error).toMatchObject({ code: "STOCK_BELOW_ZERO", details: { inHand: 3 } })
+      expect(res.json().error).toMatchObject({
+        code: "NOT_ENOUGH_STOCK",
+        details: { shortfalls: expect.arrayContaining([expect.objectContaining({ figure: "available", has: 3, needed: 4 })]) },
+      })
     })
 
     it("refuse units for a quantity-tracked product", async () => {
@@ -140,7 +144,7 @@ describe("products", () => {
       it("add units: stock goes up by as many, each unit with a movement", async () => {
         const res = await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(1) }, { serialNumber: serial(2), palletNumber: "P1" }] })
         expect(res.statusCode).toBe(200)
-        expect(res.json().stockInHand).toBe(2)
+        expect(res.json().stockAvailable).toBe(2)
         const units = await db.serialItem.findMany({ where: { productId: serialId }, include: { movements: true }, orderBy: { id: "asc" } })
         expect(units.map((u) => [u.serialNumber, u.palletNumber, u.status])).toEqual([
           [serial(1), null, "inStock"],
@@ -153,13 +157,13 @@ describe("products", () => {
         const res = await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(1).toLowerCase() }, { serialNumber: serial(3) }, { serialNumber: serial(3) }] })
         expect(res.statusCode).toBe(409)
         expect(res.json().error).toMatchObject({ code: "SERIAL_NUMBERS_TAKEN", details: { serialNumbers: [serial(1).toLowerCase(), serial(3)] } })
-        expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockInHand).toBe(2)
+        expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockAvailable).toBe(2)
       })
 
       it("remove units in stock: stock goes down by as many", async () => {
         const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(1) } })
         const res = await adjust(serialId, { reason: "Damaged", remove: [unit.id] })
-        expect(res.json().stockInHand).toBe(1)
+        expect(res.json().stockAvailable).toBe(1)
         expect((await db.serialItem.findUniqueOrThrow({ where: { id: unit.id } })).status).toBe("removed")
         const again = await adjust(serialId, { reason: "Damaged", remove: [unit.id] })
         expect(again.json().error.code).toBe("SERIAL_ITEMS_NOT_AVAILABLE")
@@ -169,9 +173,9 @@ describe("products", () => {
         const refused = await adjust(serialId, { reason: "Old stock", register: [{ serialNumber: serial(4) }] })
         expect(refused.json().error).toMatchObject({ code: "NOTHING_TO_REGISTER", details: { withoutSerial: 0 } })
 
-        await db.product.update({ where: { id: serialId }, data: { stockInHand: 3 } }) // old stock without serials
+        await putStockInMain(serialId, 3) // old stock without serials
         const res = await adjust(serialId, { reason: "Old stock", register: [{ serialNumber: serial(4) }] })
-        expect(res.json().stockInHand).toBe(3)
+        expect(res.json().stockAvailable).toBe(3)
         expect(await db.serialItem.count({ where: { productId: serialId, status: "inStock" } })).toBe(2)
       })
 

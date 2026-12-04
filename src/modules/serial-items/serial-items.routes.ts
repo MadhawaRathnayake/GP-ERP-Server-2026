@@ -27,7 +27,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/stock-check",
     {
       schema: {
-        description: "Serial products whose stock in hand isn't their number of units in stock",
+        description: "Serial products whose stock on hand isn't their number of units on hand (in stock, or sold and not yet issued)",
         response: { 200: stockCheck },
       },
       config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "Product"] },

@@ -83,7 +83,7 @@ function clean(raw: string | undefined) {
 // ─── Lookups ────────────────────────────────────────────────────────────────
 
 const [products, invoices, existingAccessories] = await Promise.all([
-  db.product.findMany({ select: { id: true, sku: true, title: true, stockInHand: true, trackingType: true, isDeleted: true, category: { select: { name: true } } } }),
+  db.product.findMany({ select: { id: true, sku: true, title: true, stockAvailable: true, trackingType: true, isDeleted: true, category: { select: { name: true } } } }),
   db.invoice.findMany({
     select: { id: true, invoiceNumber: true, draftNumber: true, status: true, finalizedAt: true, cancelledAt: true, createdBy: true, customerId: true },
   }),
@@ -294,21 +294,21 @@ for (const c of converted) {
 // Products that get units but are counted by quantity here (e.g. a duplicate SKU the old invoices sold the units under).
 const switchedToSerial = products.filter((p) => p.trackingType === "quantity" && converted.some((c) => c.productId === p.id))
 
-// ─── Stock report: units in stock against stock in hand ──────────────────────
+// ─── Stock report: units in stock against available stock ────────────────────
 
 const unitsInStock = new Map<string, number>()
 for (const c of converted) if (c.status === "inStock") unitsInStock.set(c.productId, (unitsInStock.get(c.productId) ?? 0) + 1)
 const stockReport = products
   .filter((p) => (p.trackingType === "serial" || switchedToSerial.includes(p)) && !p.isDeleted)
-  .map((p) => ({ sku: p.sku, title: p.title, stockInHand: p.stockInHand, unitsInStock: unitsInStock.get(p.id) ?? 0 }))
-  .filter((row) => row.stockInHand !== row.unitsInStock)
+  .map((p) => ({ sku: p.sku, title: p.title, stockAvailable: p.stockAvailable, unitsInStock: unitsInStock.get(p.id) ?? 0 }))
+  .filter((row) => row.stockAvailable !== row.unitsInStock)
   .map((row) => ({
     ...row,
-    difference: row.stockInHand - row.unitsInStock,
+    difference: row.stockAvailable - row.unitsInStock,
     suggestion:
-      row.unitsInStock === 0 && row.stockInHand > 0
+      row.unitsInStock === 0 && row.stockAvailable > 0
         ? "no serials recorded: register them (Adjust stock → Register) or switch the product to quantity tracking"
-        : row.stockInHand > row.unitsInStock
+        : row.stockAvailable > row.unitsInStock
           ? "count the shelf; register the units without serials, or adjust stock down"
           : "count the shelf; more units than stock: adjust stock up, or remove units",
   }))
@@ -350,6 +350,8 @@ if (mode !== "report") {
     await db.$transaction(
       async (tx) => {
         if ((await tx.serialItem.count()) > 0) throw new Error("SerialItem already has rows; this script only fills an empty table.")
+        // Units in stock are on the shelf in Main (docs/plans/warehouses.md); sold ones left with their invoice.
+        const main = await tx.warehouse.findFirstOrThrow({ orderBy: { id: "asc" }, select: { id: true } })
         const accessoryId = async (name: string) =>
           existingAccessories.find((a) => a.name === name)?.id ?? (await tx.accessory.create({ data: { name, description: "Imported from the old system" } })).id
         const wifiId = await accessoryId(WIFI)
@@ -368,6 +370,7 @@ if (mode !== "report") {
             serialNumber: c.unit.serial,
             palletNumber: c.unit.pallet,
             status: c.status,
+            warehouseId: c.status === "inStock" ? main.id : null,
             invoiceId: c.invoiceId,
             createdAt: c.unit.firstSeen,
             modifiedAt: c.events.length > 1 ? c.events.at(-1)!.at : null,

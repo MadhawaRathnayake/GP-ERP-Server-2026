@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, putStockInMain, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // views and corrects units, adjusts stock
@@ -41,6 +41,7 @@ afterAll(async () => {
   await db.serialItemAccessory.deleteMany({ where: units })
   await db.serialItem.deleteMany({ where: { productId } })
   await db.stockMovement.deleteMany({ where: { productId } })
+  await db.stockLevel.deleteMany({ where: { productId } })
   await db.accessory.deleteMany({ where: { name: { startsWith: "TEST-" } } })
   await db.product.deleteMany({ where: { sku: { startsWith: "TEST-" } } })
   await db.category.deleteMany({ where: { name: { startsWith: "TEST-" } } })
@@ -102,10 +103,10 @@ describe("serial items", () => {
     expect(res.json().movements.at(-1).remarks).toBe(`Serial corrected: ${serial(2)} → ${serial(5)}`)
   })
 
-  it("lists serial products whose stock isn't their units in stock", async () => {
+  it("lists serial products whose stock on hand isn't their units on hand", async () => {
     expect((await get("/stock-check")).json().some((row: { productId: string }) => row.productId === productId)).toBe(false)
-    await db.product.update({ where: { id: productId }, data: { stockInHand: 5 } })
+    await putStockInMain(productId, 5)
     const row = (await get("/stock-check")).json().find((row: { productId: string }) => row.productId === productId)
-    expect(row).toMatchObject({ stockInHand: 5, unitsInStock: 2, withoutSerial: 3 })
+    expect(row).toMatchObject({ onHand: 5, unitsOnHand: 2, withoutSerial: 3 })
   })
 })

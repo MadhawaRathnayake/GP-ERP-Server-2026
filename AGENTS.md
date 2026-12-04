@@ -166,7 +166,14 @@ Report each item as done or not done. A feature isn't finished until all of them
   `actor.branchId` on create and never changed; a new document type does the same.
 - **Warehouses:** where stock physically is (`Warehouse`; `Main` and `Replacement` from the migration). Not tied to
   branches or users. Read with any session; `WAREHOUSES.*` (any admin may give them) for the Admin card and changes.
-  Stock per warehouse comes in step 5b of `docs/plans/warehouses.md`.
+  A warehouse holding stock or units can't be deleted.
+- **Stock** (`modules/stock`, `docs/plans/warehouses.md` §3): a product has `stockAvailable` (can still be sold),
+  `stockCommitted` (sold on a finalized invoice, not yet issued) and `stockInTransit` (transfers, step 7b); on hand per
+  warehouse is `StockLevel.onHand`. Only the stock module's movement functions change them (`receive`, `commit`,
+  `release`, `issue`, `returnIssued`, `adjust`), each writing a `StockMovement` with its `kind` and warehouse, and
+  refusing (409 `NOT_ENOUGH_STOCK`) a figure below zero. Rule: available = Σ on hand − committed; `GET /stock/check`
+  lists any product that breaks it. Finalizing commits, issuing a delivery note takes the goods out. Until step 5c every
+  delivery, issue and adjustment uses Main (`mainWarehouseId`). Tests give a product stock with `putStockInMain`.
 - **Document numbers:** every new document is numbered by the service, in the transaction that saves it:
   `nextDocumentNumber(tx, "IN", branchId, { draft })` (`modules/numbers`) → `IN26DEC01000001` (type, year, month,
   branch code, a counter per type, branch and month; drafts `…-draft`). The branch is the document's, not the user

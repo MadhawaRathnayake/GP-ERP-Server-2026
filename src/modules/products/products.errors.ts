@@ -13,12 +13,6 @@ export class TrackingMismatchError extends AppError {
   }
 }
 
-export class StockBelowZeroError extends AppError {
-  constructor(sku: string, inHand: number, quantity: number) {
-    super(409, "STOCK_BELOW_ZERO", `${sku} has ${inHand} in hand, so ${-quantity} can't be taken out`, { inHand })
-  }
-}
-
 export class ProductDeletedError extends AppError {
   constructor(sku: string) {
     super(409, "PRODUCT_DELETED", `${sku} is deleted, so its stock can't be changed`)

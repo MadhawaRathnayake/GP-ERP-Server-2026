@@ -6,7 +6,7 @@ import { stockLevel } from "./stock.schema.js"
 // The payload notify_stock_change() builds with json_build_object (migration 20261112100000_single_stock).
 const payload = {
   id: "PROD000001",
-  stockInHand: 4,
+  stockAvailable: 4,
   stockVersion: 1042,
 }
 
@@ -19,8 +19,8 @@ describe("parseStockChange", () => {
 
   it.each([
     ["not JSON", "PROD000001"],
-    ["a missing field", JSON.stringify({ ...payload, stockInHand: undefined })],
-    ["a fractional stock", JSON.stringify({ ...payload, stockInHand: 1.5 })],
+    ["a missing field", JSON.stringify({ ...payload, stockAvailable: undefined })],
+    ["a fractional stock", JSON.stringify({ ...payload, stockAvailable: 1.5 })],
     ["a negative version", JSON.stringify({ ...payload, stockVersion: -1 })],
   ])("rejects %s", (_, text) => {
     expect(parseStockChange(text)).toBeNull()

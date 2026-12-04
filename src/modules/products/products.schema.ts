@@ -25,7 +25,10 @@ export const product = z.object({
   warrantyMonths: z.number().int(),
   price: money,
   cost: money,
-  stockInHand: z.number().int().describe("Changes only through GRNs, invoices and POST /products/:id/stock-adjustments"),
+  stockAvailable: z
+    .number()
+    .int()
+    .describe("Can still be sold: on hand in every warehouse − committed. Changes only through GRNs, invoices, delivery notes and POST /products/:id/stock-adjustments"),
   stockVersion: bigintNumber.describe("Goes up with every stock change; set by the database. See GET /api/v1/stock/events"),
   additionalInfo: z.string().nullable(),
   trackingType,
@@ -51,7 +54,7 @@ export const productRow = product.pick({
   imageUrl: true,
   warrantyMonths: true,
   price: true,
-  stockInHand: true,
+  stockAvailable: true,
   stockVersion: true,
   trackingType: true,
   isDeleted: true,
@@ -127,7 +130,7 @@ export const stockAdjustmentBody = z
       .int()
       .refine((value) => value !== 0, "Must not be 0")
       .optional()
-      .describe("Quantity-tracked: signed, + adds to stock in hand, - takes from it (not below 0)"),
+      .describe("Quantity-tracked: signed, + adds to stock on hand in Main, - takes from it (not below 0)"),
     add: z.array(unitInput).min(1).max(500).optional().describe("Serial-tracked: new units; stock goes up by as many"),
     remove: z
       .array(z.number().int().positive())

@@ -19,16 +19,24 @@ export async function createWarehouse({ name }: CreateWarehouseBody, actor: Acto
 }
 
 // Unknown id → Prisma P2025 → 404 (platform/http/error-handler.plugin.ts).
-// Step 5b of docs/plans/warehouses.md adds the rule that a warehouse holding stock can't be deleted; until then no
-// warehouse holds any.
 export async function updateWarehouse(id: number, data: UpdateWarehouseBody, actor: Actor) {
   if (data.name !== undefined) await assertNameFree(data.name, id)
+  if (data.isDeleted) await assertEmpty(id)
   return db.warehouse.update({ where: { id }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() } })
 }
 
 /** Warehouses are never deleted: one is deactivated. `PATCH { isDeleted: false }` restores it. */
 export async function deleteWarehouse(id: number, actor: Actor) {
   await updateWarehouse(id, { isDeleted: true }, actor)
+}
+
+/** A warehouse that holds stock or units can't be deleted: they'd be in a place nobody can pick. */
+async function assertEmpty(id: number) {
+  const [stock, units] = await Promise.all([
+    db.stockLevel.count({ where: { warehouseId: id, onHand: { gt: 0 } } }),
+    db.serialItem.count({ where: { warehouseId: id } }),
+  ])
+  if (stock + units > 0) throw new ConflictError("This warehouse holds stock, so it can't be deleted. Move or adjust its stock first")
 }
 
 /** Names are unique whatever their case, so "main" can't sit next to "Main". */

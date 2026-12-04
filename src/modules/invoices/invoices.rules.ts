@@ -40,7 +40,7 @@ export interface StockNeed {
 export interface StockLevel {
   id: string
   sku: string
-  stockInHand: number
+  stockAvailable: number
 }
 
 /**
@@ -53,13 +53,13 @@ export function quantitiesByProduct(lines: readonly StockNeed[]): StockNeed[] {
   return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([productId, quantity]) => ({ productId, quantity }))
 }
 
-/** The products that don't have enough in hand. Empty when every line can be met. */
+/** The products that don't have enough available. Empty when every line can be met. */
 export function stockShortages(needs: readonly StockNeed[], levels: readonly StockLevel[]) {
   const byId = new Map(levels.map((level) => [level.id, level]))
   return needs.flatMap(({ productId, quantity }) => {
     const level = byId.get(productId)
-    const inHand = level?.stockInHand ?? 0
-    return quantity > inHand ? [{ productId, sku: level?.sku ?? productId, needed: quantity, inHand }] : []
+    const available = level?.stockAvailable ?? 0
+    return quantity > available ? [{ productId, sku: level?.sku ?? productId, needed: quantity, available }] : []
   })
 }
 

@@ -1,9 +1,21 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, mainBranchId, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { checkStock } from "#modules/stock/stock.service.js"
+import {
+  cleanupTestUsers,
+  keepUserDropdown,
+  mainBranchId,
+  mainWarehouseId,
+  pickDropdownUsers,
+  putStockInMain,
+  signIn,
+  startApp,
+  type TestUser,
+} from "#test/helpers.js"
 
-// Uses ERP-DB like every integration test, and also uses up this month's invoice numbers (NumberSequence).
+// Uses ERP-DB like every integration test, and also uses up this month's invoice and delivery note numbers
+// (NumberSequence). It changes the real ITEM_VERIFIER and ITEM_ISSUER dropdowns; afterAll puts them back.
 
 let app: App
 let user: TestUser // every invoice permission
@@ -12,13 +24,29 @@ let customerId: string
 let productId: string
 let quotationId: number
 let branchId: number // the test users' branch
+let mainId: number // the Main warehouse
+let restoreVerifiers: () => Promise<void>
+let restoreIssuers: () => Promise<void>
 const stamp = Date.now()
 
 beforeAll(async () => {
   app = await startApp()
-  user = await signIn(app, ["INVOICES.VIEW", "INVOICES.CREATE", "INVOICES.EDIT", "INVOICES.ADD_SERIALS", "INVOICES.FINALIZE", "INVOICES.CANCEL"])
+  user = await signIn(app, [
+    "INVOICES.VIEW",
+    "INVOICES.CREATE",
+    "INVOICES.EDIT",
+    "INVOICES.ADD_SERIALS",
+    "INVOICES.FINALIZE",
+    "INVOICES.CANCEL",
+    "DELIVERY_NOTES.SET_VERIFIER",
+    "DELIVERY_NOTES.SET_ISSUER",
+  ])
   viewer = await signIn(app, ["INVOICES.VIEW"])
   branchId = await mainBranchId()
+  mainId = await mainWarehouseId()
+  restoreVerifiers = await keepUserDropdown("ITEM_VERIFIER")
+  restoreIssuers = await keepUserDropdown("ITEM_ISSUER")
+  for (const code of ["ITEM_VERIFIER", "ITEM_ISSUER"]) await pickDropdownUsers(code, [user.id, viewer.id])
   // Test rows' names and codes start with TEST-, so afterAll can remove them.
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
   productId = (
@@ -31,10 +59,10 @@ beforeAll(async () => {
         trackingType: "quantity",
         price: 1000,
         cost: 700,
-        stockInHand: 5,
       },
     })
   ).id
+  await putStockInMain(productId, 5)
   customerId = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })).id
   const quotation = await db.quotation.create({
     data: {
@@ -77,6 +105,7 @@ afterAll(async () => {
   await db.deliveryNote.deleteMany({ where: { invoice: { customerId } } })
   // Before the invoices: a finalized or cancelled invoice's stock movements point to it.
   await db.stockMovement.deleteMany({ where: { OR: [{ invoice: { customerId } }, { product: { sku: { startsWith: `TEST-${stamp}` } } }] } })
+  await db.stockLevel.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
   await db.invoiceItem.deleteMany({ where: { invoice: { customerId } } })
   await db.invoice.deleteMany({ where: { customerId } })
   await db.quotationItem.deleteMany({ where: { quotation: { customerId } } })
@@ -85,6 +114,8 @@ afterAll(async () => {
   await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
   await db.product.deleteMany({ where: { sku: { startsWith: `TEST-${stamp}` } } })
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
+  await restoreVerifiers()
+  await restoreIssuers()
   await cleanupTestUsers()
   await app.close()
 })
@@ -92,7 +123,17 @@ afterAll(async () => {
 const post = (who: TestUser, url: string, payload: object = {}) =>
   app.inject({ method: "POST", url: `/api/v1/invoices${url}`, headers: { cookie: who.cookie }, payload })
 const line = (quantity: number, unitPrice = 900) => ({ productId, quantity, unitPrice })
-const stock = async () => db.product.findUniqueOrThrow({ where: { id: productId }, select: { stockInHand: true } })
+const stock = async () => ({
+  ...(await db.product.findUniqueOrThrow({ where: { id: productId }, select: { stockAvailable: true, stockCommitted: true } })),
+  inMain: (await db.stockLevel.findUnique({ where: { productId_warehouseId: { productId, warehouseId: mainId } } }))?.onHand ?? 0,
+})
+const issueNote = async (invoiceId: number) => {
+  const note = await db.deliveryNote.findFirstOrThrow({ where: { invoiceId } })
+  const set = (action: "verifier" | "issuer", userId: string) =>
+    app.inject({ method: "POST", url: `/api/v1/delivery-notes/${note.id}/${action}`, headers: { cookie: user.cookie }, payload: { userId } })
+  expect((await set("verifier", user.id)).statusCode).toBe(200)
+  return set("issuer", viewer.id)
+}
 
 describe("invoices", () => {
   let id: number
@@ -102,10 +143,10 @@ describe("invoices", () => {
     expect(res.statusCode).toBe(403)
   })
 
-  it("refuses more than the stock in hand", async () => {
+  it("refuses more than the available stock", async () => {
     const res = await post(user, "", { quotationId, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(6)] })
     expect(res.statusCode).toBe(409)
-    expect(res.json().error).toMatchObject({ code: "INSUFFICIENT_STOCK", details: { shortages: [{ productId, needed: 6, inHand: 5 }] } })
+    expect(res.json().error).toMatchObject({ code: "INSUFFICIENT_STOCK", details: { shortages: [{ productId, needed: 6, available: 5 }] } })
   })
 
   it("creates a draft from the quotation, with its own prices and its creator's branch, and locks the quotation", async () => {
@@ -126,24 +167,49 @@ describe("invoices", () => {
     expect(res.json().error.code).toBe("INVOICE_EXISTS")
   })
 
-  it("finalizes: numbers it and takes the stock out of stock in hand", async () => {
+  it("finalizes: numbers it and commits the stock, which stays on the shelf", async () => {
     const res = await post(user, `/${id}/finalize`)
     expect(res.statusCode).toBe(200)
     expect(res.json().invoiceNumber).toMatch(/^IN\d{2}[A-Z]{3}01\d{6}$/)
-    expect(await stock()).toEqual({ stockInHand: 3 })
+    expect(await stock()).toEqual({ stockAvailable: 3, stockCommitted: 2, inMain: 5 })
+    expect(await checkStock([productId])).toEqual([])
     expect(res.json().deliveryNote).toMatchObject({ status: "draft", deliveryNoteNumber: expect.stringMatching(/^DN\d{2}[A-Z]{3}01\d{6}-draft$/) })
     expect((await db.deliveryNote.findFirstOrThrow({ where: { invoiceId: id } })).branchId).toBe(branchId) // the finalizer's
     const edit = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${id}`, headers: { cookie: user.cookie }, payload: { notes: "x" } })
     expect(edit.json().error.code).toBe("INVOICE_NOT_DRAFT")
   })
 
-  it("cancels: gives back the stock and the quotation's status", async () => {
+  it("cancels before the delivery note is issued: releases the stock and gives back the quotation's status", async () => {
     const res = await post(user, `/${id}/cancel`)
     expect(res.statusCode).toBe(200)
     expect(res.json().status).toBe("cancelledAfterFinalized")
     expect(res.json().deliveryNote.status).toBe("cancelled")
-    expect(await stock()).toEqual({ stockInHand: 5 })
+    expect(await stock()).toEqual({ stockAvailable: 5, stockCommitted: 0, inMain: 5 })
+    expect(await checkStock([productId])).toEqual([])
     expect((await db.quotation.findUniqueOrThrow({ where: { id: quotationId } })).status).toBe("paymentConfirmed")
+  })
+
+  it("issuing the delivery note takes the goods out of Main; cancelling then returns them there", async () => {
+    const draft = await post(user, "", { quotationId, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(2)] })
+    const invoiceId = draft.json().id
+    expect((await post(user, `/${invoiceId}/finalize`)).statusCode).toBe(200)
+
+    const issued = await issueNote(invoiceId)
+    expect(issued.statusCode).toBe(200)
+    expect(issued.json().status).toBe("issued")
+    expect((await db.deliveryNote.findFirstOrThrow({ where: { invoiceId } })).warehouseId).toBe(mainId)
+    expect(await stock()).toEqual({ stockAvailable: 3, stockCommitted: 0, inMain: 3 })
+    expect(await checkStock([productId])).toEqual([])
+
+    expect((await post(user, `/${invoiceId}/cancel`)).statusCode).toBe(200)
+    expect(await stock()).toEqual({ stockAvailable: 5, stockCommitted: 0, inMain: 5 })
+    expect(await checkStock([productId])).toEqual([])
+    const kinds = await db.stockMovement.findMany({ where: { invoiceId }, orderBy: { id: "asc" }, select: { kind: true, warehouseId: true } })
+    expect(kinds).toEqual([
+      { kind: "committed", warehouseId: null },
+      { kind: "issued", warehouseId: mainId },
+      { kind: "returned", warehouseId: mainId },
+    ])
   })
 })
 
@@ -157,11 +223,14 @@ describe("serial numbers on invoices", () => {
     const product = await db.product.findUniqueOrThrow({ where: { id: productId }, select: { categoryId: true } })
     serialProductId = (
       await db.product.create({
-        data: { sku: `TEST-${stamp}-SN`, title: "Inverter", categoryId: product.categoryId, warrantyMonths: 60, trackingType: "serial", price: 500, stockInHand: 3 },
+        data: { sku: `TEST-${stamp}-SN`, title: "Inverter", categoryId: product.categoryId, warrantyMonths: 60, trackingType: "serial", price: 500 },
       })
     ).id
+    await putStockInMain(serialProductId, 3)
     for (const n of [1, 2, 3]) {
-      await db.serialItem.create({ data: { productId: serialProductId, serialNumber: serial(n), palletNumber: n < 3 ? `TEST-PAL-${stamp}` : null } })
+      await db.serialItem.create({
+        data: { productId: serialProductId, serialNumber: serial(n), palletNumber: n < 3 ? `TEST-PAL-${stamp}` : null, warehouseId: mainId },
+      })
     }
     const quotation = await db.quotation.create({
       data: {
@@ -228,14 +297,16 @@ describe("serial numbers on invoices", () => {
     expect(res.json().items[0].warrantyEndsAt).toMatch(/^\d{4}-\d{2}-\d{2}$/)
     expect(res.json().serialPicks.map((pick: { serialItem: { serialNumber: string } }) => pick.serialItem.serialNumber)).toEqual([serial(1), serial(3)])
     const units = await db.serialItem.findMany({ where: { productId: serialProductId }, orderBy: { serialNumber: "asc" } })
-    expect(units.map((unit) => [unit.status, unit.invoiceId])).toEqual([["sold", id], ["inStock", null], ["sold", id]])
-    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockInHand).toBe(1)
+    expect(units.map((unit) => [unit.status, unit.invoiceId, unit.warehouseId])).toEqual([["sold", id, mainId], ["inStock", null, mainId], ["sold", id, mainId]])
+    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockAvailable).toBe(1)
+    expect(await checkStock([serialProductId])).toEqual([])
   })
 
   it("cancels: the units go back into stock", async () => {
     const res = await post(user, `/${id}/cancel`)
     expect(res.json().serialPicks).toEqual([])
-    expect(await db.serialItem.count({ where: { productId: serialProductId, status: "inStock" } })).toBe(3)
-    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockInHand).toBe(3)
+    expect(await db.serialItem.count({ where: { productId: serialProductId, status: "inStock", warehouseId: mainId } })).toBe(3)
+    expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockAvailable).toBe(3)
+    expect(await checkStock([serialProductId])).toEqual([])
   })
 })

@@ -9,7 +9,7 @@ import { lineAmounts, quotationTotals, roundMoney, serviceTotals } from "#module
 import { referenceNumbers } from "#modules/quotations/quotations.references.js"
 import type { QuotationItemInput } from "#modules/quotations/quotations.schema.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
-import { changeStock } from "#modules/stock/stock.service.js"
+import { commit, release, returnIssued } from "#modules/stock/stock.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
   InsufficientStockError,
@@ -26,9 +26,10 @@ import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, Upd
 // An invoice is made as a draft from a confirmed quotation (or, with INVOICES.CREATE_DIRECT, without one). The header
 // is the quotation's; the lines start as the quotation's and are priced like quotation lines (quotations.amounts.ts),
 // with the current product cost and VAT rate, so the invoice keeps its own prices next to the quotation's. A draft can
-// be edited; finalizing numbers it and takes its stock out of stock in hand; cancelling puts it back (finalized only)
-// and gives the quotation back the status it had. Nothing can be invoiced beyond the stock in hand. Finalizing a sales
-// or warranty invoice also makes its draft delivery note (modules/delivery-notes); cancelling cancels the note.
+// be edited; finalizing numbers it and commits its stock (sold, no longer available, still on the shelf until its
+// delivery note is issued); cancelling gives the stock back (finalized only) and gives the quotation back the status it
+// had. Nothing can be invoiced beyond the available stock. Finalizing a sales or warranty invoice also makes its draft
+// delivery note (modules/delivery-notes), whose issuing takes the goods out of the warehouse; cancelling cancels the note.
 //
 // Serial-tracked lines need a scanned unit for every unit before finalizing (invoices.serials.ts); finalizing sells
 // them and starts each line's warranty. NOT BUILT YET: the troubleshoot/repair status updates. Hook them into
@@ -273,7 +274,8 @@ export async function updateInvoice(id: number, { items, ...data }: UpdateInvoic
 }
 
 /**
- * Gives a draft its invoice number and takes its stock out of stock in hand. Every serial-tracked line needs its units
+ * Gives a draft its invoice number and commits its stock (no longer available; it leaves the warehouse when the
+ * delivery note is issued). Every serial-tracked line needs its units
  * scanned (409 SERIALS_MISSING); they are sold on it. Each line's warranty starts today. A sales or warranty invoice also
  * gets its draft delivery note (a service invoice has nothing to deliver).
  */
@@ -302,7 +304,7 @@ export async function finalizeInvoice(id: number, actor: Actor) {
     await lockProducts(tx, needs)
     await assertStock(needs, tx)
     await sellPickedUnits(tx, id, invoiceNumber, invoice.items, actor)
-    await changeStock(tx, signed(needs, -1), { invoiceId: id, reference: invoiceNumber, remarks: "Invoice finalized" }, actor)
+    await commit(tx, needs, { invoiceId: id, reference: invoiceNumber, remarks: "Invoice finalized" }, actor)
 
     const day = today(settings.timezone)
     for (const item of invoice.items) {
@@ -337,8 +339,9 @@ export async function finalizeInvoice(id: number, actor: Actor) {
 const cancelledStatuses: InvoiceStatus[] = ["cancelled", "cancelledAfterFinalized"]
 
 /**
- * Cancels a draft (→ cancelled; its scanned units are released) or a finalized invoice (→ cancelledAfterFinalized; its
- * stock and its units go back into stock), and its delivery note. The quotation gets back the status it had before it was invoiced, so it can be invoiced
+ * Cancels a draft (→ cancelled; its scanned units are released) or a finalized invoice (→ cancelledAfterFinalized), and
+ * its delivery note. A finalized invoice's stock becomes available again: released when its delivery note wasn't
+ * issued (the goods never left), returned into the warehouse it was issued from when it was. Its units go back in stock. The quotation gets back the status it had before it was invoiced, so it can be invoiced
  * again.
  */
 export async function cancelInvoice(id: number, actor: Actor) {
@@ -353,6 +356,7 @@ export async function cancelInvoice(id: number, actor: Actor) {
         quotationId: true,
         quotationStatusBefore: true,
         items: { where: { isDeleted: false }, select: { productId: true, quantity: true } },
+        deliveryNote: { select: { status: true, warehouseId: true } },
       },
     })
     if (!invoice) throw new NotFoundError("Invoice", String(id))
@@ -361,9 +365,13 @@ export async function cancelInvoice(id: number, actor: Actor) {
 
     if (invoice.status === "finalized") {
       const needs = quantitiesByProduct(invoice.items)
+      const source = { invoiceId: id, reference: invoice.invoiceNumber, remarks: "Invoice cancelled" }
+      // DeliveryNote_issued_warehouse_check: an issued note always has its warehouse.
+      const issuedFrom = invoice.deliveryNote?.status === "issued" ? invoice.deliveryNote.warehouseId! : null
       await lockProducts(tx, needs)
-      await changeStock(tx, needs, { invoiceId: id, reference: invoice.invoiceNumber, remarks: "Invoice cancelled" }, actor)
-      await returnSoldUnits(tx, id, invoice.invoiceNumber, actor)
+      if (issuedFrom === null) await release(tx, needs, source, actor)
+      else await returnIssued(tx, issuedFrom, needs, source, actor)
+      await returnSoldUnits(tx, id, invoice.invoiceNumber, issuedFrom, actor)
     } else {
       await releaseAllPicks(tx, id, actor)
     }
@@ -455,7 +463,7 @@ function assertRules(
 }
 
 /**
- * Refuses (409) when the lines need more of a product than is in hand. Before saving a draft it's an early warning;
+ * Refuses (409) when the lines need more of a product than is available. Before saving a draft it's an early warning;
  * finalizing checks again inside its transaction (`tx`), with the products locked, and that check is the one that counts.
  */
 async function assertStock(lines: readonly StockNeed[], tx?: Prisma.TransactionClient) {
@@ -463,7 +471,7 @@ async function assertStock(lines: readonly StockNeed[], tx?: Prisma.TransactionC
   if (needs.length === 0) return
   const args = {
     where: { id: { in: needs.map((need) => need.productId) } },
-    select: { id: true, sku: true, stockInHand: true },
+    select: { id: true, sku: true, stockAvailable: true },
   } satisfies Prisma.ProductFindManyArgs
   const levels = tx ? await tx.product.findMany(args) : await db.product.findMany(args)
   const shortages = stockShortages(needs, levels)
@@ -475,11 +483,6 @@ async function lockProducts(tx: Prisma.TransactionClient, needs: readonly StockN
   if (needs.length === 0) return
   const ids = needs.map((need) => need.productId)
   await tx.$queryRaw`SELECT id FROM "Product" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`
-}
-
-/** The needs as stock taken out (-1) or put back (+1). */
-function signed(needs: readonly StockNeed[], sign: -1 | 1) {
-  return needs.map(({ productId, quantity }) => ({ productId, quantity: sign * quantity }))
 }
 
 async function assertActiveCustomer(id: string) {

@@ -6,7 +6,7 @@ import type { Actor } from "#security/auth.plugin.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { addUnits } from "#modules/serial-items/serial-items.service.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
-import { changeStock } from "#modules/stock/stock.service.js"
+import { mainWarehouseId, receive } from "#modules/stock/stock.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
   GoodsAlreadyReceivedError,
@@ -20,7 +20,7 @@ import type { AddSerialsBody, CreateGoodsReceivedNoteBody, DeliveryBody, ListGoo
 // §3.10). The "order" is a local IR's approved purchase order, or an approved international IR (which has no PO); the
 // GRN stores the IR, and the PO is the IR's. One GRN per order, holding every order line, received in batches: the first
 // delivery creates the GRN, later ones are added to it. There is no approval: saving a delivery puts its
-// quantity-tracked goods in stock at once (+stockInHand, a StockMovement per product). Serial-tracked goods go into
+// quantity-tracked goods in stock at once (received into the delivery's warehouse, Main until step 5c). Serial-tracked goods go into
 // stock one unit at a time as their serials are added (modules/serial-items), the last step. The status follows:
 // needSerialNumbers while a serial line misses serials, else partiallyCompleted while something is still to come, else
 // completed; the PO becomes completed once everything has arrived. A saved delivery is final (a mistake is fixed with a
@@ -227,8 +227,8 @@ export async function addDelivery(id: number, delivery: DeliveryBody, actor: Act
 }
 
 /**
- * Serials for units of a serial-tracked line that arrived without them yet: each becomes a unit in stock (+1 stock in
- * hand), on the oldest delivery that still misses serials for the product.
+ * Serials for units of a serial-tracked line that arrived without them yet: each becomes a unit in stock (received into
+ * Main until step 5c), on the oldest delivery that still misses serials for the product.
  */
 export async function addSerials(id: number, { productId, units }: AddSerialsBody, actor: Actor) {
   await db.$transaction(async (tx) => {
@@ -262,15 +262,16 @@ export async function addSerials(id: number, { productId, units }: AddSerialsBod
     }
 
     await tx.$executeRaw`SELECT 1 FROM "Product" WHERE id = ${productId} FOR UPDATE`
+    const warehouseId = await mainWarehouseId(tx)
     let rest = units
     for (const { delivery, missing: gap } of gaps) {
       const chunk = rest.slice(0, Math.max(gap, 0))
       rest = rest.slice(chunk.length)
       if (chunk.length === 0) continue
       const remarks = `${note.grnNumber} delivery ${delivery.deliveryNo}`
-      await addUnits(tx, productId, chunk, { goodsReceivedNoteDeliveryId: delivery.id, remarks }, actor)
+      await addUnits(tx, productId, chunk, { warehouseId, goodsReceivedNoteDeliveryId: delivery.id, remarks }, actor)
     }
-    await changeStock(tx, [{ productId, quantity: units.length }], grnSource(note, "Serial numbers added on the GRN"), actor)
+    await receive(tx, warehouseId, [{ productId, quantity: units.length }], grnSource(note, "Serial numbers added on the GRN"), actor)
     await refreshStatus(tx, id, actor)
   })
   return getGoodsReceivedNote(id)
@@ -371,10 +372,12 @@ async function recordDelivery(
   }
 
   const deliveryNo = (await tx.goodsReceivedNoteDelivery.count({ where: { goodsReceivedNoteId: note.id } })) + 1
+  const warehouseId = await mainWarehouseId(tx)
   const delivery = await tx.goodsReceivedNoteDelivery.create({
     data: {
       goodsReceivedNoteId: note.id,
       deliveryNo,
+      warehouseId,
       receivedDate: receivedDate ?? today(timezone),
       supplierInvoiceNumber,
       remarks,
@@ -399,7 +402,7 @@ async function recordDelivery(
   }
 
   const counted = received.filter((item) => order.lines.find((line) => line.productId === item.productId)?.product.trackingType === "quantity")
-  await changeStock(tx, counted, grnSource(note, `GRN delivery ${deliveryNo}`), actor)
+  await receive(tx, warehouseId, counted, grnSource(note, `GRN delivery ${deliveryNo}`), actor)
 
   const outstandingAfter = order.lines.some((line) => line.outstandingQuantity > (received.find((item) => item.productId === line.productId)?.quantity ?? 0))
   if (!outstandingAfter && order.purchaseOrder) {

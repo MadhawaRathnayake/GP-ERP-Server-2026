@@ -70,7 +70,7 @@ These are called by other modules (rule 6). The ones taking a `tx` run inside th
 
 | Function | Module | Called by |
 |---|---|---|
-| `changeStock(tx, …)`: the only way `stockInHand` changes, with a `StockMovement` per product | `stock` | products (stock adjustments), invoices (finalize, cancel), goods-received-notes (deliveries, serials) |
+| `receive` / `commit` / `release` / `issue` / `returnIssued` / `adjust` (tx, …): the only way the stock figures (`stockAvailable`, `stockCommitted`, `StockLevel.onHand`) change, with a `StockMovement` per product | `stock` | products (stock adjustments), invoices (finalize, cancel), delivery-notes (issue), goods-received-notes (deliveries, serials) |
 | `addUnits(tx, …)`, `removeUnits(tx, …)`, `countUnitsInStock(tx, …)`: serial-tracked units | `serial-items` | products (stock adjustments), goods-received-notes (serials) |
 | `referenceNumbers()`: the old invoice and unit a service or warranty document is about | `quotations` (`quotations.references.ts`) | quotations, invoices |
 | `lineAmounts()`, `quotationTotals()`, `roundMoney()`, `serviceTotals()`: line and document amounts | `quotations` (`quotations.amounts.ts`) | invoices, purchase-orders |

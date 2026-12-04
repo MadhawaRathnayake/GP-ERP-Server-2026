@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, putStockInMain, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and also uses up IR numbers (internal_requisition_number_seq). Changes the
 // real INTERNAL_REQUISITIONS approval rule; afterAll puts it back.
@@ -31,10 +31,11 @@ beforeAll(async () => {
   await requireApproval(true)
   // Test rows' names and codes start with TEST-, so afterAll can remove them.
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
-  const product = (sku: string) =>
-    db.product.create({
-      data: { sku, title: `Test Product ${sku}`, categoryId, warrantyMonths: 12, trackingType: "quantity", stockInHand: 3 },
-    })
+  const product = async (sku: string) => {
+    const created = await db.product.create({ data: { sku, title: `Test Product ${sku}`, categoryId, warrantyMonths: 12, trackingType: "quantity" } })
+    await putStockInMain(created.id, 3)
+    return created
+  }
   productId = (await product(`TEST-${stamp}`)).id
   otherProductId = (await product(`TEST-${stamp}-2`)).id
   supplierId = (await db.supplier.create({ data: { code: `TEST-${stamp}`, name: `Test Supplier ${stamp}`, country: "LKA" } })).id
@@ -47,6 +48,7 @@ afterAll(async () => {
   await db.internalRequisitionItem.deleteMany({ where: { internalRequisition: { supplierId } } })
   await db.internalRequisition.deleteMany({ where: { supplierId } })
   await db.supplier.deleteMany({ where: { code: `TEST-${stamp}` } })
+  await db.stockLevel.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
   await db.product.deleteMany({ where: { sku: { startsWith: `TEST-${stamp}` } } })
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
   await cleanupTestUsers()

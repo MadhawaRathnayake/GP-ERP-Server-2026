@@ -4,6 +4,7 @@ import { dbEvents } from "#cache/db-events.plugin.js"
 import { db } from "#core/db.js"
 import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
 import { STOCK_CHANGE_CHANNEL } from "./stock.events.js"
+import { checkStock } from "./stock.service.js"
 
 let app: App
 let user: TestUser // can view, create and edit products, and adjust their stock
@@ -51,6 +52,7 @@ afterAll(async () => {
   await db.priceMovement.deleteMany({ where: testProduct })
   await db.costMovement.deleteMany({ where: testProduct })
   await db.stockMovement.deleteMany({ where: testProduct })
+  await db.stockLevel.deleteMany({ where: testProduct })
   await db.product.deleteMany({ where: { sku: { startsWith: "TEST-" } } })
   await db.category.deleteMany({ where: { name: { startsWith: "TEST-" } } })
   await cleanupTestUsers()
@@ -70,7 +72,7 @@ describe("stock", () => {
     expect(res.statusCode).toBe(200)
     const level = res.json().find((level: { id: string }) => level.id === productId)
     // Not 0: the opening stock was added by an adjustment, which is a stock change.
-    expect(level).toEqual({ id: productId, stockInHand: 5, stockVersion: expect.any(Number) })
+    expect(level).toEqual({ id: productId, stockAvailable: 5, stockVersion: expect.any(Number) })
     expect(level.stockVersion).toBeGreaterThan(0)
   })
 
@@ -81,7 +83,7 @@ describe("stock", () => {
     const res = await adjustStock(-2)
     expect(res.statusCode).toBe(200)
     expect(res.json().stockVersion).toBeGreaterThan(before)
-    expect(await announced).toEqual({ id: productId, stockInHand: 3, stockVersion: res.json().stockVersion })
+    expect(await announced).toEqual({ id: productId, stockAvailable: 3, stockVersion: res.json().stockVersion })
   })
 
   it("keeps the version when an edit doesn't change stock", async () => {
@@ -108,8 +110,21 @@ describe("stock", () => {
     while (!text.includes("retry:")) text += decoder.decode((await reader.read()).value, { stream: true })
 
     const saved = (await adjustStock(4)).json()
-    const expected = `event: stock\ndata: ${JSON.stringify({ id: productId, stockInHand: 7, stockVersion: saved.stockVersion })}\n\n`
+    const expected = `event: stock\ndata: ${JSON.stringify({ id: productId, stockAvailable: 7, stockVersion: saved.stockVersion })}\n\n`
     while (!text.includes(expected)) text += decoder.decode((await reader.read()).value, { stream: true })
     await reader.cancel()
+  })
+
+  it("checks that every figure adds up (GET /api/v1/stock/check), with each adjustment in Main", async () => {
+    const res = await app.inject({ url: "/api/v1/stock/check", headers: { cookie: user.cookie } })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().filter((row: { productId: string }) => row.productId === productId)).toEqual([])
+    const movements = await db.stockMovement.findMany({ where: { productId }, select: { kind: true, warehouse: { select: { name: true } } } })
+    expect(movements.every((movement) => movement.kind === "adjusted" && movement.warehouse !== null)).toBe(true)
+
+    // A figure written past the stock module is reported.
+    await db.product.update({ where: { id: productId }, data: { stockAvailable: { increment: 1 } } })
+    expect(await checkStock([productId])).toEqual([{ productId, sku: expect.any(String), problem: "8 available, but 7 on hand − 0 committed = 7" }])
+    await db.product.update({ where: { id: productId }, data: { stockAvailable: { decrement: 1 } } })
   })
 })

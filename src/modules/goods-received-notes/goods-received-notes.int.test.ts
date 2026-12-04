@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { checkStock } from "#modules/stock/stock.service.js"
+import { cleanupTestUsers, mainWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and also uses up IR, PO and GRN numbers. Changes the real
 // INTERNAL_REQUISITIONS and PURCHASE_ORDERS approval rules; afterAll puts them back.
@@ -63,6 +64,7 @@ afterAll(async () => {
   await db.approval.deleteMany({ where: { screen: "INTERNAL_REQUISITIONS", documentId: { in: requisitions } } })
   // Before the GRNs: the stock movements of their deliveries and serials point to them.
   await db.stockMovement.deleteMany({ where: { OR: [{ goodsReceivedNote: byRequisition }, { product: { sku: { startsWith: `TEST-${stamp}` } } }] } })
+  await db.stockLevel.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
   await db.goodsReceivedNoteDeliveryItem.deleteMany({ where: { delivery: { goodsReceivedNote: byRequisition } } })
   await db.goodsReceivedNoteDelivery.deleteMany({ where: { goodsReceivedNote: byRequisition } })
   await db.goodsReceivedNoteItem.deleteMany({ where: { goodsReceivedNote: byRequisition } })
@@ -81,7 +83,7 @@ afterAll(async () => {
 const send = (method: "GET" | "POST", url: string, payload?: object) =>
   app.inject({ method, url: `/api/v1${url}`, headers: { cookie: user.cookie }, ...(payload && { payload }) })
 
-const stockInHand = async (id: string) => (await db.product.findUniqueOrThrow({ where: { id }, select: { stockInHand: true } })).stockInHand
+const stockAvailable = async (id: string) => (await db.product.findUniqueOrThrow({ where: { id }, select: { stockAvailable: true } })).stockAvailable
 
 /** An approved IR (international, or local with an approved PO) for 8 of the counted product and 3 serial ones. */
 async function approvedOrder(isInternational = false) {
@@ -150,9 +152,9 @@ describe("goods received notes", () => {
       ],
       deliveries: [{ deliveryNo: 1, receivedDate: "2026-11-10", supplierInvoiceNumber: "INV-1", items: [{ productId, quantity: 5 }, { productId: serialProductId, quantity: 2 }] }],
     })
-    expect(await stockInHand(productId)).toBe(5)
+    expect(await stockAvailable(productId)).toBe(5)
     // Serial goods wait for their serials.
-    expect(await stockInHand(serialProductId)).toBe(0)
+    expect(await stockAvailable(serialProductId)).toBe(0)
     const movement = await db.stockMovement.findFirstOrThrow({ where: { productId } })
     expect(movement).toMatchObject({ quantity: 5, balanceAfter: 5, reference: res.json().grnNumber })
   })
@@ -175,7 +177,7 @@ describe("goods received notes", () => {
     })
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({ status: "partiallyCompleted", items: [{}, { serialsEntered: 2, serialsMissing: 0 }] })
-    expect(await stockInHand(serialProductId)).toBe(2)
+    expect(await stockAvailable(serialProductId)).toBe(2)
     const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(1) }, include: { goodsReceivedNoteDelivery: true } })
     expect(unit).toMatchObject({ status: "inStock", goodsReceivedNoteDelivery: { goodsReceivedNoteId: id, deliveryNo: 1 } })
   })
@@ -195,14 +197,24 @@ describe("goods received notes", () => {
     const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { supplierInvoiceNumber: "INV-2" }))
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({ status: "needSerialNumbers", deliveries: [{ deliveryNo: 1 }, { deliveryNo: 2 }] })
-    expect(await stockInHand(productId)).toBe(8)
+    expect(await stockAvailable(productId)).toBe(8)
     expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: poId! } })).status).toBe("completed")
 
     const done = await send("POST", `/goods-received-notes/${id}/serials`, { productId: serialProductId, units: [{ serialNumber: serial(3) }] })
     expect(done.json().status).toBe("completed")
-    expect(await stockInHand(serialProductId)).toBe(3)
+    expect(await stockAvailable(serialProductId)).toBe(3)
     const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(3) }, include: { goodsReceivedNoteDelivery: true } })
     expect(unit.goodsReceivedNoteDelivery?.deliveryNo).toBe(2)
+    // Everything went into Main, and the figures add up.
+    const mainId = await mainWarehouseId()
+    expect(unit.warehouseId).toBe(mainId)
+    expect(unit.goodsReceivedNoteDelivery?.warehouseId).toBe(mainId)
+    expect(await db.stockLevel.findMany({ where: { productId: { in: [productId, serialProductId] } }, select: { productId: true, warehouseId: true, onHand: true }, orderBy: { productId: "asc" } }))
+      .toEqual([
+        { productId, warehouseId: mainId, onHand: 8 },
+        { productId: serialProductId, warehouseId: mainId, onHand: 3 },
+      ].sort((a, b) => a.productId.localeCompare(b.productId)))
+    expect(await checkStock([productId, serialProductId])).toEqual([])
   })
 
   it("refuses a delivery once everything has arrived", async () => {

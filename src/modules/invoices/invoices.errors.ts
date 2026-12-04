@@ -31,13 +31,13 @@ export interface StockShortage {
   productId: string
   sku: string
   needed: number
-  inHand: number
+  available: number
 }
 
-/** An invoice can't be made for more than is in hand (pre-orders don't count here). */
+/** An invoice can't be made for more than is available. */
 export class InsufficientStockError extends AppError {
   constructor(shortages: StockShortage[]) {
-    const list = shortages.map(({ sku, needed, inHand }) => `${sku} (needs ${needed}, ${inHand} in hand)`).join(", ")
+    const list = shortages.map(({ sku, needed, available }) => `${sku} (needs ${needed}, ${available} available)`).join(", ")
     super(409, "INSUFFICIENT_STOCK", `Not enough stock: ${list}`, { shortages })
   }
 }

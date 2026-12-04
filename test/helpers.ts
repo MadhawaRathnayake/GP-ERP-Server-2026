@@ -26,6 +26,27 @@ export async function startApp(): Promise<App> {
   return app
 }
 
+/** Main, the first warehouse (migration 20261204160000_warehouses), where all stock is until step 5c. */
+export async function mainWarehouseId() {
+  return (await db.warehouse.findFirstOrThrow({ orderBy: { id: "asc" }, select: { id: true } })).id
+}
+
+/**
+ * Gives a test product `quantity` in stock: on hand in Main and available, as the move to warehouses set every product's
+ * stock (nothing committed). Use it instead of writing the stock columns, so the figures add up (GET /stock/check).
+ */
+export async function putStockInMain(productId: string, quantity: number) {
+  const warehouseId = await mainWarehouseId()
+  await db.$transaction([
+    db.product.update({ where: { id: productId }, data: { stockAvailable: quantity, stockCommitted: 0 } }),
+    db.stockLevel.upsert({
+      where: { productId_warehouseId: { productId, warehouseId } },
+      create: { productId, warehouseId, onHand: quantity },
+      update: { onHand: quantity },
+    }),
+  ])
+}
+
 /** The id of branch 01, the Main Branch, which the branches migration creates. Test users work there. */
 export async function mainBranchId() {
   return (await db.branch.findUniqueOrThrow({ where: { code: "01" }, select: { id: true } })).id

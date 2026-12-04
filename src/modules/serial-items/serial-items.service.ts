@@ -8,8 +8,9 @@ import type { ListSerialItemsQuery, UnitInput, UpdateSerialItemBody } from "./se
 
 // Units of serial-tracked products (docs/plans/serial-numbers.md). A unit is registered in stock (a GRN delivery or a
 // stock adjustment), sold by a finalized invoice and back in stock if it is cancelled, or removed by an adjustment;
-// every change is a SerialItemMovement. A product's stock in hand moves with its units, in the same transaction, by
-// the module that registers, sells or removes them. Serial numbers (units' and accessories') are unique across
+// every change is a SerialItemMovement. A unit in stock, or sold and not yet issued, is in a warehouse (warehouseId);
+// issuing its delivery note takes it out. A product's stock figures (modules/stock) move with its units, in the same
+// transaction, by the module that registers, sells, issues or removes them. Serial numbers (units' and accessories') are unique across
 // everything, ignoring case: the database enforces it per table, this module across both (under a per-serial lock,
 // assertSerialsFree).
 
@@ -148,22 +149,22 @@ export async function updateSerialItem(id: number, data: UpdateSerialItemBody, a
 }
 
 /**
- * Serial products whose stock in hand isn't their units in stock: old stock without serials (withoutSerial > 0, to
+ * Serial products whose stock on hand isn't their units on hand: old stock without serials (withoutSerial > 0, to
  * register), or more units than stock (below 0, a mistake to fix with an adjustment).
  */
 export async function stockCheck() {
-  const [products, counts] = await Promise.all([
-    db.product.findMany({
-      where: { trackingType: "serial", isDeleted: false },
-      select: { id: true, sku: true, title: true, stockInHand: true },
-    }),
-    db.serialItem.groupBy({ by: ["productId"], where: { status: "inStock", isDeleted: false }, _count: { _all: true } }),
+  const [products, levels, counts] = await Promise.all([
+    db.product.findMany({ where: { trackingType: "serial", isDeleted: false }, select: { id: true, sku: true, title: true } }),
+    db.stockLevel.groupBy({ by: ["productId"], _sum: { onHand: true } }),
+    db.serialItem.groupBy({ by: ["productId"], where: { warehouseId: { not: null }, isDeleted: false }, _count: { _all: true } }),
   ])
+  const stock = new Map(levels.map((level) => [level.productId, level._sum.onHand ?? 0]))
   const units = new Map(counts.map((count) => [count.productId, count._count._all]))
   return products
-    .map(({ id, sku, title, stockInHand }) => {
-      const unitsInStock = units.get(id) ?? 0
-      return { productId: id, sku, title, stockInHand, unitsInStock, withoutSerial: stockInHand - unitsInStock }
+    .map(({ id, sku, title }) => {
+      const onHand = stock.get(id) ?? 0
+      const unitsOnHand = units.get(id) ?? 0
+      return { productId: id, sku, title, onHand, unitsOnHand, withoutSerial: onHand - unitsOnHand }
     })
     .filter((row) => row.withoutSerial !== 0)
     .sort((a, b) => Math.abs(b.withoutSerial) - Math.abs(a.withoutSerial))
@@ -171,20 +172,24 @@ export async function stockCheck() {
 
 // ─── For the modules that move units (products' stock adjustments, GRNs, invoices), inside their transaction ───
 
-/** The product's units in stock. */
-export function countUnitsInStock(tx: Prisma.TransactionClient, productId: string) {
-  return tx.serialItem.count({ where: { productId, status: "inStock", isDeleted: false } })
+/** The product's units in a warehouse: in stock, or sold and not yet issued. */
+export function countUnitsIn(tx: Prisma.TransactionClient, productId: string, warehouseId: number) {
+  return tx.serialItem.count({ where: { productId, warehouseId, isDeleted: false } })
 }
 
 /**
- * Registers new units of a product in stock, with their accessories and a movement each. Refuses serials already used
- * or repeated in the list (409 SERIAL_NUMBERS_TAKEN). Stock in hand is the caller's to change.
+ * Registers new units of a product in stock in a warehouse, with their accessories and a movement each. Refuses serials
+ * already used or repeated in the list (409 SERIAL_NUMBERS_TAKEN). The stock figures are the caller's to change.
  */
 export async function addUnits(
   tx: Prisma.TransactionClient,
   productId: string,
   units: readonly UnitInput[],
-  { goodsReceivedNoteDeliveryId = null, remarks }: { goodsReceivedNoteDeliveryId?: number | null; remarks: string },
+  {
+    warehouseId,
+    goodsReceivedNoteDeliveryId = null,
+    remarks,
+  }: { warehouseId: number; goodsReceivedNoteDeliveryId?: number | null; remarks: string },
   actor: Actor,
 ) {
   await assertSerialsFree(tx, units.flatMap((unit) => [unit.serialNumber, ...unit.accessories.map((accessory) => accessory.serialNumber)]))
@@ -195,6 +200,7 @@ export async function addUnits(
       productId,
       serialNumber,
       palletNumber,
+      warehouseId,
       goodsReceivedNoteDeliveryId,
       createdBy: actor.id,
     })),
@@ -217,40 +223,42 @@ export async function addUnits(
 }
 
 /**
- * Takes units of a product out of stock (→ removed), with a movement each. Refuses ones that aren't in stock or aren't
- * this product's (409 SERIAL_ITEMS_NOT_AVAILABLE). Stock in hand is the caller's to change.
+ * Takes units of a product out of stock in a warehouse (→ removed, in no warehouse), with a movement each. Refuses ones
+ * that aren't in stock there or aren't this product's (409 SERIAL_ITEMS_NOT_AVAILABLE). The stock figures are the
+ * caller's to change.
  */
 export async function removeUnits(
   tx: Prisma.TransactionClient,
   productId: string,
+  warehouseId: number,
   serialItemIds: readonly number[],
   remarks: string,
   actor: Actor,
 ) {
-  const units = await lockUnits(tx, productId, serialItemIds)
+  const units = await lockUnits(tx, productId, serialItemIds, warehouseId)
   const now = new Date()
   await tx.serialItem.updateMany({
     where: { id: { in: units.map((unit) => unit.id) } },
-    data: { status: "removed", modifiedBy: actor.id, modifiedAt: now },
+    data: { status: "removed", warehouseId: null, modifiedBy: actor.id, modifiedAt: now },
   })
   await tx.serialItemMovement.createMany({
     data: units.map((unit) => ({ serialItemId: unit.id, fromStatus: "inStock" as const, toStatus: "removed" as const, remarks, createdBy: actor.id })),
   })
 }
 
-/** Locks the units (id order) and checks they are this product's and in stock. */
-export async function lockUnits(tx: Prisma.TransactionClient, productId: string, serialItemIds: readonly number[]) {
+/** Locks the units (id order) and checks they are this product's and in stock in the warehouse. */
+export async function lockUnits(tx: Prisma.TransactionClient, productId: string, serialItemIds: readonly number[], warehouseId: number) {
   const ids = [...new Set(serialItemIds)].toSorted((a, b) => a - b)
   if (ids.length !== serialItemIds.length) throw new BadRequestError("A unit is listed twice")
   if (ids.length === 0) return []
   await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${ids}::int[]) ORDER BY id FOR UPDATE`
   const units = await tx.serialItem.findMany({
     where: { id: { in: ids }, isDeleted: false },
-    select: { id: true, serialNumber: true, productId: true, status: true },
+    select: { id: true, serialNumber: true, productId: true, status: true, warehouseId: true },
   })
   const unavailable = ids.filter((id) => {
     const unit = units.find((u) => u.id === id)
-    return !unit || unit.productId !== productId || unit.status !== "inStock"
+    return !unit || unit.productId !== productId || unit.status !== "inStock" || unit.warehouseId !== warehouseId
   })
   if (unavailable.length > 0) {
     throw new SerialItemsNotAvailableError(unavailable.map((id) => units.find((u) => u.id === id)?.serialNumber ?? `#${id}`))

@@ -1,6 +1,6 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
-import { stockLevels } from "./stock.schema.js"
-import { listStockLevels } from "./stock.service.js"
+import { stockLevels, stockProblems } from "./stock.schema.js"
+import { checkStock, listStockLevels } from "./stock.service.js"
 
 // Stock is product data, so it needs PRODUCTS.VIEW like GET /products, which returns the same columns. Its changes are
 // pushed on the app's live stream (modules/events).
@@ -17,6 +17,20 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "PRODUCTS.VIEW" },
     },
     () => listStockLevels(),
+  )
+
+  app.get(
+    "/check",
+    {
+      schema: {
+        description:
+          "The products whose stock figures don't add up (docs/plans/warehouses.md §3): available isn't on hand − committed, " +
+          "or a warehouse holds more serial units than its on hand. Empty when stock is right.",
+        response: { 200: stockProblems },
+      },
+      config: { permission: "PRODUCTS.VIEW" },
+    },
+    () => checkStock(),
   )
 }
 

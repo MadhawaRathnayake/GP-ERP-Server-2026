@@ -13,6 +13,13 @@ export class ItemVerifierRequiredError extends AppError {
   }
 }
 
+/** Issuing takes the invoice's units out of one warehouse, so every one of them must be in it. */
+export class UnitsNotInWarehouseError extends AppError {
+  constructor(serialNumbers: string[], warehouse: string) {
+    super(409, "UNITS_NOT_IN_WAREHOUSE", `Not in ${warehouse}: ${serialNumbers.join(", ")}`, { serialNumbers })
+  }
+}
+
 export class SameVerifierAndIssuerError extends AppError {
   constructor() {
     super(409, "SAME_VERIFIER_AND_ISSUER", "The item issuer can't be the same user as the item verifier")

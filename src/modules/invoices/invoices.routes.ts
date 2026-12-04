@@ -130,7 +130,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: invoiceIdParams,
         response: { 200: invoice },
         description:
-          "Gives the invoice number, takes the stock out of stock in hand, sells the scanned units, starts each line's " +
+          "Gives the invoice number, commits the stock (no longer available; it leaves the warehouse when the delivery note is issued), sells the scanned units, starts each line's " +
           "warranty and, for sales and warranty invoices, makes a draft delivery note. 409 `INSUFFICIENT_STOCK`, " +
           "409 `SERIALS_MISSING` (a serial-tracked line without all its units scanned).",
       },

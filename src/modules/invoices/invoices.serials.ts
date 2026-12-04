@@ -155,15 +155,18 @@ export async function sellPickedUnits(
   })
 }
 
-/** Cancelling a finalized invoice: its units go back into stock, each with a movement, and its picks are released. */
-export async function returnSoldUnits(tx: Tx, invoiceId: number, invoiceNumber: string | null, actor: Actor) {
+/**
+ * Cancelling a finalized invoice: its units go back into stock, each with a movement, and its picks are released. Units
+ * not yet issued are still on their shelf; issued ones come back into `issuedFrom`, the warehouse they left.
+ */
+export async function returnSoldUnits(tx: Tx, invoiceId: number, invoiceNumber: string | null, issuedFrom: number | null, actor: Actor) {
   const units = await tx.serialItem.findMany({ where: { invoiceId, status: "sold" }, select: { id: true }, orderBy: { id: "asc" } })
   if (units.length > 0) {
     const ids = units.map((unit) => unit.id)
     await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${ids}::int[]) ORDER BY id FOR UPDATE`
     await tx.serialItem.updateMany({
       where: { id: { in: ids } },
-      data: { status: "inStock", invoiceId: null, modifiedBy: actor.id, modifiedAt: new Date() },
+      data: { status: "inStock", invoiceId: null, ...(issuedFrom !== null && { warehouseId: issuedFrom }), modifiedBy: actor.id, modifiedAt: new Date() },
     })
     await tx.serialItemMovement.createMany({
       data: ids.map((serialItemId) => ({

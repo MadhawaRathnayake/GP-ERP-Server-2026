@@ -197,6 +197,8 @@ model User {
   modifiedBranches                 Branch[]                        @relation("BranchModifiedBy")
   createdWarehouses                Warehouse[]                     @relation("WarehouseCreatedBy")
   modifiedWarehouses               Warehouse[]                     @relation("WarehouseModifiedBy")
+  createdStockLevels               StockLevel[]                    @relation("StockLevelCreatedBy")
+  modifiedStockLevels              StockLevel[]                    @relation("StockLevelModifiedBy")
 
   @@index([roleId])
   @@index([branchId])
@@ -230,15 +232,20 @@ model Branch {
 // branch. Picked only where goods are handled (GRN, serial scans, delivery note, adjustment, transfer). The migration
 // creates Main and Replacement. Never deleted: "deleting" one sets isDeleted = true.
 model Warehouse {
-  id         Int       @id @default(autoincrement())
-  name       String    @unique
-  creator    User?     @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy  String?
-  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
-  modifier   User?     @relation("WarehouseModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy String?
-  modifiedAt DateTime? @db.Timestamptz(3)
-  isDeleted  Boolean   @default(false)
+  id             Int                         @id @default(autoincrement())
+  name           String                      @unique
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+  serialItems    SerialItem[]
+  deliveryNotes  DeliveryNote[]
+  goodsReceived  GoodsReceivedNoteDelivery[]
+  creator        User?                       @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy      String?
+  createdAt      DateTime                    @default(now()) @db.Timestamptz(3)
+  modifier       User?                       @relation("WarehouseModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy     String?
+  modifiedAt     DateTime?                   @db.Timestamptz(3)
+  isDeleted      Boolean                     @default(false)
 }
 
 // Signed-in sessions; Redis caches them in front of this table. See platform/security/sessions.ts.
@@ -357,8 +364,11 @@ model Product {
   warrantyMonths           Int
   price                    Decimal                         @default(0) @db.Decimal(14, 2)
   cost                     Decimal                         @default(0) @db.Decimal(14, 2)
-  stockInHand              Int                             @default(0) // the one stock figure: in our warehouse
-  // Set by the database (Product_set_stock_version) from one counter for all products whenever stockInHand changes;
+  // The stock figures (docs/plans/warehouses.md §3), changed only by modules/stock. On hand per warehouse: StockLevel.
+  stockAvailable           Int                             @default(0) // can still be sold: on hand − committed (− reserved, step 7b)
+  stockCommitted           Int                             @default(0) // sold on a finalized invoice, not yet issued on its delivery note
+  stockInTransit           Int                             @default(0) // sent on a stock transfer, not yet received (step 7b)
+  // Set by the database (Product_set_stock_version) from one counter for all products whenever stockAvailable changes;
   // never written by the app. Live stock (modules/stock) keeps the value with the higher version.
   stockVersion             BigInt                          @default(0)
   additionalInfo           String?
@@ -366,6 +376,7 @@ model Product {
   priceMovements           PriceMovement[]
   costMovements            CostMovement[]
   stockMovements           StockMovement[]
+  stockLevels              StockLevel[]
   serialItems              SerialItem[]
   invoiceSerialItems       InvoiceSerialItem[]
   accessories              ProductAccessory[] // what comes with each unit
@@ -441,8 +452,11 @@ model StockMovement {
   id                  Int                @id @default(autoincrement())
   productId           String
   product             Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
-  quantity            Int // signed: + adds to stock, - takes from it
-  balanceAfter        Int // stockInHand after this movement
+  kind                StockMovementKind // which figures it changed (docs/plans/warehouses.md §3)
+  warehouseId         Int? // the warehouse whose on hand it changed; NULL for committed and released, and before step 5b
+  warehouse           Warehouse?         @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  quantity            Int // signed change of the figure balanceAfter is about
+  balanceAfter        Int // on hand in its warehouse when it has one, else available stock (before step 5b: stock in hand)
   reference           String? // the source document's number, copied with the link; NULL for a stock adjustment
   remarks             String? // the reason, e.g. "Invoice finalized" or an adjustment's reason
   invoiceId           Int? // the invoice finalized or cancelled
@@ -460,6 +474,38 @@ model StockMovement {
   @@index([productId, createdAt])
   @@index([invoiceId])
   @@index([goodsReceivedNoteId])
+  @@index([warehouseId])
+}
+
+/// Which stock figures a movement changed (docs/plans/warehouses.md §3). The stock transfer kinds come in step 7b.
+enum StockMovementKind {
+  received // on hand +, available +: a GRN delivery or GRN serials
+  committed // available −, committed +: an invoice finalized
+  released // committed −, available +: an invoice cancelled before its delivery note was issued
+  issued // on hand −, committed −: a delivery note issued
+  returned // on hand +, available +: an invoice cancelled after its delivery note was issued
+  adjusted // on hand ±, available ±: a stock adjustment
+  imported // on hand +, available +: old-data imports, and the opening stock of Main
+}
+
+// What is physically in each warehouse: one row per product and warehouse that ever held it. Changed only by
+// modules/stock, in the same transaction as the product's figures.
+model StockLevel {
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouseId Int
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  onHand      Int       @default(0) // >= 0 (StockLevel_onHand_check)
+  creator     User?     @relation("StockLevelCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy   String?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  modifier    User?     @relation("StockLevelModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy  String?
+  modifiedAt  DateTime? @db.Timestamptz(3)
+  isDeleted   Boolean   @default(false)
+
+  @@id([productId, warehouseId])
+  @@index([warehouseId])
 }
 
 // ─── Serial numbers ──────────────────────────────────────────────────────────
@@ -484,6 +530,8 @@ model SerialItem {
   serialNumber                String // exactly as on the product, trimmed
   palletNumber                String?
   status                      SerialItemStatus           @default(inStock)
+  warehouseId                 Int? // where it is: set while in stock or sold and not yet issued, NULL once it has left
+  warehouse                   Warehouse?                 @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   goodsReceivedNoteDeliveryId Int? // the GRN delivery it arrived on; NULL = stock adjustment or imported
   goodsReceivedNoteDelivery   GoodsReceivedNoteDelivery? @relation(fields: [goodsReceivedNoteDeliveryId], references: [id], onDelete: Restrict)
   invoiceId                   Int? // the finalized invoice it is sold on (status sold)
@@ -505,6 +553,7 @@ model SerialItem {
   @@index([palletNumber])
   @@index([goodsReceivedNoteDeliveryId])
   @@index([invoiceId])
+  @@index([warehouseId])
 }
 
 // Every change to a unit, appended and never edited, like StockMovement. fromStatus NULL = the unit was registered.
@@ -1064,6 +1113,8 @@ model DeliveryNote {
   itemIssuerId        String?
   itemIssuer          User?              @relation("DeliveryNoteItemIssuer", fields: [itemIssuerId], references: [id], onDelete: Restrict)
   issuedAt            DateTime?          @db.Timestamptz(3) // when the issuer was added
+  warehouseId         Int? // issued from (required once issued: DeliveryNote_issued_warehouse_check); Main until step 5c
+  warehouse           Warehouse?         @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   // Imported from the old system (scripts/import-old-delivery-notes.ts). Its verifier and issuer were names, kept here;
   // they're linked to users only where a user has that name, so an imported issued note can lack them.
   isImported          Boolean            @default(false)
@@ -1082,6 +1133,7 @@ model DeliveryNote {
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([itemVerifierId])
   @@index([itemIssuerId])
+  @@index([warehouseId])
   @@index([deliveryNoteNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "DeliveryNote_deliveryNoteNumber_trgm_idx") // overview searches (`contains`)
   @@index([branchId])
 }
@@ -1397,6 +1449,8 @@ model GoodsReceivedNoteDelivery {
   receivedDate          DateTime                        @db.Date // today by default, can be chosen
   supplierInvoiceNumber String?
   remarks               String?
+  warehouseId           Int // where the goods went; Main until step 5c
+  warehouse             Warehouse                       @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   items                 GoodsReceivedNoteDeliveryItem[]
   serialItems           SerialItem[]
   serialItemMovements   SerialItemMovement[]
@@ -1412,6 +1466,7 @@ model GoodsReceivedNoteDelivery {
   isDeleted             Boolean                         @default(false)
 
   @@unique([goodsReceivedNoteId, deliveryNo])
+  @@index([warehouseId])
   @@index([supplierInvoiceNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "GoodsReceivedNoteDelivery_supplierInvoiceNumber_trgm_idx") // overview searches (`contains`)
 }
 

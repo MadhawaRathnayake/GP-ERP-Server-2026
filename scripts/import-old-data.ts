@@ -229,7 +229,7 @@ const products = [...groups.values()].map((docs) => {
   const warranty = cfWarranty ?? invoiceWarranty ?? 0
 
   const rawStock = num(p.stock) ?? 0
-  const stockInHand = Math.max(0, Math.floor(rawStock))
+  const stockAvailable = Math.max(0, Math.floor(rawStock))
   if (!Number.isInteger(rawStock)) issues.push(`fractional stock ${rawStock}, rounded down`)
   if (rawStock < 0) issues.push(`stock in hand was ${rawStock}, set to 0`)
   if (p.price == null) issues.push("no price, set to 0")
@@ -253,7 +253,7 @@ const products = [...groups.values()].map((docs) => {
       warrantyMonths: warranty,
       price: money(num(p.price)),
       cost: money(num(p.cost)),
-      stockInHand,
+      stockAvailable,
       additionalInfo,
       trackingType: hasSerials ? ("serial" as const) : ("quantity" as const),
       createdAt: oidTime(p._id),
@@ -390,7 +390,7 @@ console.log(`Reports: ${path.join(dir, "report-*.csv")}`)
 const WIPE = [
   "Approval", "GoodsReceivedNoteItem", "GoodsReceivedNote", "PurchaseOrderItem", "PurchaseOrder", "InternalRequisitionItem",
   "InternalRequisition", "DeliveryNote", "InvoiceItem", "Invoice", "QuotationItem", "Quotation", "NumberSequence",
-  "StockMovement", "PriceMovement", "CostMovement", "Product", "Customer", "Supplier",
+  "StockMovement", "StockLevel", "PriceMovement", "CostMovement", "Product", "Customer", "Supplier",
 ]
 const DOCUMENT_NUMBER_SEQUENCES = ["quotation_number_seq", "delivery_note_number_seq", "internal_requisition_number_seq", "purchase_order_number_seq", "grn_number_seq"]
 const REMARKS = "Imported from the old system"
@@ -420,8 +420,12 @@ if (mode !== "report") {
         await tx.product.createMany({ data: productRows })
         await tx.priceMovement.createMany({ data: productRows.map((p) => ({ productId: p.id, previousPrice: null, price: p.price, remarks: REMARKS })) })
         await tx.costMovement.createMany({ data: productRows.map((p) => ({ productId: p.id, previousCost: null, cost: p.cost, remarks: REMARKS })) })
+        // The old stock is on the shelf in Main (docs/plans/warehouses.md §3: available = on hand, nothing committed).
+        const main = await tx.warehouse.findFirstOrThrow({ orderBy: { id: "asc" }, select: { id: true } })
+        const stocked = productRows.filter((p) => p.stockAvailable > 0)
+        await tx.stockLevel.createMany({ data: stocked.map((p) => ({ productId: p.id, warehouseId: main.id, onHand: p.stockAvailable })) })
         await tx.stockMovement.createMany({
-          data: productRows.flatMap((p) => (p.stockInHand ? [{ productId: p.id, quantity: p.stockInHand, balanceAfter: p.stockInHand, remarks: REMARKS }] : [])),
+          data: stocked.map((p) => ({ productId: p.id, kind: "imported" as const, warehouseId: main.id, quantity: p.stockAvailable, balanceAfter: p.stockAvailable, remarks: REMARKS })),
         })
         await tx.customer.createMany({ data: customers })
         await tx.supplier.createMany({ data: suppliers })
