@@ -14,6 +14,7 @@ export interface ProcurementOrderFilter {
   search: OrderSearch | null
   sort: ProcurementOrderSort
   show: ProcurementOrderShow
+  branchId: number | undefined // undefined = every branch
   timezone: string // the company's, for "a requisition made on this day"
 }
 
@@ -47,8 +48,9 @@ export async function countProcurementOrders(filter: ProcurementOrderFilter) {
   return row?.total ?? 0
 }
 
-function where({ search, show, timezone }: ProcurementOrderFilter) {
+function where({ search, show, branchId, timezone }: ProcurementOrderFilter) {
   const conditions = [Prisma.sql`NOT ir."isDeleted"`]
+  if (branchId !== undefined) conditions.push(Prisma.sql`ir."branchId" = ${branchId}`)
   if (show === "ordered") conditions.push(Prisma.sql`po."id" IS NOT NULL`)
   if (show === "received") conditions.push(Prisma.sql`grn."id" IS NOT NULL`)
   if (search) conditions.push(Prisma.sql`ir."id" IN (${matchingOrderIds(search, timezone)})`)

@@ -33,6 +33,7 @@ export const listSalesOrdersQuery = pageQuery.extend({
     .enum(["all", "invoiced", "delivery"])
     .default("all")
     .describe("invoiced = orders with a finalized invoice; delivery = orders with a delivery note that isn't cancelled"),
+  branch: intId.optional().describe("Only the orders of this branch (its id, from GET /branches); every branch when left out"),
 })
 
 const party = z.object({ id: z.string(), name: z.string() })

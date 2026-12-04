@@ -34,6 +34,9 @@ export const listProcurementOrdersQuery = pageQuery.extend({
     .enum(["all", "ordered", "received"])
     .default("all")
     .describe("ordered = orders with a purchase order; received = orders with a GRN (goods received)"),
+  branch: intId
+    .optional()
+    .describe("Only the orders whose requisition was made at this branch (its id, from GET /branches); every branch when left out"),
 })
 
 const party = z.object({ id: z.string(), name: z.string() })

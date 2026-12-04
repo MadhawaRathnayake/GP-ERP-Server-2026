@@ -41,9 +41,9 @@ const detailInclude = {
 type SummaryRow = Prisma.SalesOrderGetPayload<{ include: typeof summaryInclude }>
 type DetailRow = Prisma.SalesOrderGetPayload<{ include: typeof detailInclude }>
 
-export async function listSalesOrders({ q, sort, show, ...page }: ListSalesOrdersQuery) {
+export async function listSalesOrders({ q, sort, show, branch, ...page }: ListSalesOrdersQuery) {
   const { timezone } = await getSettings()
-  const filter = { search: parseOrderSearch(q), sort, show, timezone }
+  const filter = { search: parseOrderSearch(q), sort, show, branchId: branch, timezone }
   return paginate(
     page,
     async (args) => {

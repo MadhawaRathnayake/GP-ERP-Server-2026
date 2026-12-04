@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainBranchId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // The six document lists' `since` (a list's usual window: created on or after a day, plus older ones still open) and
-// `q` (search every record). Reads ERP-DB's real documents and changes none; only the test user is written.
+// `q` (search every record), and the two overviews' `branch`. Reads ERP-DB's real documents and changes none; only the
+// test user is written.
 
 let app: App
 let viewer: TestUser
@@ -24,6 +25,8 @@ beforeAll(async () => {
     "INTERNAL_REQUISITIONS.VIEW",
     "PURCHASE_ORDERS.VIEW",
     "GOODS_RECEIVED_NOTES.VIEW",
+    "SALES_OVERVIEW.VIEW",
+    "PURCHASE_OVERVIEW.VIEW",
   ])
 })
 
@@ -183,3 +186,33 @@ describe("goods received notes list", () =>
     numberOf: (row) => row.grnNumber,
     nameOf: (row) => row.supplier.name,
   }))
+
+// The overviews open on the user's own branch (decision 4 of docs/plans/warehouses.md): `branch` keeps only the orders
+// made there, counted straight from the database.
+describe.each([
+  {
+    path: "sales-orders",
+    expected: (branchId: number) =>
+      db.salesOrder.count({
+        where: { branchId, isDeleted: false, OR: [{ quotation: null }, { quotation: { isDeleted: false } }] },
+      }),
+  },
+  {
+    path: "procurement-orders",
+    expected: (branchId: number) => db.internalRequisition.count({ where: { branchId, isDeleted: false } }),
+  },
+])("$path branch filter", ({ path, expected }) => {
+  it("keeps only the orders of that branch, and every branch without it", async () => {
+    const branchId = await mainBranchId()
+    const mine = await list(path, { branch: String(branchId) })
+    expect(mine.total).toBe(await expected(branchId))
+    expect(mine.data.every((row) => (row as Row & { branchId: number }).branchId === branchId)).toBe(true)
+    expect((await list(path, {})).total).toBeGreaterThanOrEqual(mine.total)
+    expect((await list(path, { branch: "2147483647" })).total).toBe(0)
+  })
+
+  it("refuses a branch that isn't an id", async () => {
+    const res = await app.inject({ url: `/api/v1/${path}`, query: { branch: "all" }, headers: { cookie: viewer.cookie } })
+    expect(res.statusCode).toBe(400)
+  })
+})

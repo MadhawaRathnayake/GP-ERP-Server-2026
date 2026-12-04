@@ -13,6 +13,7 @@ export interface SalesOrderFilter {
   search: OrderSearch | null
   sort: SalesOrderSort
   show: SalesOrderShow
+  branchId: number | undefined // undefined = every branch
   timezone: string // the company's, for "a document on this day"
 }
 
@@ -63,12 +64,13 @@ function from(withInvoice: boolean) {
     ${invoiceJoin}`
 }
 
-function where({ search, show, timezone }: SalesOrderFilter) {
+function where({ search, show, branchId, timezone }: SalesOrderFilter) {
   const conditions = [
     Prisma.sql`NOT so."isDeleted"`,
     // An order whose quotation is deleted is gone from the overview until the quotation is restored.
     Prisma.sql`(q."id" IS NULL OR NOT q."isDeleted")`,
   ]
+  if (branchId !== undefined) conditions.push(Prisma.sql`so."branchId" = ${branchId}`)
   if (show === "invoiced") conditions.push(Prisma.sql`inv."status" = 'finalized'`)
   if (show === "delivery") conditions.push(Prisma.sql`dn."status" IN ('draft', 'issued')`)
   if (search) conditions.push(Prisma.sql`so."id" IN (${matchingOrderIds(search, timezone)})`)
