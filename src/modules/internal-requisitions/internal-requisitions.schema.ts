@@ -27,7 +27,6 @@ export const internalRequisitionItem = z.object({
   product: z.object({ sku: z.string(), title: z.string(), imageUrl: z.string().nullable() }),
   quantity: z.number().int().describe("The order quantity"),
   stockInHand: z.number().int().describe("Product stock in hand when the line was saved (the old \"Available Qty\")"),
-  minimumStock: z.number().int().describe("Product minimum stock when the line was saved (the old \"MOQ\")"),
 })
 
 // A list row: the IR without its lines.

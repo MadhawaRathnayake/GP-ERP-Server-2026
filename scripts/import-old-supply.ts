@@ -11,7 +11,7 @@
 // - Numbers are kept (GPIR-0001, GPPO-0001, GPGRN-0001); ids follow them.
 // - IR: pending → pending; poApproved / grnCreated → approved; cancelled → cancelled, or cancelledAfterApproved when it
 //   had a purchase order. International when the old IR says so (older ones: when it has no PO). Its lines keep the
-//   old "available qty" as stockInHand; minimumStock is the product's.
+//   old "available qty" as stockInHand.
 // - PO: approved → approved; grnCreated → completed when everything arrived, else approved; cancelled → cancelled
 //   (cancelledAfterApproved when it had been approved). VAT 18% on the discounted subtotal, as the old PO did.
 // - Approvals: a local IR was approved by whoever made its PO, then; a PO by its approvedBy. An international IR had no
@@ -118,7 +118,7 @@ const dayOf = (date: Date) => new Date(`${new Intl.DateTimeFormat("en-CA", { tim
 
 const [users, products, suppliers] = await Promise.all([
   db.user.findMany({ select: { id: true, name: true, email: true } }),
-  db.product.findMany({ select: { id: true, sku: true, minimumStock: true, trackingType: true } }),
+  db.product.findMany({ select: { id: true, sku: true, trackingType: true } }),
   db.supplier.findMany({ select: { id: true, code: true } }),
 ])
 const fallbackUser = users.find((u) => u.email.toLowerCase() === FALLBACK_USER_EMAIL)
@@ -195,7 +195,7 @@ const requisitionLines = (
     const product = productOf(old.itemCode)
     if (!product) return issues.push(`no product ${old.itemCode}: line left out`), []
     if (num(old.orderQty) < 1) return issues.push(`${old.itemCode}: quantity ${num(old.orderQty)}, line left out`), []
-    return [{ productId: product.id, quantity: num(old.orderQty), stockInHand: Math.trunc(num(old.availableQty)), minimumStock: product.minimumStock, createdBy, createdAt }]
+    return [{ productId: product.id, quantity: num(old.orderQty), stockInHand: Math.trunc(num(old.availableQty)), createdBy, createdAt }]
   })
 
 // Requisitions, in number order (ids follow).

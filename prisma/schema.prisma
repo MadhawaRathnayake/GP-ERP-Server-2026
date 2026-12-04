@@ -312,7 +312,6 @@ model Product {
   warrantyMonths           Int
   price                    Decimal                         @default(0) @db.Decimal(14, 2)
   cost                     Decimal                         @default(0) @db.Decimal(14, 2)
-  minimumStock             Int                             @default(0)
   stockInHand              Int                             @default(0) // the one stock figure: in our warehouse
   // Set by the database (Product_set_stock_version) from one counter for all products whenever stockInHand changes;
   // never written by the app. Live stock (modules/stock) keeps the value with the higher version.
@@ -1144,9 +1143,9 @@ model InternalRequisition {
   @@index([internalRequisitionNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "InternalRequisition_internalRequisitionNumber_trgm_idx") // overview searches (`contains`)
 }
 
-// One product line of an internal requisition. stockInHand and minimumStock are copied from the product when the line
-// is saved, so the IR still shows what the requester saw (the old "Available Qty" and "MOQ"). Saving new lines
-// soft-deletes the old ones, as on InvoiceItem.
+// One product line of an internal requisition. stockInHand is copied from the product when the line is saved, so the
+// IR still shows what the requester saw (the old "Available Qty"). Saving new lines soft-deletes the old ones, as on
+// InvoiceItem.
 model InternalRequisitionItem {
   id                    Int                 @id @default(autoincrement())
   internalRequisitionId Int
@@ -1156,7 +1155,6 @@ model InternalRequisitionItem {
   product               Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
   quantity              Int // the order quantity, whole units, at least 1
   stockInHand           Int // Product.stockInHand at the time
-  minimumStock          Int // Product.minimumStock at the time
   creator               User?               @relation("InternalRequisitionItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime            @default(now()) @db.Timestamptz(3)

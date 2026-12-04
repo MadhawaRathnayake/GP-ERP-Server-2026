@@ -25,7 +25,6 @@ export const product = z.object({
   warrantyMonths: z.number().int(),
   price: money,
   cost: money,
-  minimumStock: z.number().int(),
   stockInHand: z.number().int().describe("Changes only through GRNs, invoices and POST /products/:id/stock-adjustments"),
   stockVersion: bigintNumber.describe("Goes up with every stock change; set by the database. See GET /api/v1/stock/events"),
   additionalInfo: z.string().nullable(),
@@ -52,7 +51,6 @@ export const productRow = product.pick({
   imageUrl: true,
   warrantyMonths: true,
   price: true,
-  minimumStock: true,
   stockInHand: true,
   stockVersion: true,
   trackingType: true,
@@ -96,7 +94,6 @@ const productFields = z.object({
   warrantyMonths: z.number().int().nonnegative(),
   price: amount,
   cost: amount,
-  minimumStock: z.number().int().nonnegative(),
   additionalInfo: z.string().trim().min(1).max(5000).nullable(),
   trackingType,
 })
@@ -110,7 +107,6 @@ export const createProductBody = productFields.extend({
   slug: productFields.shape.slug.default(null),
   price: amount.prefault(0),
   cost: amount.prefault(0),
-  minimumStock: productFields.shape.minimumStock.default(0),
   additionalInfo: productFields.shape.additionalInfo.default(null),
 })
 

@@ -85,7 +85,6 @@ type ContentfulEntry = {
     pdfDocument?: Localized<Link>
     manufacturer?: Localized<string>
     countryOfOrigin?: Localized<string>
-    minStock?: Localized<number>
     warranty?: Localized<string>
     additionalInfo?: Localized<RichText>
     deleted?: Localized<boolean>
@@ -254,7 +253,6 @@ const products = [...groups.values()].map((docs) => {
       warrantyMonths: warranty,
       price: money(num(p.price)),
       cost: money(num(p.cost)),
-      minimumStock: Math.max(0, Math.floor(f?.minStock?.["en-US"] ?? 0)),
       stockInHand,
       additionalInfo,
       trackingType: hasSerials ? ("serial" as const) : ("quantity" as const),

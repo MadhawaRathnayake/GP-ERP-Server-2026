@@ -222,11 +222,11 @@ function approveOnSave(tx: Prisma.TransactionClient, id: number, actor: Actor) {
   return recordApproval(tx, { screen: SCREEN, documentId: id, decision: "approved", isAutomatic: true }, actor)
 }
 
-/** Each line numbered, with the product's stock in hand and minimum stock copied as they are now. */
+/** Each line numbered, with the product's stock in hand copied as it is now. */
 async function buildLines(items: InternalRequisitionItemInput[]) {
   const products = await db.product.findMany({
     where: { id: { in: items.map((item) => item.productId) } },
-    select: { id: true, stockInHand: true, minimumStock: true, isDeleted: true },
+    select: { id: true, stockInHand: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
 
@@ -239,7 +239,6 @@ async function buildLines(items: InternalRequisitionItemInput[]) {
       productId: product.id,
       quantity: item.quantity,
       stockInHand: product.stockInHand,
-      minimumStock: product.minimumStock,
     }
   })
 }

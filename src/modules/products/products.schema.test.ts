@@ -6,7 +6,7 @@ const required = { sku: "A", title: "A", categoryId: "CAT0001", warrantyMonths: 
 describe("product bodies", () => {
   it("fills defaults on create", () => {
     const body = createProductBody.parse(required)
-    expect(body).toMatchObject({ description: null, minimumStock: 0, additionalInfo: null })
+    expect(body).toMatchObject({ description: null, additionalInfo: null })
     expect(body.price.toNumber()).toBe(0)
     expect(body.cost.toNumber()).toBe(0)
   })

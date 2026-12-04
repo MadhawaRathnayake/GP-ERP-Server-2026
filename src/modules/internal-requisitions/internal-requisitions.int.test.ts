@@ -33,7 +33,7 @@ beforeAll(async () => {
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
   const product = (sku: string) =>
     db.product.create({
-      data: { sku, title: `Test Product ${sku}`, categoryId, warrantyMonths: 12, trackingType: "quantity", stockInHand: 3, minimumStock: 10 },
+      data: { sku, title: `Test Product ${sku}`, categoryId, warrantyMonths: 12, trackingType: "quantity", stockInHand: 3 },
     })
   productId = (await product(`TEST-${stamp}`)).id
   otherProductId = (await product(`TEST-${stamp}-2`)).id
@@ -80,7 +80,7 @@ describe("internal requisitions", () => {
       createdBy: user.id,
       creator: { id: user.id },
       approvals: [],
-      items: [{ lineNo: 1, productId, quantity: 20, stockInHand: 3, minimumStock: 10 }],
+      items: [{ lineNo: 1, productId, quantity: 20, stockInHand: 3 }],
     })
     expect(ir.internalRequisitionNumber).toMatch(/^GPIR-\d{4,}$/)
   })
