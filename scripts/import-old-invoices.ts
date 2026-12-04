@@ -114,6 +114,9 @@ const csv = (rows: Record<string, unknown>[]) =>
 
 // ─── Lookups ────────────────────────────────────────────────────────────────
 
+// The old system had one branch: everything it made belongs to the Main Branch (01).
+const mainBranchId = (await db.branch.findUniqueOrThrow({ where: { code: "01" }, select: { id: true } })).id
+
 const [users, customers, products, quotations] = await Promise.all([
   db.user.findMany({ select: { id: true, name: true, email: true } }),
   db.customer.findMany({ select: { id: true, code: true, phones: true, contactPhones: true } }),
@@ -312,6 +315,7 @@ for (const old of oldInvoices) {
       cancelledBy: old.cancelled ? userOf(old.cancelledBy) : null,
       cancelledAt,
       isImported: status !== "draft",
+      branchId: mainBranchId,
       createdBy: creator,
       createdAt,
       modifiedAt: updatedAt && updatedAt > createdAt ? updatedAt : null,
@@ -406,7 +410,7 @@ if (mode !== "report") {
           const quotationOrderId = invoice.quotationId == null ? undefined : salesOrderIdByQuotation.get(invoice.quotationId)
           if (quotationOrderId !== undefined) return { ...invoice, salesOrderId: quotationOrderId }
           lastOrderId += 1
-          orders.push({ id: lastOrderId, orderNumber: salesOrderNumber(lastOrderId), createdBy: invoice.createdBy, createdAt: invoice.createdAt })
+          orders.push({ id: lastOrderId, orderNumber: salesOrderNumber(lastOrderId), branchId: mainBranchId, createdBy: invoice.createdBy, createdAt: invoice.createdAt })
           return { ...invoice, salesOrderId: lastOrderId }
         })
         await insertInChunks("SalesOrder", orders, (data) => tx.salesOrder.createMany({ data }))

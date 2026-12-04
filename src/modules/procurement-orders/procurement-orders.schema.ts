@@ -67,6 +67,7 @@ export const procurementOrderSummary = z.object({
   status: internalRequisitionStatus.describe("The internal requisition's status"),
   isInternational: z.boolean().describe("International requisitions have no purchase order"),
   createdAt: z.date(),
+  branchId: z.number().int().describe("The internal requisition's branch; GET /branches has its name"),
   eta: dateOnly.nullable(),
   supplier: supplier.describe("The purchase order's supplier, else the requisition's"),
   purchaseOrder: purchaseOrderRef.nullable(),

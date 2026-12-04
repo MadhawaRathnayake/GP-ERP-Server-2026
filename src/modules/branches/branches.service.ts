@@ -50,8 +50,23 @@ async function assertNameFree(name: string, exceptId?: number) {
   if (other) throw new ConflictError(`A branch named "${name}" already exists${other.isDeleted ? " (deleted; restore it instead)" : ""}`)
 }
 
-/** A branch can be deleted only when no user (deactivated ones included) belongs to it. */
+/**
+ * A branch can be deleted only when no user (deactivated ones included) belongs to it and no document was made there:
+ * documents keep their branch for good, and show its name.
+ */
 async function assertUnused(id: number) {
   const users = await db.user.count({ where: { branchId: id } })
   if (users > 0) throw new ConflictError(`${users} user(s) belong to this branch; move them to another branch first`)
+  const where = { branchId: id }
+  const select = { id: true } as const
+  const documents = await Promise.all([
+    db.salesOrder.findFirst({ where, select }),
+    db.quotation.findFirst({ where, select }),
+    db.invoice.findFirst({ where, select }),
+    db.deliveryNote.findFirst({ where, select }),
+    db.internalRequisition.findFirst({ where, select }),
+    db.purchaseOrder.findFirst({ where, select }),
+    db.goodsReceivedNote.findFirst({ where, select }),
+  ])
+  if (documents.some(Boolean)) throw new ConflictError("Documents were made at this branch, so it can't be deleted")
 }

@@ -98,7 +98,7 @@ readCredential(request)       cookie today; later also "Authorization: Bearer"
   → sessions.touch(id)        Redis copy, else the Session table; sliding expiry; revocable
   → getCurrentUser(userId)    user + role permissions, cached, cleared on any change to User/Role/Permission
   → permission check          config: { permission } on the route → 403
-  → req.user, actorOf(req)    { id, sessionId }: what services receive for audit fields and session handling
+  → req.user, actorOf(req)    { id, sessionId, branchId }: what services receive for audit fields, session handling and a new document's branch
 ```
 
 The step that depends on the client is the first one only. Everything after it, including roles, permissions,

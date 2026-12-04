@@ -99,5 +99,6 @@
 | `20261204090000_product_change_ignores_changed_at` | `Product_notify_product_change` recreated with `changedAtMs` left out of its comparison, so a stock movement isn't also announced as a product change |
 | `20261204120000_remove_minimum_stock` | `Product.minimumStock` and `InternalRequisitionItem.minimumStock` dropped (warehouses plan, step 1); the IR line's CHECK now covers only `quantity >= 1` |
 | `20261204130000_branches` | Table `Branch` (`code` CHAR(2) unique with a two-digit CHECK, `name` unique), seeded with `01 Main Branch`; `User.branchId` (required, every existing user → 01; after the audit columns in the database, like `Product.stockVersion`); `Branch_notify_change` |
+| `20261204140000_document_branches` | `branchId` (required, FK to `Branch`, indexed) on `SalesOrder`, `Quotation`, `Invoice`, `DeliveryNote`, `InternalRequisition`, `PurchaseOrder` and `GoodsReceivedNote` (warehouses plan, step 3a). Added with branch 01 as a constant default, then the default dropped: every existing row → 01 without rewriting the tables or firing their triggers; after the audit columns in the database, like `User.branchId` |
 
 Add a row for every new migration.

@@ -107,6 +107,7 @@ export const invoiceSummary = z.object({
   cancelledBy: z.string().nullable(),
   cancelledAt: z.date().nullable(),
   isImported: z.boolean().describe("Imported from the old system: read only, can't be cancelled (409 INVOICE_IMPORTED)"),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
   createdBy: z.string().nullable(),
   createdAt: z.date(),
   modifiedBy: z.string().nullable(),

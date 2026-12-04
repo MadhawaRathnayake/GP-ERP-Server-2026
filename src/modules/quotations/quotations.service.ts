@@ -107,8 +107,8 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
   const lines = await buildLines(items, vatRate)
 
   const { id } = await db.$transaction(async (tx) => {
-    // A quotation starts a sales order; its invoices join that order (modules/sales-orders).
-    const order = await tx.salesOrder.create({ data: { createdBy: actor.id } })
+    // A quotation starts a sales order, in its branch; its invoices join that order (modules/sales-orders).
+    const order = await tx.salesOrder.create({ data: { branchId: actor.branchId, createdBy: actor.id } })
     const quotation = await tx.quotation.create({
       data: {
         ...data,
@@ -116,6 +116,7 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
         ...(await referenceNumbers(data, tx)),
         quotationDate,
         ...pricing(data.type, data.serviceCharge, lines, vatRate),
+        branchId: actor.branchId,
         createdBy: actor.id,
       },
     })

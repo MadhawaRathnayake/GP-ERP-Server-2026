@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainBranchId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and also uses up this month's invoice numbers (NumberSequence).
 
@@ -11,12 +11,14 @@ let viewer: TestUser
 let customerId: string
 let productId: string
 let quotationId: number
+let branchId: number // the test users' branch
 const stamp = Date.now()
 
 beforeAll(async () => {
   app = await startApp()
   user = await signIn(app, ["INVOICES.VIEW", "INVOICES.CREATE", "INVOICES.EDIT", "INVOICES.ADD_SERIALS", "INVOICES.FINALIZE", "INVOICES.CANCEL"])
   viewer = await signIn(app, ["INVOICES.VIEW"])
+  branchId = await mainBranchId()
   // Test rows' names and codes start with TEST-, so afterAll can remove them.
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
   productId = (
@@ -36,12 +38,13 @@ beforeAll(async () => {
   customerId = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })).id
   const quotation = await db.quotation.create({
     data: {
-      salesOrderId: (await db.salesOrder.create({ data: {} })).id,
+      salesOrderId: (await db.salesOrder.create({ data: { branchId } })).id,
       customerId,
       salesManagerId: user.id,
       quotationDate: new Date(),
       status: "paymentConfirmed",
       grandTotal: 2000,
+      branchId,
       items: {
         create: {
           lineNo: 1,
@@ -104,12 +107,12 @@ describe("invoices", () => {
     expect(res.json().error).toMatchObject({ code: "INSUFFICIENT_STOCK", details: { shortages: [{ productId, needed: 6, inHand: 5 }] } })
   })
 
-  it("creates a draft from the quotation, with its own prices, and locks the quotation", async () => {
+  it("creates a draft from the quotation, with its own prices and its creator's branch, and locks the quotation", async () => {
     const res = await post(user, "", { quotationId, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(2)] })
     expect(res.statusCode).toBe(201)
     const invoice = res.json()
     id = invoice.id
-    expect(invoice).toMatchObject({ status: "draft", invoiceNumber: null, customerId, salesManagerId: user.id, subtotal: 1800 })
+    expect(invoice).toMatchObject({ status: "draft", invoiceNumber: null, customerId, salesManagerId: user.id, subtotal: 1800, branchId })
     expect(invoice.draftNumber).toMatch(/^\d{2}[A-Z]{3}_[A-Z0-9]+_\d+-draft$/)
     expect(invoice.quotation).toMatchObject({ id: quotationId, items: [{ productId, unitPrice: 1000 }] })
     expect(invoice.items).toMatchObject([{ productId, unitPrice: 900, unitCost: 700 }])
@@ -128,6 +131,7 @@ describe("invoices", () => {
     expect(res.json().invoiceNumber).toMatch(/^\d{2}[A-Z]{3}_[A-Z0-9]+_\d+$/)
     expect(await stock()).toEqual({ stockInHand: 3 })
     expect(res.json().deliveryNote).toMatchObject({ status: "draft", deliveryNoteNumber: expect.stringMatching(/^GPDN-\d+$/) })
+    expect((await db.deliveryNote.findFirstOrThrow({ where: { invoiceId: id } })).branchId).toBe(branchId) // the finalizer's
     const edit = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${id}`, headers: { cookie: user.cookie }, payload: { notes: "x" } })
     expect(edit.json().error.code).toBe("INVOICE_NOT_DRAFT")
   })
@@ -160,12 +164,13 @@ describe("serial numbers on invoices", () => {
     }
     const quotation = await db.quotation.create({
       data: {
-        salesOrderId: (await db.salesOrder.create({ data: {} })).id,
+        salesOrderId: (await db.salesOrder.create({ data: { branchId } })).id,
         customerId,
         salesManagerId: user.id,
         quotationDate: new Date(),
         status: "paymentConfirmed",
         grandTotal: 1000,
+        branchId,
       },
     })
     const draft = await post(user, "", {

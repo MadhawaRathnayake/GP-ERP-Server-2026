@@ -41,6 +41,7 @@ export const internalRequisitionSummary = z.object({
   cancelReason: z.string().nullable(),
   cancelledBy: z.string().nullable(),
   cancelledAt: z.date().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
   createdBy: z.string().nullable().describe("Prepared by"),
   creator: party.nullable(),
   createdAt: z.date().describe("The IR date"),

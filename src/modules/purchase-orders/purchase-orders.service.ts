@@ -165,6 +165,7 @@ export async function createPurchaseOrder(
         purchaseOrderDate: data.purchaseOrderDate ?? today(timezone),
         status,
         ...quotationTotals(lines),
+        branchId: actor.branchId,
         createdBy: actor.id,
       },
     })

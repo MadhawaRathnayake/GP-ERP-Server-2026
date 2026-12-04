@@ -90,6 +90,7 @@ function toSummary(order: SummaryRow) {
     id: order.id,
     orderNumber: order.orderNumber,
     createdAt: order.createdAt,
+    branchId: order.branchId,
     type: leading.type,
     customer: leading.customer,
     quotation,

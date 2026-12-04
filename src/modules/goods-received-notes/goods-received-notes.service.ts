@@ -188,7 +188,13 @@ export async function createGoodsReceivedNote({ internalRequisitionId, ...delive
     if (problem) throw new GoodsReceivedNoteSourceError(problem)
 
     const note = await tx.goodsReceivedNote.create({
-      data: { internalRequisitionId, supplierId: order.supplier.id, status: "partiallyCompleted", createdBy: actor.id },
+      data: {
+        internalRequisitionId,
+        supplierId: order.supplier.id,
+        status: "partiallyCompleted",
+        branchId: actor.branchId,
+        createdBy: actor.id,
+      },
     })
     await tx.goodsReceivedNoteItem.createMany({
       data: order.lines.map((line, index) => ({

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, keepUserDropdown, pickDropdownUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepUserDropdown, mainBranchId, pickDropdownUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and uses up a delivery note number. The note is made here directly; that
 // finalizing an invoice makes one is checked in invoices.int.test.ts.
@@ -26,18 +26,20 @@ beforeAll(async () => {
   restoreIssuers = await keepUserDropdown("ITEM_ISSUER")
   for (const code of ["ITEM_VERIFIER", "ITEM_ISSUER"]) await pickDropdownUsers(code, [user.id, other.id])
   customerId = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })).id
+  const branchId = await mainBranchId()
   const invoice = await db.invoice.create({
     data: {
       draftNumber: `TEST-${stamp}-draft`,
       invoiceNumber: `TEST-${stamp}`,
       status: "finalized",
-      salesOrderId: (await db.salesOrder.create({ data: {} })).id,
+      salesOrderId: (await db.salesOrder.create({ data: { branchId } })).id,
       customerId,
       salesManagerId: user.id,
       dueDate: new Date(),
+      branchId,
     },
   })
-  noteId = (await db.deliveryNote.create({ data: { invoiceId: invoice.id } })).id
+  noteId = (await db.deliveryNote.create({ data: { invoiceId: invoice.id, branchId } })).id
 })
 
 afterAll(async () => {

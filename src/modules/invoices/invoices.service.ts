@@ -185,6 +185,7 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
         paymentTerms: quotation.paymentTerms,
         deliveryLocation: quotation.deliveryLocation,
         ...pricing(quotation.type, data.serviceCharge, lines, settings.vatRate),
+        branchId: actor.branchId,
         createdBy: actor.id,
       },
     })
@@ -209,8 +210,8 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
   await assertStock(lines)
 
   const { id } = await db.$transaction(async (tx) => {
-    // Without a quotation, the invoice starts its own sales order (modules/sales-orders).
-    const order = await tx.salesOrder.create({ data: { createdBy: actor.id } })
+    // Without a quotation, the invoice starts its own sales order, in its branch (modules/sales-orders).
+    const order = await tx.salesOrder.create({ data: { branchId: actor.branchId, createdBy: actor.id } })
     const invoice = await tx.invoice.create({
       data: {
         ...data,
@@ -218,6 +219,7 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
         ...(await referenceNumbers(data, tx)),
         draftNumber: await nextNumber(tx, "draft", settings, actor),
         ...pricing(data.type, data.serviceCharge, lines, settings.vatRate),
+        branchId: actor.branchId,
         createdBy: actor.id,
       },
     })
@@ -310,7 +312,10 @@ export async function finalizeInvoice(id: number, actor: Actor) {
       where: { id },
       data: { status: "finalized", invoiceNumber, finalizedBy: actor.id, finalizedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
-    if (invoice.type !== "service") await tx.deliveryNote.create({ data: { invoiceId: id, createdBy: actor.id } })
+    // The delivery note is made by the finalizer, so it gets their branch (which may not be the invoice's).
+    if (invoice.type !== "service") {
+      await tx.deliveryNote.create({ data: { invoiceId: id, branchId: actor.branchId, createdBy: actor.id } })
+    }
   })
   return getInvoice(id)
 }

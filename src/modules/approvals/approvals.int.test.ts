@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainBranchId, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 import { isApprovalRequired, listApprovals, recordApproval } from "./approvals.service.js"
 
 let app: App
@@ -62,7 +62,7 @@ describe("decisions", () => {
   const documentId = 2147483000
 
   it("keeps every decision, oldest first, with who made it", async () => {
-    const actor = { id: admin.id, sessionId: "" }
+    const actor = { id: admin.id, sessionId: "", branchId: await mainBranchId() }
     const rejected = await db.$transaction((tx) =>
       recordApproval(tx, { screen: "INTERNAL_REQUISITIONS", documentId, decision: "rejected", reason: "Wrong supplier" }, actor),
     )
@@ -77,8 +77,9 @@ describe("decisions", () => {
   })
 
   it("refuses a rejection without a reason", async () => {
+    const actor = { id: admin.id, sessionId: "", branchId: await mainBranchId() }
     await expect(
-      db.$transaction((tx) => recordApproval(tx, { screen: "INTERNAL_REQUISITIONS", documentId, decision: "rejected" }, { id: admin.id, sessionId: "" })),
+      db.$transaction((tx) => recordApproval(tx, { screen: "INTERNAL_REQUISITIONS", documentId, decision: "rejected" }, actor)),
     ).rejects.toThrow()
   })
 })

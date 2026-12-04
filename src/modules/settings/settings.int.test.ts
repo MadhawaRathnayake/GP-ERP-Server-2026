@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainBranchId, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 import { getSettings, updateSettings, type Settings } from "./settings.service.js"
 
 let app: App
@@ -20,7 +20,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const { currency, country, timezone, vatRate } = original
-  await updateSettings({ currency, country, timezone, vatRate }, { id: adminUser.id, sessionId: "" })
+  await updateSettings({ currency, country, timezone, vatRate }, { id: adminUser.id, sessionId: "", branchId: await mainBranchId() })
   await cleanupTestUsers()
   await app.close()
 })

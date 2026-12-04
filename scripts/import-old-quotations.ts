@@ -88,6 +88,9 @@ const csv = (rows: Record<string, unknown>[]) =>
 
 // ─── Lookups ────────────────────────────────────────────────────────────────
 
+// The old system had one branch: everything it made belongs to the Main Branch (01).
+const mainBranchId = (await db.branch.findUniqueOrThrow({ where: { code: "01" }, select: { id: true } })).id
+
 const [users, customers, products] = await Promise.all([
   db.user.findMany({ select: { id: true, name: true, email: true } }),
   db.customer.findMany({ select: { id: true, code: true, phones: true, contactPhones: true } }),
@@ -271,6 +274,7 @@ for (const q of oldQuotations) {
       deliveryLocation: text(q.deliverTo),
       isPreOrdered: type === "sales" && q.preOrder === true,
       confirmedById,
+      branchId: mainBranchId,
       createdBy: salesManagerId,
       createdAt,
       modifiedAt: updatedAt && updatedAt > createdAt ? updatedAt : null,
@@ -309,7 +313,7 @@ if (mode !== "report") {
         const quotations = converted.map((c, i) => ({ ...c.quotation, id: i + 1, salesOrderId: i + 1 }))
         // Each quotation starts a sales order, made by whoever made the quotation, when they made it.
         await tx.salesOrder.createMany({
-          data: quotations.map((q) => ({ id: q.salesOrderId, orderNumber: salesOrderNumber(q.salesOrderId), createdBy: q.createdBy, createdAt: q.createdAt })),
+          data: quotations.map((q) => ({ id: q.salesOrderId, orderNumber: salesOrderNumber(q.salesOrderId), branchId: mainBranchId, createdBy: q.createdBy, createdAt: q.createdAt })),
         })
         let itemId = 0
         const items = converted.flatMap((c, i) => c.items.map((item) => ({ ...item, id: ++itemId, quotationId: i + 1, createdBy: c.quotation.createdBy, createdAt: c.quotation.createdAt })))

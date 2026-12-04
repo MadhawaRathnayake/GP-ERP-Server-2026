@@ -55,6 +55,7 @@ export const purchaseOrderSummary = z.object({
   cancelReason: z.string().nullable(),
   cancelledBy: z.string().nullable(),
   cancelledAt: z.date().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
   createdBy: z.string().nullable(),
   creator: party.nullable(),
   createdAt: z.date(),

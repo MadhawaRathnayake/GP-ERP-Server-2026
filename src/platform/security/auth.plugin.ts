@@ -26,13 +26,21 @@ declare module "fastify" {
   }
 }
 
-/** Who is making a change: recorded in createdBy/modifiedBy, and their own session is kept on password changes. */
+/**
+ * Who is making a change: recorded in createdBy/modifiedBy, and their own session is kept on password changes. A document
+ * they make gets their branch.
+ */
 export interface Actor {
   id: string
   sessionId: string
+  branchId: number
 }
 
-export const actorOf = (request: FastifyRequest): Actor => ({ id: request.user.id, sessionId: request.sessionId })
+export const actorOf = (request: FastifyRequest): Actor => ({
+  id: request.user.id,
+  sessionId: request.sessionId,
+  branchId: request.user.branch.id,
+})
 
 /** How the request presented its session id. */
 interface Credential {

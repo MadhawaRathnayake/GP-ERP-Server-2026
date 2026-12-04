@@ -162,6 +162,8 @@ Report each item as done or not done. A feature isn't finished until all of them
   `createdBy/createdAt/modifiedBy/modifiedAt` are set from the actor and never accepted from clients.
 - **Branches:** every user belongs to one (`User.branchId`); `01` is the Main Branch. A branch's code is given by the
   server and never changes (it goes into document numbers). Read with any session; `BRANCHES.*` is Super-Admin-only.
+  Every document (quotation, sales order, invoice, delivery note, IR, PO, GRN) has `branchId`, the creator's, set from
+  `actor.branchId` on create and never changed; a new document type does the same.
 
 ## Porting from the old system
 

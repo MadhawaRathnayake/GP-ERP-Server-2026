@@ -68,6 +68,18 @@ describe("branches", () => {
     expect(res.statusCode).toBe(409)
   })
 
+  it("won't delete a branch a document was made at", async () => {
+    const created = (await create({ name: name("used") })).json()
+    const order = await db.salesOrder.create({ data: { branchId: created.id } })
+    try {
+      const res = await remove(created.id)
+      expect(res.statusCode).toBe(409)
+      expect(res.json().error.message).toContain("Documents")
+    } finally {
+      await db.salesOrder.delete({ where: { id: order.id } })
+    }
+  })
+
   it("returns the user's branch from /auth/me", async () => {
     const res = await app.inject({ url: "/api/v1/auth/me", headers: { cookie: plain.cookie } })
     expect(res.json().branch).toEqual({ id: await mainBranchId(), code: "01", name: "Main Branch" })

@@ -74,6 +74,7 @@ export const salesOrderSummary = z.object({
   id: z.number().int(),
   orderNumber: z.string().describe("GPSO-0000001"),
   createdAt: z.date().describe("When its first document was made"),
+  branchId: z.number().int().describe("Its first document's branch (the quotation's, or the direct invoice's); GET /branches has its name"),
   type: quotationType,
   customer: party.extend({ code: z.string() }),
   quotation: quotationRef.nullable().describe("null for a direct invoice"),

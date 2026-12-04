@@ -61,6 +61,9 @@ const csv = (rows: Record<string, unknown>[]) =>
 
 // ─── Lookups ────────────────────────────────────────────────────────────────
 
+// The old system had one branch: everything it made belongs to the Main Branch (01).
+const mainBranchId = (await db.branch.findUniqueOrThrow({ where: { code: "01" }, select: { id: true } })).id
+
 const oldNotes = lines<OldNote>("deliverynotes.json").sort((a, b) => numberOf(a.deliveryNoteNumber) - numberOf(b.deliveryNoteNumber))
 const oldCounter = existsSync(path.join(dir, "dncounters.json"))
   ? Math.max(0, ...lines<{ seq: OldNumber }>("dncounters.json").map((c) => Number(Object.values(c.seq)[0])))
@@ -187,6 +190,7 @@ for (const old of oldNotes) {
     isImported: true,
     oldItemVerifierName: verifierName,
     oldItemIssuerName: issuerName,
+    branchId: mainBranchId,
     createdBy: invoice.finalizedBy ?? invoice.createdBy,
     createdAt,
     modifiedBy: status === "cancelled" ? invoice.cancelledBy : null,
@@ -254,6 +258,7 @@ if (mode !== "report") {
             data: {
               invoiceId: invoice.id,
               status: invoice.status === "finalized" ? "draft" : "cancelled",
+              branchId: mainBranchId,
               createdBy: invoice.finalizedBy ?? invoice.createdBy,
               createdAt: invoice.finalizedAt ?? undefined,
             },

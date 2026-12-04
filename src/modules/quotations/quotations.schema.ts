@@ -118,6 +118,7 @@ export const quotationSummary = z.object({
   grandTotal: money,
   notes: z.string().nullable(),
   terms: z.string().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
   createdBy: z.string().nullable(),
   createdAt: z.date(),
   modifiedBy: z.string().nullable(),

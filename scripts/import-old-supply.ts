@@ -111,6 +111,9 @@ const csv = (rows: Record<string, unknown>[]) =>
 
 // ─── Lookups ────────────────────────────────────────────────────────────────
 
+// The old system had one branch: everything it made belongs to the Main Branch (01).
+const mainBranchId = (await db.branch.findUniqueOrThrow({ where: { code: "01" }, select: { id: true } })).id
+
 // The company timezone, read directly: getSettings() goes through the Redis cache, which would keep this script running.
 const timezone = (await db.setting.findUnique({ where: { id: 1 }, select: { timezone: true } }))?.timezone ?? "Asia/Colombo"
 // The day in the company timezone, as a @db.Date value.
@@ -236,6 +239,7 @@ for (const old of oldRequisitions) {
       cancelReason: cancelled ? (text(old.reasonForCancel) ?? "Cancelled in the old system") : null,
       cancelledBy: cancelled ? userOf(old.cancelledBy) : null,
       cancelledAt: cancelled ? (updatedAt ?? createdAt) : null,
+      branchId: mainBranchId,
       createdBy,
       createdAt,
       modifiedAt: updatedAt && updatedAt.getTime() - createdAt.getTime() > 1000 ? updatedAt : null,
@@ -293,6 +297,7 @@ for (const old of oldOrders) {
       cancelReason: cancelled ? (text(old.reasonForCancel) ?? "Cancelled in the old system") : null,
       cancelledBy: cancelled ? userOf(old.cancelledBy) : null,
       cancelledAt: cancelled ? (old.cancelledAt ? oldDate(old.cancelledAt) : old.updatedAt ? oldDate(old.updatedAt) : createdAt) : null,
+      branchId: mainBranchId,
       createdBy,
       createdAt,
       modifiedAt: old.updatedAt && oldDate(old.updatedAt).getTime() - createdAt.getTime() > 1000 ? oldDate(old.updatedAt) : null,
@@ -332,7 +337,7 @@ for (const grn of oldGrns) {
   const number = `GPIR-${String(++lastIrNumber).padStart(4, "0")}`
   const requisition: Requisition = {
     old: null,
-    row: { id: requisitions.length + 1, internalRequisitionNumber: number, supplierId, status: "approved", isInternational: true, createdBy, createdAt },
+    row: { id: requisitions.length + 1, internalRequisitionNumber: number, supplierId, status: "approved", isInternational: true, branchId: mainBranchId, createdBy, createdAt },
     items: items.map((item, index) => ({ ...item, lineNo: index + 1, internalRequisitionId: 0 })),
   }
   requisitions.push(requisition)
@@ -404,6 +409,7 @@ for (const [irNumber, olds] of [...grnsByIr].sort((a, b) => numberOf(a[1][0]!.gr
       internalRequisitionId: requisition.row.id,
       supplierId: order?.row.supplierId ?? requisition.row.supplierId,
       status: orderLines.some((line) => (received.get(line.productId) ?? 0) < line.quantity) ? "partiallyCompleted" : "completed",
+      branchId: mainBranchId,
       createdBy,
       createdAt,
       modifiedAt: lastUpdate.getTime() - createdAt.getTime() > 1000 ? lastUpdate : null,

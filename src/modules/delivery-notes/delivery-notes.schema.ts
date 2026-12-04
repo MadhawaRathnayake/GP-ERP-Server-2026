@@ -38,6 +38,7 @@ export const deliveryNoteSummary = z.object({
   isImported: z.boolean().describe("Imported from the old system; an issued one may have no verifier or issuer user"),
   oldItemVerifierName: z.string().nullable().describe("Imported notes: the verifier's name in the old system"),
   oldItemIssuerName: z.string().nullable().describe("Imported notes: the issuer's name in the old system"),
+  branchId: z.number().int().describe("The branch of the user who finalized its invoice; GET /branches has its name"),
   createdBy: z.string().nullable(),
   createdAt: z.date(),
   modifiedBy: z.string().nullable(),

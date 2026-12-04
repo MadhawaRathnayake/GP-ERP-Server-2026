@@ -121,7 +121,7 @@ export async function createInternalRequisition({ items, ...data }: CreateIntern
 
   const { id } = await db.$transaction(async (tx) => {
     const status = await savedStatus(tx)
-    const requisition = await tx.internalRequisition.create({ data: { ...data, status, createdBy: actor.id } })
+    const requisition = await tx.internalRequisition.create({ data: { ...data, status, branchId: actor.branchId, createdBy: actor.id } })
     await tx.internalRequisitionItem.createMany({
       data: lines.map((line) => ({ ...line, internalRequisitionId: requisition.id, createdBy: actor.id })),
     })

@@ -204,17 +204,24 @@ model User {
 // The code ("01", "02", …) is given by the server, the next after the highest, and never changes: it goes into every
 // new document number. Branches are never deleted: "deleting" one nobody belongs to sets isDeleted = true.
 model Branch {
-  id         Int       @id @default(autoincrement())
-  code       String    @unique @db.Char(2) // two digits (CHECK); "01" = Main Branch
-  name       String    @unique
-  users      User[]    @relation("UserBranch")
-  creator    User?     @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy  String?
-  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
-  modifier   User?     @relation("BranchModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy String?
-  modifiedAt DateTime? @db.Timestamptz(3)
-  isDeleted  Boolean   @default(false)
+  id                   Int                   @id @default(autoincrement())
+  code                 String                @unique @db.Char(2) // two digits (CHECK); "01" = Main Branch
+  name                 String                @unique
+  users                User[]                @relation("UserBranch")
+  salesOrders          SalesOrder[]          @relation("SalesOrderBranch")
+  quotations           Quotation[]           @relation("QuotationBranch")
+  invoices             Invoice[]             @relation("InvoiceBranch")
+  deliveryNotes        DeliveryNote[]        @relation("DeliveryNoteBranch")
+  internalRequisitions InternalRequisition[] @relation("InternalRequisitionBranch")
+  purchaseOrders       PurchaseOrder[]       @relation("PurchaseOrderBranch")
+  goodsReceivedNotes   GoodsReceivedNote[]   @relation("GoodsReceivedNoteBranch")
+  creator              User?                 @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy            String?
+  createdAt            DateTime              @default(now()) @db.Timestamptz(3)
+  modifier             User?                 @relation("BranchModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy           String?
+  modifiedAt           DateTime?             @db.Timestamptz(3)
+  isDeleted            Boolean               @default(false)
 }
 
 // Signed-in sessions; Redis caches them in front of this table. See platform/security/sessions.ts.
@@ -688,6 +695,8 @@ model SalesOrder {
   orderNumber String     @unique @default(dbgenerated("next_sales_order_number()")) // GPSO-0000001; never derived from id
   quotation   Quotation?
   invoices    Invoice[]
+  branchId    Int // its first document's: the quotation's, or the direct invoice's
+  branch      Branch     @relation("SalesOrderBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator     User?      @relation("SalesOrderCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy   String?
   createdAt   DateTime   @default(now()) @db.Timestamptz(3)
@@ -697,6 +706,7 @@ model SalesOrder {
   isDeleted   Boolean    @default(false)
 
   @@index([orderNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "SalesOrder_orderNumber_trgm_idx") // overview searches (`contains`)
+  @@index([branchId])
 }
 
 // ─── Quotations ───────────────────────────────────────────────────────────────────
@@ -783,6 +793,8 @@ model Quotation {
   confirmedBy         User?             @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
   items               QuotationItem[]
   invoices            Invoice[] // at most one that isn't cancelled (index "Invoice_quotationId_live_key")
+  branchId            Int // the branch of the user who made it; never changes
+  branch              Branch            @relation("QuotationBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator             User?             @relation("QuotationCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy           String?
   createdAt           DateTime          @default(now()) @db.Timestamptz(3)
@@ -799,6 +811,7 @@ model Quotation {
   @@index([oldSerialItemId])
   @@index([confirmedById])
   @@index([quotationNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Quotation_quotationNumber_trgm_idx") // overview searches (`contains`)
+  @@index([branchId])
 }
 
 // One product line of a quotation. description, unitPrice, unitCost and taxRate are copied from the product and
@@ -921,6 +934,8 @@ model Invoice {
   // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its
   // stock and units are as the old system left them.
   isImported            Boolean               @default(false)
+  branchId              Int // the branch of the user who made it; never changes
+  branch                Branch                @relation("InvoiceBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?                 @relation("InvoiceCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime              @default(now()) @db.Timestamptz(3)
@@ -942,6 +957,7 @@ model Invoice {
   @@index([cancelledBy])
   @@index([invoiceNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Invoice_invoiceNumber_trgm_idx") // overview searches (`contains`)
   @@index([draftNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Invoice_draftNumber_trgm_idx")
+  @@index([branchId])
 }
 
 // One product line of an invoice: the same columns and formulas as QuotationItem. It keeps its own price and cost,
@@ -1038,6 +1054,8 @@ model DeliveryNote {
   isImported          Boolean            @default(false)
   oldItemVerifierName String?
   oldItemIssuerName   String?
+  branchId            Int // the branch of the user who made it; never changes
+  branch              Branch             @relation("DeliveryNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator             User?              @relation("DeliveryNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy           String?
   createdAt           DateTime           @default(now()) @db.Timestamptz(3)
@@ -1050,6 +1068,7 @@ model DeliveryNote {
   @@index([itemVerifierId])
   @@index([itemIssuerId])
   @@index([deliveryNoteNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "DeliveryNote_deliveryNoteNumber_trgm_idx") // overview searches (`contains`)
+  @@index([branchId])
 }
 
 // Document number sequences for every screen: the last value given per sequence code (invoice.draft, invoice.final),
@@ -1151,6 +1170,8 @@ model InternalRequisition {
   items                     InternalRequisitionItem[]
   purchaseOrder             PurchaseOrder? // local IRs only
   goodsReceivedNotes        GoodsReceivedNote[] // from its approved PO (local) or from the IR itself (international)
+  branchId                  Int // the branch of the user who made it; never changes
+  branch                    Branch                    @relation("InternalRequisitionBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator                   User?                     @relation("InternalRequisitionCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                 String?
   createdAt                 DateTime                  @default(now()) @db.Timestamptz(3)
@@ -1163,6 +1184,7 @@ model InternalRequisition {
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([createdAt])
   @@index([internalRequisitionNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "InternalRequisition_internalRequisitionNumber_trgm_idx") // overview searches (`contains`)
+  @@index([branchId])
 }
 
 // One product line of an internal requisition. stockInHand is copied from the product when the line is saved, so the
@@ -1231,6 +1253,8 @@ model PurchaseOrder {
   cancelledBy           String?
   cancelledAt           DateTime?           @db.Timestamptz(3)
   items                 PurchaseOrderItem[]
+  branchId              Int // the branch of the user who made it; never changes
+  branch                Branch              @relation("PurchaseOrderBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?               @relation("PurchaseOrderCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime            @default(now()) @db.Timestamptz(3)
@@ -1243,6 +1267,7 @@ model PurchaseOrder {
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([createdAt])
   @@index([purchaseOrderNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "PurchaseOrder_purchaseOrderNumber_trgm_idx") // overview searches (`contains`)
+  @@index([branchId])
 }
 
 // One product line of a purchase order; its product is one of the IR's. Same discount and tax formulas as
@@ -1303,6 +1328,8 @@ model GoodsReceivedNote {
   items                 GoodsReceivedNoteItem[]
   deliveries            GoodsReceivedNoteDelivery[]
   stockMovements        StockMovement[]
+  branchId              Int // the branch of the user who made it; never changes
+  branch                Branch                      @relation("GoodsReceivedNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?                       @relation("GoodsReceivedNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime                    @default(now()) @db.Timestamptz(3)
@@ -1315,6 +1342,7 @@ model GoodsReceivedNote {
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([createdAt])
   @@index([grnNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "GoodsReceivedNote_grnNumber_trgm_idx") // overview searches (`contains`)
+  @@index([branchId])
 }
 
 // One line per line of the order (the PO's, or the international IR's), made with the GRN and never replaced.

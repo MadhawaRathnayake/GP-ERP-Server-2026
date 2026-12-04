@@ -168,6 +168,7 @@ function toSummary(order: SummaryRow, approvals: Approvals) {
     status: order.status,
     isInternational: order.isInternational,
     createdAt: order.createdAt,
+    branchId: order.branchId,
     eta: order.eta,
     supplier: (purchaseOrder ?? order).supplier, // the goods come from the purchase order's supplier
     purchaseOrder,
