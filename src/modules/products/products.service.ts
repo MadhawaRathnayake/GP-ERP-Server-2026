@@ -4,7 +4,7 @@ import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { addUnits, countUnitsIn, removeUnits } from "#modules/serial-items/serial-items.service.js"
-import { adjust } from "#modules/stock/stock.service.js"
+import { adjust, stockLevelsOnHand, withStockOnHand } from "#modules/stock/stock.service.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
 import {
   NothingToRegisterError,
@@ -18,6 +18,13 @@ import { productRow } from "./products.schema.js"
 // Product holds the current price, cost and stock; every change to them is also recorded as a movement, in the same
 // transaction, so the movement tables are the full history and the product row is always their latest value. Price
 // and cost change on the product form; stock only through documents (GRNs, invoices) and adjustStock.
+// Every product returned carries its on hand per warehouse (`stockOnHand`), read through the stockLevels relation.
+
+/** For a full product: `include` it, then pass the product through withStockOnHand. */
+const withStockLevels = { stockLevels: stockLevelsOnHand } satisfies Prisma.ProductInclude
+
+/** A row of the list every client keeps (productRow). */
+const rowSelect = { ...selectOf(productRow.omit({ stockOnHand: true })), stockLevels: stockLevelsOnHand } satisfies Prisma.ProductSelect
 
 export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListProductsQuery) {
   const where: Prisma.ProductWhereInput = {
@@ -27,7 +34,7 @@ export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListP
   }
   return paginate(
     page,
-    (args) => db.product.findMany({ where, orderBy: { createdAt: "desc" }, ...args }),
+    async (args) => (await db.product.findMany({ where, include: withStockLevels, orderBy: { createdAt: "desc" }, ...args })).map(withStockOnHand),
     () => db.product.count({ where }),
   )
 }
@@ -35,30 +42,31 @@ export function listProducts({ sku, categoryId, includeDeleted, ...page }: ListP
 /** The list every client keeps: every live row, or the rows changed since its last sync (pagination.ts → Sync). */
 export async function syncProducts(query: SyncQuery) {
   const { where, syncedAt } = await syncWindow(query)
-  const rows = await db.product.findMany({ where, select: selectOf(productRow), orderBy: { createdAt: "desc" } })
-  return { rows, syncedAt }
+  const rows = await db.product.findMany({ where, select: rowSelect, orderBy: { createdAt: "desc" } })
+  return { rows: rows.map(withStockOnHand), syncedAt }
 }
 
 /**
  * Just these products, e.g. the ones a live `product` event named. Deleted ones too (`isDeleted`), so a client
  * keeping the list can take them out.
  */
-export function listProductsByIds(ids: string[]) {
-  return db.product.findMany({ where: { id: { in: ids } }, select: selectOf(productRow), orderBy: { id: "asc" } })
+export async function listProductsByIds(ids: string[]) {
+  const rows = await db.product.findMany({ where: { id: { in: ids } }, select: rowSelect, orderBy: { id: "asc" } })
+  return rows.map(withStockOnHand)
 }
 
 export async function getProduct(id: string) {
-  const product = await db.product.findUnique({ where: { id } })
+  const product = await db.product.findUnique({ where: { id }, include: withStockLevels })
   if (!product) throw new NotFoundError("Product", id)
-  return product
+  return withStockOnHand(product)
 }
 
 export async function createProduct(data: CreateProductBody, actor: Actor) {
   await assertActiveCategory(data.categoryId)
   return db.$transaction(async (tx) => {
-    const product = await tx.product.create({ data: { ...data, createdBy: actor.id } })
+    const product = await tx.product.create({ data: { ...data, createdBy: actor.id }, include: withStockLevels })
     await recordMovements(tx, null, product, actor, "Opening values")
-    return product
+    return withStockOnHand(product)
   })
 }
 
@@ -73,9 +81,13 @@ export async function updateProduct(id: string, data: UpdateProductBody, actor: 
     if (data.trackingType && data.trackingType !== before.trackingType && (await isTrackingInUse(tx, before))) {
       throw new TrackingTypeLockedError(before.sku)
     }
-    const product = await tx.product.update({ where: { id }, data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() } })
+    const product = await tx.product.update({
+      where: { id },
+      data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() },
+      include: withStockLevels,
+    })
     await recordMovements(tx, before, product, actor, "Edited on the product form")
-    return product
+    return withStockOnHand(product)
   })
 }
 
@@ -112,11 +124,13 @@ export async function adjustStock(id: string, { warehouseId, reason, quantity, a
       if (register.length > withoutSerial) throw new NothingToRegisterError(before.sku, withoutSerial)
       await addUnits(tx, id, register, { warehouseId, remarks: `Registered for stock already counted: ${reason}` }, actor)
     }
-    if (change === 0) return tx.product.findUniqueOrThrow({ where: { id } })
+    if (change === 0) return withStockOnHand(await tx.product.findUniqueOrThrow({ where: { id }, include: withStockLevels }))
 
     // Refused (409 NOT_ENOUGH_STOCK) when it would take on hand in the warehouse, or available stock, below zero.
     await adjust(tx, warehouseId, [{ productId: id, quantity: change }], { remarks: reason }, actor)
-    return tx.product.update({ where: { id }, data: { modifiedBy: actor.id, modifiedAt: new Date() } })
+    return withStockOnHand(
+      await tx.product.update({ where: { id }, data: { modifiedBy: actor.id, modifiedAt: new Date() }, include: withStockLevels }),
+    )
   })
 }
 

@@ -19,6 +19,7 @@ const summarySelect = {
   serialNumber: true,
   palletNumber: true,
   status: true,
+  warehouseId: true,
   productId: true,
   product: { select: { id: true, sku: true, title: true } },
   invoiceId: true,
@@ -58,12 +59,13 @@ const detailSelect = {
   modifiedAt: true,
 } satisfies Prisma.SerialItemSelect
 
-export function listSerialItems({ search, productId, status, ...page }: ListSerialItemsQuery) {
+export function listSerialItems({ search, productId, status, warehouseId, ...page }: ListSerialItemsQuery) {
   const contains = search && { contains: search, mode: "insensitive" as const }
   const where: Prisma.SerialItemWhereInput = {
     isDeleted: false,
     ...(productId && { productId }),
     ...(status && { status }),
+    ...(warehouseId && { warehouseId }),
     ...(contains && {
       OR: [
         { serialNumber: contains },

@@ -1,7 +1,8 @@
 import { z } from "zod"
-import { bigintNumber, money } from "#http/fields.js"
+import { money } from "#http/fields.js"
 import { pageQuery, pageResult, syncResult } from "#http/pagination.js"
 import { unitInput } from "#modules/serial-items/serial-items.schema.js"
+import { stockLevel } from "#modules/stock/stock.schema.js"
 import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 import { IMAGE_TYPES, type ImageType } from "./products.images.js"
 
@@ -26,11 +27,13 @@ export const product = z.object({
   warrantyMonths: z.number().int(),
   price: money,
   cost: money,
-  stockAvailable: z
-    .number()
-    .int()
-    .describe("Can still be sold: on hand in every warehouse − committed. Changes only through GRNs, invoices, delivery notes and POST /products/:id/stock-adjustments"),
-  stockVersion: bigintNumber.describe("Goes up with every stock change; set by the database. See GET /api/v1/stock/events"),
+  // The stock figures (docs/plans/warehouses.md §3), as GET /api/v1/stock and the live stock event send them. They change
+  // only through GRNs, invoices, delivery notes and POST /products/:id/stock-adjustments.
+  stockAvailable: stockLevel.shape.stockAvailable,
+  stockCommitted: stockLevel.shape.stockCommitted,
+  stockInTransit: stockLevel.shape.stockInTransit,
+  stockOnHand: stockLevel.shape.stockOnHand,
+  stockVersion: stockLevel.shape.stockVersion,
   additionalInfo: z.string().nullable(),
   trackingType,
   createdBy: z.string().nullable(),
@@ -56,6 +59,9 @@ export const productRow = product.pick({
   warrantyMonths: true,
   price: true,
   stockAvailable: true,
+  stockCommitted: true,
+  stockInTransit: true,
+  stockOnHand: true,
   stockVersion: true,
   trackingType: true,
   isDeleted: true,

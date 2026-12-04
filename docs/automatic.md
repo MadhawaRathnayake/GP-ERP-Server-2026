@@ -71,15 +71,17 @@ permissions at every heartbeat, so a role change applies within 25 s.
 
 ### Live stock
 
-Two triggers on `Product` (migration `20261105090000_product_stock_version`, reduced to the one stock column by
-`20261112100000_single_stock`, which `20261204170000_stock_per_warehouse` renamed `stockAvailable`):
+Two triggers on `Product` (migration `20261105090000_product_stock_version`, last changed by
+`20261204180000_live_stock_figures`):
 
-- `Product_set_stock_version`: when an UPDATE changes `stockAvailable`, sets `stockVersion` to the next
-  value of `stock_version_seq` (one counter for all products). An update that leaves stock as it was keeps its version.
-  A new product starts at 0.
-- `Product_notify_stock_change`: after a version change, sends the product's id, `stockAvailable` and
-  `stockVersion` as JSON on channel `stock_change`. Postgres delivers it when the transaction commits; a rollback
-  sends nothing.
+- `Product_set_stock_version`: when an UPDATE changes `stockAvailable`, `stockCommitted` or `stockInTransit`, sets
+  `stockVersion` to the next value of `stock_version_seq` (one counter for all products). An update that leaves stock
+  as it was keeps its version. A new product starts at 0.
+- `Product_notify_stock_change`: after a version change, sends the product's stock as JSON on channel `stock_change`:
+  an item of `GET /api/v1/stock` (id, the three figures, `stockOnHand` per warehouse read from `StockLevel`, and
+  `stockVersion`). Every stock movement changes at least one of the product's figures and writes `StockLevel` first
+  (`move()` in `modules/stock/stock.service.ts`), so on hand is current when it is read. Postgres delivers it when the
+  transaction commits; a rollback sends nothing.
 
 Then, on every server instance:
 

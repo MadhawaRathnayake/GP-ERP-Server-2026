@@ -1,8 +1,10 @@
 import { Prisma, type StockMovementKind } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { NotFoundError } from "#http/errors.js"
+import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { NotEnoughStockError, type StockShortfall } from "./stock.errors.js"
+import type { ListStockMovementsQuery } from "./stock.schema.js"
 
 // The stock model (docs/plans/warehouses.md §3). Each product has available stock (can still be sold), committed
 // stock (sold on a finalized invoice, not yet issued) and stock in transit (on a stock transfer, from step 7b); what
@@ -11,13 +13,57 @@ import { NotEnoughStockError, type StockShortfall } from "./stock.errors.js"
 //   available = Σ on hand − committed
 // always holds (checkStock reports any product that breaks it). No other module writes these columns.
 
+/**
+ * On hand per warehouse, as a product query's `stockLevels` relation: only the warehouses holding some, in id order.
+ * Pass the result through withStockOnHand to give it the API's name.
+ */
+export const stockLevelsOnHand = {
+  where: { onHand: { gt: 0 } },
+  select: { warehouseId: true, onHand: true },
+  orderBy: { warehouseId: "asc" },
+} satisfies Prisma.Product$stockLevelsArgs
+
+/** A product read with `stockLevels: stockLevelsOnHand`, with them as `stockOnHand` (modules/stock/stock.schema.ts). */
+export function withStockOnHand<T extends { stockLevels: { warehouseId: number; onHand: number }[] }>({ stockLevels, ...product }: T) {
+  return { ...product, stockOnHand: stockLevels }
+}
+
 /** Current stock of every active product: what a client loads to catch up on changes it may have missed. */
-export function listStockLevels() {
-  return db.product.findMany({
+export async function listStockLevels() {
+  const products = await db.product.findMany({
     where: { isDeleted: false },
-    select: { id: true, stockAvailable: true, stockVersion: true },
+    select: { id: true, stockAvailable: true, stockCommitted: true, stockInTransit: true, stockLevels: stockLevelsOnHand, stockVersion: true },
     orderBy: { id: "asc" },
   })
+  return products.map(withStockOnHand)
+}
+
+/** A product's stock movements, newest first. */
+export function listStockMovements({ productId, ...page }: ListStockMovementsQuery) {
+  const where = { productId, isDeleted: false }
+  return paginate(
+    page,
+    (args) =>
+      db.stockMovement.findMany({
+        where,
+        select: {
+          id: true,
+          kind: true,
+          warehouseId: true,
+          quantity: true,
+          balanceAfter: true,
+          reference: true,
+          remarks: true,
+          invoiceId: true,
+          goodsReceivedNoteId: true,
+          creator: { select: { id: true, name: true } },
+          createdAt: true,
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        ...args,
+      }),
+    () => db.stockMovement.count({ where }),
+  )
 }
 
 export interface StockChange {
@@ -121,12 +167,8 @@ async function move(
   const now = new Date()
   const movements: Prisma.StockMovementCreateManyInput[] = []
   for (const { productId, before, delta } of planned) {
-    if (delta.available !== 0 || delta.committed !== 0) {
-      await tx.product.update({
-        where: { id: productId },
-        data: { stockAvailable: { increment: delta.available }, stockCommitted: { increment: delta.committed } },
-      })
-    }
+    // On hand first, then the product: changing the product's figures sends the live stock event (migration
+    // 20261204180000_live_stock_figures), which reads on hand per warehouse as it is at that moment.
     // Not an upsert: Postgres checks StockLevel_onHand_check on the row an INSERT … ON CONFLICT would insert, so taking
     // stock out of an existing row would fail. A new row only ever receives (a shortfall was refused above).
     if (warehouseId !== null && levels.some((level) => level.productId === productId)) {
@@ -136,6 +178,12 @@ async function move(
       })
     } else if (warehouseId !== null) {
       await tx.stockLevel.create({ data: { productId, warehouseId, onHand: delta.onHand, createdBy: actor.id } })
+    }
+    if (delta.available !== 0 || delta.committed !== 0) {
+      await tx.product.update({
+        where: { id: productId },
+        data: { stockAvailable: { increment: delta.available }, stockCommitted: { increment: delta.committed } },
+      })
     }
     // The figure the movement is about: on hand in its warehouse when it has one, else available.
     const [quantity, balanceAfter] =

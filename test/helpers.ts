@@ -42,13 +42,14 @@ export async function replacementWarehouseId() {
  */
 export async function putStockInMain(productId: string, quantity: number) {
   const warehouseId = await mainWarehouseId()
+  // On hand first, as the stock module writes it: the product's update sends the live stock event, which reads it.
   await db.$transaction([
-    db.product.update({ where: { id: productId }, data: { stockAvailable: quantity, stockCommitted: 0 } }),
     db.stockLevel.upsert({
       where: { productId_warehouseId: { productId, warehouseId } },
       create: { productId, warehouseId, onHand: quantity },
       update: { onHand: quantity },
     }),
+    db.product.update({ where: { id: productId }, data: { stockAvailable: quantity, stockCommitted: 0 } }),
   ])
 }
 

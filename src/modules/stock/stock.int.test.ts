@@ -10,6 +10,17 @@ let app: App
 let user: TestUser // can view, create and edit products, and adjust their stock
 let outsider: TestUser // signed in, no product permissions
 let productId: string
+let mainId: number // the Main warehouse's id
+
+/** The product's stock as GET /stock and the live event send it, with `onHand` in Main. */
+const stockOf = (onHand: number, stockVersion: unknown) => ({
+  id: productId,
+  stockAvailable: onHand,
+  stockCommitted: 0,
+  stockInTransit: 0,
+  stockOnHand: [{ warehouseId: mainId, onHand }],
+  stockVersion,
+})
 
 /** Resolves with the next stock_change payload for `id` (sent by the trigger once the change commits). */
 function nextStockChange(id: string): Promise<Record<string, unknown>> {
@@ -34,6 +45,7 @@ const adjustStock = async (quantity: number) =>
 
 beforeAll(async () => {
   app = await startApp()
+  mainId = await mainWarehouseId()
   user = await signIn(app, ["PRODUCTS.VIEW", "PRODUCTS.CREATE", "PRODUCTS.EDIT", "PRODUCTS.ADJUST_STOCK"])
   outsider = await signIn(app, ["DASHBOARD.VIEW"])
   const categoryId = (await db.category.create({ data: { name: `TEST-${Date.now()}` } })).id
@@ -72,7 +84,7 @@ describe("stock", () => {
     expect(res.statusCode).toBe(200)
     const level = res.json().find((level: { id: string }) => level.id === productId)
     // Not 0: the opening stock was added by an adjustment, which is a stock change.
-    expect(level).toEqual({ id: productId, stockAvailable: 5, stockVersion: expect.any(Number) })
+    expect(level).toEqual(stockOf(5, expect.any(Number)))
     expect(level.stockVersion).toBeGreaterThan(0)
   })
 
@@ -83,7 +95,8 @@ describe("stock", () => {
     const res = await adjustStock(-2)
     expect(res.statusCode).toBe(200)
     expect(res.json().stockVersion).toBeGreaterThan(before)
-    expect(await announced).toEqual({ id: productId, stockAvailable: 3, stockVersion: res.json().stockVersion })
+    expect(res.json()).toMatchObject(stockOf(3, res.json().stockVersion))
+    expect(await announced).toEqual(stockOf(3, res.json().stockVersion))
   })
 
   it("keeps the version when an edit doesn't change stock", async () => {
@@ -110,9 +123,23 @@ describe("stock", () => {
     while (!text.includes("retry:")) text += decoder.decode((await reader.read()).value, { stream: true })
 
     const saved = (await adjustStock(4)).json()
-    const expected = `event: stock\ndata: ${JSON.stringify({ id: productId, stockAvailable: 7, stockVersion: saved.stockVersion })}\n\n`
+    const expected = `event: stock\ndata: ${JSON.stringify(stockOf(7, saved.stockVersion))}\n\n`
     while (!text.includes(expected)) text += decoder.decode((await reader.read()).value, { stream: true })
     await reader.cancel()
+  })
+
+  it("lists a product's stock movements, newest first (GET /api/v1/stock/movements)", async () => {
+    const res = await app.inject({ url: `/api/v1/stock/movements?productId=${productId}&limit=2`, headers: { cookie: user.cookie } })
+    expect(res.statusCode).toBe(200)
+    const { data, total } = res.json()
+    expect(total).toBe(3) // +5, −2, +4
+    expect(data).toEqual([
+      expect.objectContaining({ kind: "adjusted", warehouseId: mainId, quantity: 4, balanceAfter: 7, remarks: "Stock test", creator: expect.any(Object) }),
+      expect.objectContaining({ kind: "adjusted", warehouseId: mainId, quantity: -2, balanceAfter: 3 }),
+    ])
+
+    const forbidden = await app.inject({ url: `/api/v1/stock/movements?productId=${productId}`, headers: { cookie: outsider.cookie } })
+    expect(forbidden.statusCode).toBe(403)
   })
 
   it("checks that every figure adds up (GET /api/v1/stock/check), with each adjustment in Main", async () => {

@@ -172,7 +172,10 @@ Report each item as done or not done. A feature isn't finished until all of them
   warehouse is `StockLevel.onHand`. Only the stock module's movement functions change them (`receive`, `commit`,
   `release`, `issue`, `returnIssued`, `adjust`), each writing a `StockMovement` with its `kind` and warehouse, and
   refusing (409 `NOT_ENOUGH_STOCK`) a figure below zero. Rule: available = Σ on hand − committed; `GET /stock/check`
-  lists any product that breaks it. Finalizing commits, issuing a delivery note takes the goods out. Where goods are
+  lists any product that breaks it. Finalizing commits, issuing a delivery note takes the goods out. Products, `GET
+  /stock` and the live stock event carry every figure, with `stockOnHand` per warehouse (`stockLevelsOnHand` /
+  `withStockOnHand` when reading a product); a movement writes `StockLevel` before `Product`, whose update sends the
+  event. `GET /stock/movements?productId=` lists a product's movements. Where goods are
   handled the client sends the warehouse the worker picked (`pickedWarehouseId` in the schema, `pickedWarehouse(tx, id)`
   in the service: 400 when missing or deleted, and locked so it can't be deleted meanwhile): GRN deliveries and serials,
   invoice scans (one warehouse per invoice), a delivery note's verifier (issuing uses that warehouse) and stock

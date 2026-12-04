@@ -1,6 +1,6 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
-import { stockLevels, stockProblems } from "./stock.schema.js"
-import { checkStock, listStockLevels } from "./stock.service.js"
+import { listStockMovementsQuery, stockLevels, stockMovementPage, stockProblems } from "./stock.schema.js"
+import { checkStock, listStockLevels, listStockMovements } from "./stock.service.js"
 
 // Stock is product data, so it needs PRODUCTS.VIEW like GET /products, which returns the same columns. Its changes are
 // pushed on the app's live stream (modules/events).
@@ -11,12 +11,26 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     {
       schema: {
         description:
-          "Current stock of every active product. Load it whenever the event stream (`GET /api/v1/events`) (re)connects or sends `resync`.",
+          "Current stock of every active product: available, committed, in transit and on hand per warehouse. Load it whenever the event stream (`GET /api/v1/events`) (re)connects or sends `resync`.",
         response: { 200: stockLevels },
       },
       config: { permission: "PRODUCTS.VIEW" },
     },
     () => listStockLevels(),
+  )
+
+  // Every change is a new row, so a cached page would only be stale.
+  app.get(
+    "/movements",
+    {
+      schema: {
+        description: "A product's stock movements, newest first: what changed which figure, in which warehouse, and why.",
+        querystring: listStockMovementsQuery,
+        response: { 200: stockMovementPage },
+      },
+      config: { permission: "PRODUCTS.VIEW" },
+    },
+    (req) => listStockMovements(req.query),
   )
 
   app.get(

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, mainWarehouseId, putStockInMain, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainWarehouseId, putStockInMain, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // views and corrects units, adjusts stock
@@ -67,6 +67,14 @@ describe("serial items", () => {
     const page = (await get(`?productId=${productId}&status=inStock`)).json()
     expect(page.total).toBe(2)
     expect(page.data[0]).toMatchObject({ product: { id: productId }, status: "inStock", invoiceId: null })
+  })
+
+  it("lists the units in one warehouse, each with where it is", async () => {
+    const main = await mainWarehouseId()
+    const inMain = (await get(`?productId=${productId}&warehouseId=${main}`)).json()
+    expect(inMain.total).toBe(2)
+    expect(inMain.data.every((unit: { warehouseId: number }) => unit.warehouseId === main)).toBe(true)
+    expect((await get(`?productId=${productId}&warehouseId=${await replacementWarehouseId()}`)).json().total).toBe(0)
   })
 
   it("shows a unit with its accessories and history", async () => {

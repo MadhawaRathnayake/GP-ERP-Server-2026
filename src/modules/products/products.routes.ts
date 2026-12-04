@@ -23,7 +23,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/",
     {
       schema: { querystring: listProductsQuery, response: { 200: productPage } },
-      config: { permission: "PRODUCTS.VIEW", cache: ["Product"] },
+      config: { permission: "PRODUCTS.VIEW", cache: ["Product", "StockLevel"] },
     },
     (req) => listProducts(req.query),
   )
@@ -55,7 +55,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/:id",
     {
       schema: { params: productIdParams, response: { 200: product } },
-      config: { permission: "PRODUCTS.VIEW", cache: ["Product"] },
+      config: { permission: "PRODUCTS.VIEW", cache: ["Product", "StockLevel"] },
     },
     (req) => getProduct(req.params.id),
   )

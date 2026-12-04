@@ -3,10 +3,16 @@ import { z } from "zod"
 import { parseStockChange } from "./stock.events.js"
 import { stockLevel } from "./stock.schema.js"
 
-// The payload notify_stock_change() builds with json_build_object (migration 20261112100000_single_stock).
+// The payload notify_stock_change() builds with json_build_object (migration 20261204180000_live_stock_figures).
 const payload = {
   id: "PROD000001",
   stockAvailable: 4,
+  stockCommitted: 2,
+  stockInTransit: 0,
+  stockOnHand: [
+    { warehouseId: 1, onHand: 5 },
+    { warehouseId: 2, onHand: 1 },
+  ],
   stockVersion: 1042,
 }
 
@@ -22,6 +28,7 @@ describe("parseStockChange", () => {
     ["a missing field", JSON.stringify({ ...payload, stockAvailable: undefined })],
     ["a fractional stock", JSON.stringify({ ...payload, stockAvailable: 1.5 })],
     ["a negative version", JSON.stringify({ ...payload, stockVersion: -1 })],
+    ["no on hand per warehouse", JSON.stringify({ ...payload, stockOnHand: undefined })],
   ])("rejects %s", (_, text) => {
     expect(parseStockChange(text)).toBeNull()
   })

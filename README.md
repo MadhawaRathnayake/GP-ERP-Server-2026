@@ -225,7 +225,11 @@ doesn't hold them; issuing uses it) and a stock adjustment. Every change is a
 `StockMovement` with its `kind` (`received`, `committed`, `released`, `issued`, `returned`, `adjusted`, `imported`) and
 warehouse; its `balanceAfter` is on hand in that warehouse, or available stock when it has none. `GET /api/v1/stock/check`
 (`PRODUCTS.VIEW`) lists every product whose figures don't add up (available = on hand − committed; units in a
-warehouse ≤ its on hand); it should always be empty.
+warehouse ≤ its on hand); it should always be empty. Every product response, `GET /api/v1/stock` and the live `stock`
+event carry the same figures: `stockAvailable`, `stockCommitted`, `stockInTransit` and `stockOnHand` (`[{ warehouseId,
+onHand }]`, only warehouses holding some). `GET /api/v1/stock/movements?productId=` (`PRODUCTS.VIEW`, paged, newest
+first) lists a product's movements; `GET /api/v1/serial-items?warehouseId=` lists the units in one warehouse, and every
+unit carries its `warehouseId`.
 - **Ids** are `USER00001`, `USER00002`, … from the `next_user_id()` database function. They widen past `USER99999` rather than truncating. A rolled-back insert leaves a gap.
 - **Audit columns:**
   - `createdBy` + `createdAt` are set on create.

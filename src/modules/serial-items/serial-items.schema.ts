@@ -24,6 +24,7 @@ export const serialItemSummary = z.object({
   serialNumber: z.string(),
   palletNumber: z.string().nullable(),
   status: serialItemStatus,
+  warehouseId: z.number().int().nullable().describe("Where the unit is: set while in stock or sold and not yet issued"),
   productId: z.string(),
   product: z.object({ id: z.string(), sku: z.string(), title: z.string() }),
   invoiceId: z.number().int().nullable(),
@@ -64,6 +65,7 @@ export const listSerialItemsQuery = pageQuery.extend({
   search: z.string().trim().min(1).optional().describe("Part of a serial, an accessory serial or a pallet number"),
   productId: z.string().optional(),
   status: serialItemStatus.optional(),
+  warehouseId: z.coerce.number().int().positive().optional().describe("Only the units in this warehouse"),
 })
 
 export const checkSerialNumbersBody = z.object({ serialNumbers: z.array(serialNumberText).min(1).max(500) })
