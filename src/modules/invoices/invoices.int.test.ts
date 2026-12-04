@@ -38,7 +38,8 @@ beforeAll(async () => {
   customerId = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })).id
   const quotation = await db.quotation.create({
     data: {
-      salesOrderId: (await db.salesOrder.create({ data: { branchId } })).id,
+      quotationNumber: `TEST-QT-${stamp}`,
+      salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}`, branchId } })).id,
       customerId,
       salesManagerId: user.id,
       quotationDate: new Date(),
@@ -113,7 +114,7 @@ describe("invoices", () => {
     const invoice = res.json()
     id = invoice.id
     expect(invoice).toMatchObject({ status: "draft", invoiceNumber: null, customerId, salesManagerId: user.id, subtotal: 1800, branchId })
-    expect(invoice.draftNumber).toMatch(/^\d{2}[A-Z]{3}_[A-Z0-9]+_\d+-draft$/)
+    expect(invoice.draftNumber).toMatch(/^IN\d{2}[A-Z]{3}01\d{6}-draft$/)
     expect(invoice.quotation).toMatchObject({ id: quotationId, items: [{ productId, unitPrice: 1000 }] })
     expect(invoice.items).toMatchObject([{ productId, unitPrice: 900, unitCost: 700 }])
     expect((await db.quotation.findUniqueOrThrow({ where: { id: quotationId } })).status).toBe("invoiceCreated")
@@ -128,9 +129,9 @@ describe("invoices", () => {
   it("finalizes: numbers it and takes the stock out of stock in hand", async () => {
     const res = await post(user, `/${id}/finalize`)
     expect(res.statusCode).toBe(200)
-    expect(res.json().invoiceNumber).toMatch(/^\d{2}[A-Z]{3}_[A-Z0-9]+_\d+$/)
+    expect(res.json().invoiceNumber).toMatch(/^IN\d{2}[A-Z]{3}01\d{6}$/)
     expect(await stock()).toEqual({ stockInHand: 3 })
-    expect(res.json().deliveryNote).toMatchObject({ status: "draft", deliveryNoteNumber: expect.stringMatching(/^GPDN-\d+$/) })
+    expect(res.json().deliveryNote).toMatchObject({ status: "draft", deliveryNoteNumber: expect.stringMatching(/^DN\d{2}[A-Z]{3}01\d{6}-draft$/) })
     expect((await db.deliveryNote.findFirstOrThrow({ where: { invoiceId: id } })).branchId).toBe(branchId) // the finalizer's
     const edit = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${id}`, headers: { cookie: user.cookie }, payload: { notes: "x" } })
     expect(edit.json().error.code).toBe("INVOICE_NOT_DRAFT")
@@ -164,7 +165,8 @@ describe("serial numbers on invoices", () => {
     }
     const quotation = await db.quotation.create({
       data: {
-        salesOrderId: (await db.salesOrder.create({ data: { branchId } })).id,
+        quotationNumber: `TEST-QT-${stamp}-SN`,
+        salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}-SN`, branchId } })).id,
         customerId,
         salesManagerId: user.id,
         quotationDate: new Date(),

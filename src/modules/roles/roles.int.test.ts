@@ -33,12 +33,12 @@ describe("roles", () => {
   it("can be viewed with ROLES.VIEW but only created with ROLES.CREATE", async () => {
     const viewer = await signIn(app, ["ROLES.VIEW"])
     expect((await app.inject({ url: "/api/v1/roles", headers: { cookie: viewer.cookie } })).statusCode).toBe(200)
-    expect((await post({ name: roleName("x"), branchCode: "GP01" }, viewer.cookie)).statusCode).toBe(403)
+    expect((await post({ name: roleName("x") }, viewer.cookie)).statusCode).toBe(403)
   })
 
   it("creates a role under the admin's own role, which the admin then manages", async () => {
     const name = roleName("team")
-    const created = await post({ name, description: "Front desk", branchCode: "GP02", permissions: ["DASHBOARD.VIEW"] })
+    const created = await post({ name, description: "Front desk", permissions: ["DASHBOARD.VIEW"] })
     expect(created.statusCode).toBe(201)
     expect(created.json()).toMatchObject({ name, parentRoleId: adminRoleId, canManage: true, permissions: ["DASHBOARD.VIEW"] })
     const { id } = created.json()
@@ -49,8 +49,8 @@ describe("roles", () => {
   })
 
   it("manages the whole branch below the admin's role, nothing else", async () => {
-    const child = (await post({ name: roleName("supervisor"), branchCode: "GP01" })).json()
-    const grandchild = (await post({ name: roleName("staff"), branchCode: "GP01", parentRoleId: child.id })).json()
+    const child = (await post({ name: roleName("supervisor") })).json()
+    const grandchild = (await post({ name: roleName("staff"), parentRoleId: child.id })).json()
     expect(grandchild).toMatchObject({ parentRoleId: child.id, canManage: true })
     expect((await patch(grandchild.id, { description: "Two levels down" })).statusCode).toBe(200)
 
@@ -59,21 +59,21 @@ describe("roles", () => {
     expect((await get(adminRoleId)).json().canManage).toBe(false)
     for (const id of [adminRoleId, sibling.id]) expect((await patch(id, { description: "x" })).json().error.code).toBe("OUTSIDE_BRANCH")
     expect((await patch(systemId, { description: "x" })).json().error.code).toBe("SYSTEM_ROLE")
-    const elsewhere = await post({ name: roleName("elsewhere"), branchCode: "GP01", parentRoleId: sibling.id })
+    const elsewhere = await post({ name: roleName("elsewhere"), parentRoleId: sibling.id })
     expect(elsewhere.json().error.code).toBe("OUTSIDE_BRANCH")
   })
 
   it("lets an admin give only permissions their own role has, and never the Super-Admin-only ones", async () => {
-    const res = await post({ name: roleName("greedy"), branchCode: "GP01", permissions: ["INVOICES.FINALIZE"] })
+    const res = await post({ name: roleName("greedy"), permissions: ["INVOICES.FINALIZE"] })
     expect(res.statusCode).toBe(403)
     expect(res.json().error).toMatchObject({ code: "NOT_GRANTABLE", details: { permissions: ["INVOICES.FINALIZE"] } })
     // The admin's role has DROPDOWNS.VIEW, but only the Super Admin gives it.
-    const dropdowns = await post({ name: roleName("dropdowns"), branchCode: "GP01", permissions: ["DROPDOWNS.VIEW"] })
+    const dropdowns = await post({ name: roleName("dropdowns"), permissions: ["DROPDOWNS.VIEW"] })
     expect(dropdowns.json().error.code).toBe("NOT_GRANTABLE")
   })
 
   it("lets an admin take away only permissions they could give", async () => {
-    const team = (await post({ name: roleName("given"), branchCode: "GP01" })).json()
+    const team = (await post({ name: roleName("given") })).json()
     // The Super Admin gives the team a permission the admin doesn't have; the admin can't remove it.
     expect((await patch(team.id, { permissions: ["INVOICES.VIEW"] }, superAdmin.cookie)).statusCode).toBe(200)
     expect((await patch(team.id, { permissions: [] })).json().error.code).toBe("NOT_GRANTABLE")
@@ -81,8 +81,8 @@ describe("roles", () => {
   })
 
   it("lets only the Super Admin move a role, and never under itself or below it", async () => {
-    const top = (await post({ name: roleName("top"), branchCode: "GP01" })).json()
-    const below = (await post({ name: roleName("below"), branchCode: "GP01", parentRoleId: top.id })).json()
+    const top = (await post({ name: roleName("top") })).json()
+    const below = (await post({ name: roleName("below"), parentRoleId: top.id })).json()
     expect((await patch(below.id, { parentRoleId: adminRoleId })).json().error.code).toBe("PARENT_CHANGE")
     expect((await patch(top.id, { parentRoleId: below.id }, superAdmin.cookie)).json().error.code).toBe("PARENT_CHANGE")
     const moved = await patch(below.id, { parentRoleId: adminRoleId }, superAdmin.cookie)
@@ -90,7 +90,7 @@ describe("roles", () => {
   })
 
   it("lets the Super Admin give any permission, including the Super-Admin-only ones", async () => {
-    const payload = { name: roleName("trusted"), branchCode: "GP01", parentRoleId: systemId, permissions: ["SETTINGS.EDIT"] }
+    const payload = { name: roleName("trusted"), parentRoleId: systemId, permissions: ["SETTINGS.EDIT"] }
     const res = await post(payload, superAdmin.cookie)
     expect(res.statusCode).toBe(201)
     expect(res.json()).toMatchObject({ parentRoleId: systemId, canManage: true, permissions: ["SETTINGS.EDIT"] })
@@ -98,8 +98,8 @@ describe("roles", () => {
 
   it("rejects a duplicate name with a clear message", async () => {
     const name = roleName("dup")
-    expect((await post({ name, branchCode: "GP01" })).statusCode).toBe(201)
-    const res = await post({ name, branchCode: "GP01" })
+    expect((await post({ name })).statusCode).toBe(201)
+    const res = await post({ name })
     expect(res.statusCode).toBe(409)
     expect(res.json().error.message).toBe("A role with this name already exists")
   })

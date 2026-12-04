@@ -70,7 +70,7 @@ describe("branches", () => {
 
   it("won't delete a branch a document was made at", async () => {
     const created = (await create({ name: name("used") })).json()
-    const order = await db.salesOrder.create({ data: { branchId: created.id } })
+    const order = await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${created.code}-${Date.now()}`, branchId: created.id } })
     try {
       const res = await remove(created.id)
       expect(res.statusCode).toBe(409)

@@ -164,6 +164,10 @@ Report each item as done or not done. A feature isn't finished until all of them
   server and never changes (it goes into document numbers). Read with any session; `BRANCHES.*` is Super-Admin-only.
   Every document (quotation, sales order, invoice, delivery note, IR, PO, GRN) has `branchId`, the creator's, set from
   `actor.branchId` on create and never changed; a new document type does the same.
+- **Document numbers:** every new document is numbered by the service, in the transaction that saves it:
+  `nextDocumentNumber(tx, "IN", branchId, { draft })` (`modules/numbers`) → `IN26DEC01000001` (type, year, month,
+  branch code, a counter per type, branch and month; drafts `…-draft`). The branch is the document's, not the user
+  acting on it. A new document type adds its two letters to `DocumentType`. Old numbers are never changed.
 
 ## Porting from the old system
 

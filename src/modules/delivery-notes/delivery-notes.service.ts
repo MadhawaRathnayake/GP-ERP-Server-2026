@@ -4,6 +4,7 @@ import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
+import { isDraftNumber, nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import { DeliveryNoteNotDraftError, ItemVerifierRequiredError, SameVerifierAndIssuerError } from "./delivery-notes.errors.js"
 import type { ListDeliveryNotesQuery } from "./delivery-notes.schema.js"
@@ -144,13 +145,20 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
   if (!(await isDropdownUser("ITEM_ISSUER", userId))) {
     throw new BadRequestError(`User ${userId} isn't one of the item issuers (Admin → Dropdowns)`)
   }
-  const now = new Date()
-  // `not: userId` also leaves out a note with no verifier (NULL <> x isn't true), so refuse() says which rule failed.
-  const { count } = await db.deliveryNote.updateMany({
-    where: { id, status: "draft", itemVerifierId: { not: userId } },
-    data: { itemIssuerId: userId, status: "issued", issuedAt: now, modifiedBy: actor.id, modifiedAt: now },
+  await db.$transaction(async (tx) => {
+    // Issuing gives a draft number (DN26DEC01000004-draft) its final one, in the note's branch; a note made before the
+    // new numbers keeps its GPDN- number. If the note is refused below, the rollback gives the number back.
+    const note = await tx.deliveryNote.findUnique({ where: { id }, select: { deliveryNoteNumber: true, branchId: true } })
+    const deliveryNoteNumber =
+      note && isDraftNumber(note.deliveryNoteNumber) ? await nextDocumentNumber(tx, "DN", note.branchId) : undefined
+    const now = new Date()
+    // `not: userId` also leaves out a note with no verifier (NULL <> x isn't true), so refuse() says which rule failed.
+    const { count } = await tx.deliveryNote.updateMany({
+      where: { id, status: "draft", itemVerifierId: { not: userId } },
+      data: { deliveryNoteNumber, itemIssuerId: userId, status: "issued", issuedAt: now, modifiedBy: actor.id, modifiedAt: now },
+    })
+    if (count === 0) await refuse(id)
   })
-  if (count === 0) await refuse(id)
   return getDeliveryNote(id)
 }
 

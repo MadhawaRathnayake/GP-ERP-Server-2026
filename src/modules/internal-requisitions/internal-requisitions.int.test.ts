@@ -82,7 +82,7 @@ describe("internal requisitions", () => {
       approvals: [],
       items: [{ lineNo: 1, productId, quantity: 20, stockInHand: 3 }],
     })
-    expect(ir.internalRequisitionNumber).toMatch(/^GPIR-\d{4,}$/)
+    expect(ir.internalRequisitionNumber).toMatch(/^IR\d{2}[A-Z]{3}01\d{6}$/)
   })
 
   it("refuses duplicate products, no lines, an unknown supplier, and users without INTERNAL_REQUISITIONS.CREATE", async () => {

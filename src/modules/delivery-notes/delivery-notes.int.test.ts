@@ -32,14 +32,14 @@ beforeAll(async () => {
       draftNumber: `TEST-${stamp}-draft`,
       invoiceNumber: `TEST-${stamp}`,
       status: "finalized",
-      salesOrderId: (await db.salesOrder.create({ data: { branchId } })).id,
+      salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}`, branchId } })).id,
       customerId,
       salesManagerId: user.id,
       dueDate: new Date(),
       branchId,
     },
   })
-  noteId = (await db.deliveryNote.create({ data: { invoiceId: invoice.id, branchId } })).id
+  noteId = (await db.deliveryNote.create({ data: { deliveryNoteNumber: `TEST-DN-${stamp}-draft`, invoiceId: invoice.id, branchId } })).id
 })
 
 afterAll(async () => {
@@ -62,7 +62,7 @@ describe("delivery notes", () => {
     const res = await app.inject({ url: `/api/v1/delivery-notes/${noteId}`, headers: { cookie: viewer.cookie } })
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({ status: "draft", itemVerifier: null, invoice: { invoiceNumber: `TEST-${stamp}`, customer: { id: customerId } } })
-    expect(res.json().deliveryNoteNumber).toMatch(/^GPDN-\d+$/)
+    expect(res.json().deliveryNoteNumber).toBe(`TEST-DN-${stamp}-draft`)
   })
 
   it("needs DELIVERY_NOTES.SET_VERIFIER", async () => {
@@ -92,6 +92,7 @@ describe("delivery notes", () => {
     const res = await post(user, "issuer", other.id)
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({ status: "issued", itemVerifierId: user.id, itemIssuerId: other.id })
+    expect(res.json().deliveryNoteNumber).toMatch(/^DN\d{2}[A-Z]{3}01\d{6}$/) // the draft's final number, in its branch (01)
     expect(res.json().issuedAt).not.toBeNull()
     expect((await post(user, "verifier", other.id)).json().error.code).toBe("DELIVERY_NOTE_NOT_DRAFT")
   })

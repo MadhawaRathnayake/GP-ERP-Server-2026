@@ -97,14 +97,17 @@ Then, on every server instance:
 ## Document numbers
 
 Numbers that restart every month or count per branch come from the `NumberSequence` table (migration
-`20261109120000_number_sequence`); numbers that never restart use a Postgres sequence instead (`quotation_number_seq`).
+`20261109120000_number_sequence`); since `20261204150000_document_numbers` every new document number does. The old
+Postgres sequences (`quotation_number_seq`, …) remain only for the old-data import scripts.
 
 - `next_sequence_value(code, period, branch)` returns the next value of one sequence, starting at 1. `code` names it
-  (`invoice.draft`, `invoice.final`); `period` (`26NOV`) and `branch` (`Role.branchCode`) give each month and branch
+  (`IN`, `IN.draft`, `QT`, …); `period` (`26DEC`) and `branch` (the branch code, `01`) give each month and branch
   its own count, `''` when a sequence doesn't use one. A new month or branch gets its row on first use: no cron job.
 - The upsert locks the row until the transaction commits, so two documents never get the same number; call it in the
   transaction that saves the document, and a rollback gives the value back.
-- Each screen wraps it in a function that builds its format, e.g. `next_invoice_number()` → `26NOV_GP01_14`.
+- `next_document_number(type, day, branchId, isDraft)` builds every document's number from it: `IN26DEC01000001`,
+  drafts `IN26DEC01000003-draft`. Services call it through `nextDocumentNumber()` (`modules/numbers`), with today in the
+  company timezone and the document's branch. Old numbers (`GPQ-0000001`, `26NOV_GP01_14`, …) stay as they were.
 - Never lower a value or delete a row: the next number would be one an existing document already has.
 
 ## Sessions

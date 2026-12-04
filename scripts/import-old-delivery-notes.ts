@@ -252,10 +252,11 @@ if (mode !== "report") {
         await insertInChunks("DeliveryNote", notes, (data) => tx.deliveryNote.createMany({ data }))
         await tx.$executeRawUnsafe(`SELECT setval('delivery_note_number_seq', ${Math.max(lastNumber, 1)}, ${lastNumber > 0})`)
         await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"DeliveryNote"', 'id'), ${Math.max(notes.length, 1)}, ${notes.length > 0})`)
-        // Numbered by the database (next_delivery_note_number), after the old ones.
-        for (const invoice of newDrafts) {
+        // Numbered after the old ones, in the old format: they belong with the old invoices.
+        for (const [index, invoice] of newDrafts.entries()) {
           await tx.deliveryNote.create({
             data: {
+              deliveryNoteNumber: `GPDN-${lastNumber + index + 1}`,
               invoiceId: invoice.id,
               status: invoice.status === "finalized" ? "draft" : "cancelled",
               branchId: mainBranchId,

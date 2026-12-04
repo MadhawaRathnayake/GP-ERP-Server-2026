@@ -256,7 +256,7 @@ describe("quotations", () => {
       isPreOrdered: false,
       items: [],
     })
-    expect(created.json().quotationNumber).toMatch(/^GPQ-\d{7,}$/)
+    expect(created.json().quotationNumber).toMatch(/^QT\d{2}[A-Z]{3}01\d{6}$/)
 
     const id = created.json().id
     const nulls = { repairReceiveNoteId: null, oldInvoiceId: null, oldSerialItemId: null }

@@ -111,7 +111,7 @@ describe("purchase orders", () => {
     expect(res.statusCode).toBe(201)
     const po = res.json()
     id = po.id
-    expect(po.purchaseOrderNumber).toMatch(/^GPPO-\d{4,}$/)
+    expect(po.purchaseOrderNumber).toMatch(/^PO\d{2}[A-Z]{3}01\d{6}$/)
     expect(po).toMatchObject({ status: "pending", internalRequisitionId: irId, comments: "Deliver by Friday", remarks: null, approvals: [] })
     expect(po.items[0]).toMatchObject({ lineNo: 1, quantity: 8, subtotal: 8000, discountAmount: 800 })
     expect(po.subtotal).toBe(9002)

@@ -5,6 +5,7 @@ import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
+import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { lineAmounts, quotationTotals, roundMoney, serviceTotals } from "./quotations.amounts.js"
 import { QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
@@ -108,10 +109,13 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
 
   const { id } = await db.$transaction(async (tx) => {
     // A quotation starts a sales order, in its branch; its invoices join that order (modules/sales-orders).
-    const order = await tx.salesOrder.create({ data: { branchId: actor.branchId, createdBy: actor.id } })
+    const order = await tx.salesOrder.create({
+      data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
+    })
     const quotation = await tx.quotation.create({
       data: {
         ...data,
+        quotationNumber: await nextDocumentNumber(tx, "QT", actor.branchId),
         salesOrderId: order.id,
         ...(await referenceNumbers(data, tx)),
         quotationDate,

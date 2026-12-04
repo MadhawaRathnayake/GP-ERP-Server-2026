@@ -79,7 +79,7 @@ const oidTime = (id: OldId) => new Date(parseInt(id.$oid.slice(0, 8), 16) * 1000
 const text = (v: string | null | undefined) => v?.trim() || null
 const letters = (v: string | null | undefined) => (v ?? "").toLowerCase().replace(/[^a-z]/g, "")
 const lastDigits = (v: string) => v.replace(/\D/g, "").slice(-9)
-// The number next_sales_order_number() gives order n (20261123090000_sales_orders).
+// An imported order's number, in the old format (GPSO-0000001).
 const salesOrderNumber = (n: number) => `GPSO-${String(n).padStart(7, "0")}`
 const csv = (rows: Record<string, unknown>[]) =>
   rows.length === 0

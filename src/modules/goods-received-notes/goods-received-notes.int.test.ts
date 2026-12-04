@@ -142,7 +142,7 @@ describe("goods received notes", () => {
     expect(res.statusCode).toBe(201)
     id = res.json().id
     expect(res.json()).toMatchObject({
-      grnNumber: expect.stringMatching(/^GPGRN-\d{4,}$/),
+      grnNumber: expect.stringMatching(/^GR\d{2}[A-Z]{3}01\d{6}$/),
       status: "needSerialNumbers",
       items: [
         { productId, orderedQuantity: 8, receivedQuantity: 5, outstandingQuantity: 3, serialsMissing: 0 },

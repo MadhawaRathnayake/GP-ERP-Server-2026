@@ -4,10 +4,11 @@ import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
+import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { lineAmounts, quotationTotals, roundMoney, serviceTotals } from "#modules/quotations/quotations.amounts.js"
 import { referenceNumbers } from "#modules/quotations/quotations.references.js"
 import type { QuotationItemInput } from "#modules/quotations/quotations.schema.js"
-import { getSettings, today, type Settings } from "#modules/settings/settings.service.js"
+import { getSettings, today } from "#modules/settings/settings.service.js"
 import { changeStock } from "#modules/stock/stock.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
@@ -168,7 +169,7 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
     const invoice = await tx.invoice.create({
       data: {
         ...data,
-        draftNumber: await nextNumber(tx, "draft", settings, actor),
+        draftNumber: await nextDocumentNumber(tx, "IN", actor.branchId, { draft: true }),
         quotationId,
         quotationStatusBefore: quotation.status,
         salesOrderId: quotation.salesOrderId,
@@ -211,13 +212,15 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
 
   const { id } = await db.$transaction(async (tx) => {
     // Without a quotation, the invoice starts its own sales order, in its branch (modules/sales-orders).
-    const order = await tx.salesOrder.create({ data: { branchId: actor.branchId, createdBy: actor.id } })
+    const order = await tx.salesOrder.create({
+      data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
+    })
     const invoice = await tx.invoice.create({
       data: {
         ...data,
         salesOrderId: order.id,
         ...(await referenceNumbers(data, tx)),
-        draftNumber: await nextNumber(tx, "draft", settings, actor),
+        draftNumber: await nextDocumentNumber(tx, "IN", actor.branchId, { draft: true }),
         ...pricing(data.type, data.serviceCharge, lines, settings.vatRate),
         branchId: actor.branchId,
         createdBy: actor.id,
@@ -283,6 +286,7 @@ export async function finalizeInvoice(id: number, actor: Actor) {
       select: {
         status: true,
         type: true,
+        branchId: true,
         items: {
           where: { isDeleted: false },
           select: { id: true, productId: true, quantity: true, warrantyMonths: true, product: { select: { sku: true, trackingType: true } } },
@@ -292,7 +296,8 @@ export async function finalizeInvoice(id: number, actor: Actor) {
     if (!invoice) throw new NotFoundError("Invoice", String(id))
     if (invoice.status !== "draft") throw new InvoiceNotDraftError(id)
 
-    const invoiceNumber = await nextNumber(tx, "final", settings, actor)
+    // In the invoice's branch, so the number matches the document whoever finalizes it.
+    const invoiceNumber = await nextDocumentNumber(tx, "IN", invoice.branchId)
     const needs = quantitiesByProduct(invoice.items)
     await lockProducts(tx, needs)
     await assertStock(needs, tx)
@@ -312,9 +317,17 @@ export async function finalizeInvoice(id: number, actor: Actor) {
       where: { id },
       data: { status: "finalized", invoiceNumber, finalizedBy: actor.id, finalizedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
-    // The delivery note is made by the finalizer, so it gets their branch (which may not be the invoice's).
+    // The delivery note is made by the finalizer, so it gets their branch (which may not be the invoice's). It's a draft
+    // until issued, when it gets its final number (delivery-notes.service.ts).
     if (invoice.type !== "service") {
-      await tx.deliveryNote.create({ data: { invoiceId: id, branchId: actor.branchId, createdBy: actor.id } })
+      await tx.deliveryNote.create({
+        data: {
+          deliveryNoteNumber: await nextDocumentNumber(tx, "DN", actor.branchId, { draft: true }),
+          invoiceId: id,
+          branchId: actor.branchId,
+          createdBy: actor.id,
+        },
+      })
     }
   })
   return getInvoice(id)
@@ -467,19 +480,6 @@ async function lockProducts(tx: Prisma.TransactionClient, needs: readonly StockN
 /** The needs as stock taken out (-1) or put back (+1). */
 function signed(needs: readonly StockNeed[], sign: -1 | 1) {
   return needs.map(({ productId, quantity }) => ({ productId, quantity: sign * quantity }))
-}
-
-/**
- * The next draft or final invoice number (next_invoice_number(), hand-written SQL), for today in the company timezone
- * and the branch of the actor's role (Role.branchCode). Each branch has its own counter.
- */
-async function nextNumber(tx: Prisma.TransactionClient, kind: "draft" | "final", { timezone }: Settings, actor: Actor) {
-  const day = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date()) // en-CA gives YYYY-MM-DD
-  const { role } = await tx.user.findUniqueOrThrow({ where: { id: actor.id }, select: { role: { select: { branchCode: true } } } })
-  const [row] = await tx.$queryRaw<{ number: string }[]>`
-    SELECT next_invoice_number(${kind}, ${day}::date, ${role.branchCode}) AS number`
-  if (!row) throw new Error("next_invoice_number() returned no row")
-  return row.number
 }
 
 async function assertActiveCustomer(id: string) {

@@ -6,6 +6,7 @@ import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { isApprovalRequired, listApprovals, recordApproval } from "#modules/approvals/approvals.service.js"
 import { assertNoGoodsReceived } from "#modules/goods-received-notes/goods-received-notes.service.js"
+import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { lineAmounts, quotationTotals, roundMoney } from "#modules/quotations/quotations.amounts.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
@@ -161,6 +162,7 @@ export async function createPurchaseOrder(
     const order = await tx.purchaseOrder.create({
       data: {
         ...data,
+        purchaseOrderNumber: await nextDocumentNumber(tx, "PO", actor.branchId),
         internalRequisitionId,
         purchaseOrderDate: data.purchaseOrderDate ?? today(timezone),
         status,

@@ -3,6 +3,7 @@ import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
+import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { addUnits } from "#modules/serial-items/serial-items.service.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { changeStock } from "#modules/stock/stock.service.js"
@@ -189,6 +190,7 @@ export async function createGoodsReceivedNote({ internalRequisitionId, ...delive
 
     const note = await tx.goodsReceivedNote.create({
       data: {
+        grnNumber: await nextDocumentNumber(tx, "GR", actor.branchId),
         internalRequisitionId,
         supplierId: order.supplier.id,
         status: "partiallyCompleted",

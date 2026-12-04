@@ -5,13 +5,13 @@
 //   no flag    converts everything (reading this database only), writes report-invoices.csv to <dir>
 //   --dry-run  also writes the invoices inside a transaction, then rolls it back
 //   --apply    the same, and commits
-// It only adds rows to Invoice and InvoiceItem (and moves the invoice number counters on, and fills the customers'
-// invoice figures), and stops if Invoice already has rows. docs/plans/serial-numbers.md §8.2 rule 6:
+// It only adds rows to Invoice and InvoiceItem (and fills the customers' invoice figures), and stops if Invoice already
+// has rows. docs/plans/serial-numbers.md §8.2 rule 6:
 // - Every old invoice comes, in date order (ids follow the dates). Finalized and cancelled ones are marked isImported:
 //   read only, never cancelled here, no stock moved and no delivery note (the old system did all that). An old draft
 //   that wasn't cancelled stays a draft (isImported false), to be finished here.
-// - Numbers are kept: GP-123, GPDI-5, 26APR_GP01_27 (a draft keeps its number as draftNumber). The counters behind new
-//   numbers (NumberSequence) move past the old ones, so a new invoice never repeats an old number.
+// - Numbers are kept: GP-123, GPDI-5, 26APR_GP01_27 (a draft keeps its number as draftNumber). New invoices are
+//   numbered IN26DEC01000001 (modules/numbers), a shape no old number has.
 // - VAT 18% from 2024-01-08 (when the old system started charging it), 0 before. An "LKR" discount is worked out as the
 //   old invoice PDF did (invoicePDFGenerator.js, calculateTotalPrice): per unit (× the quantity) on a line with a
 //   warranty text (newWarranty), for the whole line otherwise.
@@ -100,7 +100,7 @@ const oidTime = (id: OldId) => new Date(parseInt(id.$oid.slice(0, 8), 16) * 1000
 const text = (v: string | null | undefined) => v?.trim() || null
 const letters = (v: string | null | undefined) => (v ?? "").toLowerCase().replace(/[^a-z]/g, "")
 const lastDigits = (v: string) => v.replace(/\D/g, "").slice(-9)
-// The number next_sales_order_number() gives order n (20261123090000_sales_orders).
+// An imported order's number, in the old format (GPSO-0000001).
 const salesOrderNumber = (n: number) => `GPSO-${String(n).padStart(7, "0")}`
 // "10 years" → 120, "5 Years" → 60; null when there's none.
 const warrantyMonthsOf = (v: string | undefined) => {
@@ -338,20 +338,6 @@ for (const c of converted) {
   }
 }
 
-// The counters behind new numbers (next_invoice_number(): invoice.final / invoice.draft per month and branch) move past
-// the old system's numbers of the same shape, e.g. 26NOV_GP01_27.
-const counters = new Map<string, { code: string; period: string; branch: string; value: number }>()
-for (const c of converted) {
-  for (const value of [c.invoice.invoiceNumber, c.invoice.status === "draft" || c.invoice.status === "cancelled" ? c.invoice.draftNumber : null]) {
-    const match = value?.match(/^(\d{2}[A-Z]{3})_([A-Z0-9]+)_(\d+)(-draft)?$/)
-    if (!match) continue
-    const [, period, branch, n, draft] = match
-    const code = draft ? "invoice.draft" : "invoice.final"
-    const key = `${code}|${period}|${branch}`
-    counters.set(key, { code, period: period!, branch: branch!, value: Math.max(counters.get(key)?.value ?? 0, Number(n)) })
-  }
-}
-
 // The customers' invoice figures (Customer.lastInvoiceDate, totalInvoices, isActive under 6 months, isDormant over 18).
 const now = new Date()
 const customerFigures = new Map<string, { last: Date; total: number }>()
@@ -376,7 +362,6 @@ console.log("  linked to their earlier invoice:", linkedOldInvoices)
 console.log("  drafts kept open:", converted.filter((c) => c.invoice.status === "draft").map((c) => c.invoice.draftNumber))
 console.log("  not imported:", report.filter((r) => r.imported === "no").map((r) => `${r.invoiceNumber}: ${r.issues}`))
 console.log("  with issues:", report.filter((r) => r.imported === "yes" && r.issues).length)
-console.log("Number counters moved on:", [...counters.values()].length, "e.g.", [...counters.values()].slice(-3))
 console.log("Customers whose invoice figures are filled in:", customerFigures.size)
 if (unmappedUsers.size) console.log(`Old users with no user here (${FALLBACK_USER_EMAIL} used instead):`, Object.fromEntries(unmappedUsers))
 console.log(`Report: ${path.join(dir, "report-invoices.csv")}`)
@@ -424,11 +409,6 @@ if (mode !== "report") {
         await insertInChunks("InvoiceItem", items, (data) => tx.invoiceItem.createMany({ data }))
         await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"Invoice"', 'id'), ${Math.max(converted.length, 1)}, ${converted.length > 0})`)
         await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"InvoiceItem"', 'id'), ${Math.max(items.length, 1)}, ${items.length > 0})`)
-        for (const { code, period, branch, value } of counters.values()) {
-          await tx.$executeRaw`
-            INSERT INTO "NumberSequence" ("code", "period", "branch", "value") VALUES (${code}, ${period}, ${branch}, ${value})
-            ON CONFLICT ("code", "period", "branch") DO UPDATE SET "value" = GREATEST("NumberSequence"."value", EXCLUDED."value"), "modifiedAt" = now()`
-        }
         const day = 24 * 60 * 60 * 1000
         for (const [customerId, { last, total }] of customerFigures) {
           const age = (now.getTime() - last.getTime()) / day

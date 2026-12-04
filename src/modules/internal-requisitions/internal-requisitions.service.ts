@@ -5,6 +5,7 @@ import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { isApprovalRequired, listApprovals, recordApproval } from "#modules/approvals/approvals.service.js"
 import { assertNoGoodsReceived } from "#modules/goods-received-notes/goods-received-notes.service.js"
+import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { cancelPurchaseOrderOfRequisition } from "#modules/purchase-orders/purchase-orders.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
@@ -121,7 +122,15 @@ export async function createInternalRequisition({ items, ...data }: CreateIntern
 
   const { id } = await db.$transaction(async (tx) => {
     const status = await savedStatus(tx)
-    const requisition = await tx.internalRequisition.create({ data: { ...data, status, branchId: actor.branchId, createdBy: actor.id } })
+    const requisition = await tx.internalRequisition.create({
+      data: {
+        ...data,
+        internalRequisitionNumber: await nextDocumentNumber(tx, "IR", actor.branchId),
+        status,
+        branchId: actor.branchId,
+        createdBy: actor.id,
+      },
+    })
     await tx.internalRequisitionItem.createMany({
       data: lines.map((line) => ({ ...line, internalRequisitionId: requisition.id, createdBy: actor.id })),
     })
