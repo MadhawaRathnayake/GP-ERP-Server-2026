@@ -99,7 +99,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/",
     {
       schema: {
-        description: "Records an order's first delivery, which makes its GRN. Later deliveries: POST /:id/deliveries",
+        description: "Records an order's first delivery, which makes its GRN; quantity-tracked goods go into the stock of `warehouseId`. Later deliveries: POST /:id/deliveries",
         body: createGoodsReceivedNoteBody,
         response: { 201: goodsReceivedNote },
       },
@@ -112,7 +112,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/:id/deliveries",
     {
       schema: {
-        description: "Records another delivery of the order's goods",
+        description: "Records another delivery of the order's goods, into `warehouseId`",
         params: goodsReceivedNoteIdParams,
         body: deliveryBody,
         response: { 200: goodsReceivedNote },
@@ -126,7 +126,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/:id/serials",
     {
       schema: {
-        description: "Adds serials for units of a serial-tracked line; each unit goes into stock",
+        description: "Adds serials for units of a serial-tracked line; each unit goes into the stock of `warehouseId`",
         params: goodsReceivedNoteIdParams,
         body: addSerialsBody,
         response: { 200: goodsReceivedNote },

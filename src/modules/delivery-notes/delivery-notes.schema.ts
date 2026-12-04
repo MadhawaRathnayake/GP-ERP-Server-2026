@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { dateOnly, documentListLimit, onlySearchesAbove100, quotationType, searchText } from "#modules/quotations/quotations.schema.js"
+import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 
 const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
 // Integer ids: anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
@@ -34,6 +35,11 @@ export const deliveryNoteSummary = z.object({
   itemVerifier: party.nullable(),
   itemIssuerId: z.string().nullable(),
   itemIssuer: party.nullable(),
+  warehouseId: z
+    .number()
+    .int()
+    .nullable()
+    .describe("Where the goods leave from: picked by the verifier, changeable until issued (GET /warehouses has its name)"),
   issuedAt: z.date().nullable(),
   isImported: z.boolean().describe("Imported from the old system; an issued one may have no verifier or issuer user"),
   oldItemVerifierName: z.string().nullable().describe("Imported notes: the verifier's name in the old system"),
@@ -78,6 +84,7 @@ export const deliveryNote = deliveryNoteSummary.extend({
             id: z.number().int(),
             serialNumber: z.string(),
             palletNumber: z.string().nullable(),
+            warehouseId: z.number().int().nullable().describe("Where the unit is; null once issued"),
             accessories: z.array(z.object({ serialNumber: z.string(), accessory: z.object({ name: z.string() }) })),
           }),
         }),
@@ -110,10 +117,14 @@ export const listDeliveryNotesQuery = pageQuery.extend({
   invoiceId: intId.optional(),
 }).refine(...onlySearchesAbove100)
 
-export const setItemVerifierBody = z.object({ userId: userId.describe("One of GET /delivery-notes/item-verifiers") })
+export const setItemVerifierBody = z.object({
+  userId: userId.describe("One of GET /delivery-notes/item-verifiers"),
+  warehouseId: pickedWarehouseId.describe("Where the goods leave from; it must hold them, and every unit scanned on the invoice"),
+})
 
 export const setItemIssuerBody = z.object({
   userId: userId.describe("One of GET /delivery-notes/item-issuers; not the item verifier"),
 })
 
 export type ListDeliveryNotesQuery = z.infer<typeof listDeliveryNotesQuery>
+export type SetItemVerifierBody = z.infer<typeof setItemVerifierBody>

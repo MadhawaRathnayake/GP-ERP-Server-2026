@@ -3,11 +3,15 @@ import { db } from "#core/db.js"
 import { NotFoundError } from "#http/errors.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { SerialItemsNotAvailableError } from "#modules/serial-items/serial-items.errors.js"
+import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
 import { InvoiceNotDraftError, SerialNotAvailableError, SerialNotFoundError, SerialsMissingError } from "./invoices.errors.js"
+import type { ScanSerialBody } from "./invoices.schema.js"
 
 // Serial numbers on invoices (docs/plans/serial-numbers.md §3.5). Finance makes the draft; the warehouse scans a unit
 // for every unit of each serial-tracked line on it (InvoiceSerialItem, a "pick"), usually on the Zebra TC21. A picked
-// unit is reserved for the draft (no other invoice can pick it) but stays in stock. Finalizing needs every unit picked
+// unit is reserved for the draft (no other invoice can pick it) but stays in stock. The worker scans in one warehouse,
+// and all units of an invoice come from that one, as its delivery note is issued from one (docs/plans/warehouses.md
+// decision 10). Finalizing needs every unit picked
 // and sells them; cancelling gives them back. The functions taking `tx` run inside the invoice service's transaction,
 // after it has locked the invoice (and, when stock moves, the products: units are locked after them, as stock
 // adjustments do).
@@ -17,13 +21,25 @@ type Tx = Prisma.TransactionClient
 const livePick = { releasedAt: null, isDeleted: false } as const
 
 /**
- * One scan on a draft: the code is a unit's serial, one of its accessory serials, or a pallet number. The unit (or the
- * pallet's units in stock, up to what each line still needs) is picked for its line. Refused with the reason when it
- * can't be: another product, already scanned, on another invoice, not in stock, or the line is full.
+ * One scan on a draft, in the warehouse the worker is in: the code is a unit's serial, one of its accessory serials, or
+ * a pallet number. The unit (or the pallet's units in stock, up to what each line still needs) is picked for its line.
+ * Refused with the reason when it can't be: the invoice's units come from another warehouse, another product, already
+ * scanned, on another invoice, not in stock, in another warehouse, or the line is full.
  */
-export async function scanSerial(invoiceId: number, code: string, actor: Actor) {
+export async function scanSerial(invoiceId: number, { code, warehouseId }: ScanSerialBody, actor: Actor) {
   return db.$transaction(async (tx) => {
     const lines = await lockDraft(tx, invoiceId)
+    const warehouse = await pickedWarehouse(tx, warehouseId)
+    const picks = await tx.invoiceSerialItem.findMany({
+      where: { invoiceId, ...livePick },
+      select: { productId: true, serialItem: { select: { warehouseId: true, warehouse: { select: { name: true } } } } },
+    })
+    const pickedElsewhere = picks.find((pick) => pick.serialItem.warehouseId !== warehouseId)?.serialItem.warehouse
+    if (pickedElsewhere) {
+      throw new SerialNotAvailableError(
+        `This invoice's units are scanned in ${pickedElsewhere.name}: scan there too, or take them off first to scan in ${warehouse.name}`,
+      )
+    }
     const serialLines = lines.filter((line) => line.product.trackingType === "serial")
     const key = code.toUpperCase()
 
@@ -53,12 +69,13 @@ export async function scanSerial(invoiceId: number, code: string, actor: Actor) 
         serialNumber: true,
         productId: true,
         status: true,
+        warehouseId: true,
+        warehouse: { select: { name: true } },
         product: { select: { sku: true } },
         invoicePicks: { where: livePick, select: { invoiceId: true, invoice: { select: { draftNumber: true, invoiceNumber: true } } } },
       },
       orderBy: { serialNumber: "asc" },
     })
-    const picks = await tx.invoiceSerialItem.findMany({ where: { invoiceId, ...livePick }, select: { productId: true } })
     const picked = new Map(serialLines.map((line) => [line.productId, picks.filter((pick) => pick.productId === line.productId).length]))
 
     const added: typeof units = []
@@ -70,6 +87,7 @@ export async function scanSerial(invoiceId: number, code: string, actor: Actor) 
       else if (pick?.invoiceId === invoiceId) problems.push(`${unit.serialNumber} is already scanned`)
       else if (pick) problems.push(`${unit.serialNumber} is on ${pick.invoice.invoiceNumber ?? pick.invoice.draftNumber}`)
       else if (unit.status !== "inStock") problems.push(`${unit.serialNumber} is ${unit.status === "sold" ? "sold" : "no longer in stock"}`)
+      else if (unit.warehouseId !== warehouseId) problems.push(`${unit.serialNumber} is in ${unit.warehouse?.name ?? "no warehouse"}, not ${warehouse.name}`)
       else if ((picked.get(line.productId) ?? 0) >= line.quantity) problems.push(`All ${line.quantity} of ${unit.product.sku} are scanned`)
       else {
         picked.set(line.productId, (picked.get(line.productId) ?? 0) + 1)

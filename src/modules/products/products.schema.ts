@@ -2,6 +2,7 @@ import { z } from "zod"
 import { bigintNumber, money } from "#http/fields.js"
 import { pageQuery, pageResult, syncResult } from "#http/pagination.js"
 import { unitInput } from "#modules/serial-items/serial-items.schema.js"
+import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 import { IMAGE_TYPES, type ImageType } from "./products.images.js"
 
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -124,20 +125,21 @@ export const updateProductBody = productFields
 // (docs/plans/serial-numbers.md §3.2).
 export const stockAdjustmentBody = z
   .object({
+    warehouseId: pickedWarehouseId.describe("The warehouse whose stock changes"),
     reason: z.string().trim().min(1).max(500).describe("Why, e.g. a stock count; kept on the stock movement"),
     quantity: z
       .number()
       .int()
       .refine((value) => value !== 0, "Must not be 0")
       .optional()
-      .describe("Quantity-tracked: signed, + adds to stock on hand in Main, - takes from it (not below 0)"),
+      .describe("Quantity-tracked: signed, + adds to stock on hand in the warehouse, - takes from it (not below 0)"),
     add: z.array(unitInput).min(1).max(500).optional().describe("Serial-tracked: new units; stock goes up by as many"),
     remove: z
       .array(z.number().int().positive())
       .min(1)
       .max(500)
       .optional()
-      .describe("Serial-tracked: ids of units in stock to take out; stock goes down by as many"),
+      .describe("Serial-tracked: ids of units in stock in the warehouse to take out; stock goes down by as many"),
     register: z
       .array(unitInput)
       .min(1)

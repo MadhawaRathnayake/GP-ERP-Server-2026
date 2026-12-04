@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { dbEvents } from "#cache/db-events.plugin.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 import { STOCK_CHANGE_CHANNEL } from "./stock.events.js"
 import { checkStock } from "./stock.service.js"
 
@@ -24,12 +24,12 @@ function nextStockChange(id: string): Promise<Record<string, unknown>> {
   })
 }
 
-const adjustStock = (quantity: number) =>
+const adjustStock = async (quantity: number) =>
   app.inject({
     method: "POST",
     url: `/api/v1/products/${productId}/stock-adjustments`,
     headers: { cookie: user.cookie },
-    payload: { quantity, reason: "Stock test" },
+    payload: { warehouseId: await mainWarehouseId(), quantity, reason: "Stock test" },
   })
 
 beforeAll(async () => {

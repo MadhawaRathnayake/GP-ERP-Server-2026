@@ -26,9 +26,14 @@ export async function startApp(): Promise<App> {
   return app
 }
 
-/** Main, the first warehouse (migration 20261204160000_warehouses), where all stock is until step 5c. */
+/** Main, the first warehouse (migration 20261204160000_warehouses), where tests keep their stock. */
 export async function mainWarehouseId() {
   return (await db.warehouse.findFirstOrThrow({ orderBy: { id: "asc" }, select: { id: true } })).id
+}
+
+/** Replacement, the second warehouse of that migration: empty in tests, so goods picked there are refused. */
+export async function replacementWarehouseId() {
+  return (await db.warehouse.findFirstOrThrow({ where: { name: "Replacement" }, select: { id: true } })).id
 }
 
 /**

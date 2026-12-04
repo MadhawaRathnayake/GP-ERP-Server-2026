@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import { checkStock } from "#modules/stock/stock.service.js"
-import { cleanupTestUsers, mainWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and also uses up IR, PO and GRN numbers. Changes the real
 // INTERNAL_REQUISITIONS and PURCHASE_ORDERS approval rules; afterAll puts them back.
@@ -44,6 +44,7 @@ beforeAll(async () => {
   productId = (await product(`TEST-${stamp}`, "quantity")).id
   serialProductId = (await product(`TEST-${stamp}-SN`, "serial")).id
   supplierId = (await db.supplier.create({ data: { code: `TEST-${stamp}`, name: `Test Supplier ${stamp}`, country: "LKA" } })).id
+  mainId = await mainWarehouseId()
 })
 
 afterAll(async () => {
@@ -101,8 +102,10 @@ async function approvedOrder(isInternational = false) {
   return { irId, poId: po.json().id as number }
 }
 
+let mainId: number // the Main warehouse, where the goods arrive
 // A function: the product ids are set in beforeAll.
 const delivery = (counted: number, serials: number, more: object = {}) => ({
+  warehouseId: mainId,
   supplierInvoiceNumber: "INV-1",
   items: [
     { productId, quantity: counted, remarks: counted === 0 ? null : "Boxes intact" },
@@ -166,12 +169,14 @@ describe("goods received notes", () => {
 
   it("adds serials: each unit goes into stock; refuses more than are missing", async () => {
     const tooMany = await send("POST", `/goods-received-notes/${id}/serials`, {
+      warehouseId: mainId,
       productId: serialProductId,
       units: [{ serialNumber: serial(1) }, { serialNumber: serial(2) }, { serialNumber: serial(3) }],
     })
     expect(tooMany.json().error.code).toBe("GOODS_RECEIVED_NOTE_SERIALS")
 
     const res = await send("POST", `/goods-received-notes/${id}/serials`, {
+      warehouseId: mainId,
       productId: serialProductId,
       units: [{ serialNumber: serial(1) }, { serialNumber: serial(2) }],
     })
@@ -183,7 +188,7 @@ describe("goods received notes", () => {
   })
 
   it("refuses serials for a counted line", async () => {
-    const res = await send("POST", `/goods-received-notes/${id}/serials`, { productId, units: [{ serialNumber: serial(9) }] })
+    const res = await send("POST", `/goods-received-notes/${id}/serials`, { warehouseId: mainId, productId, units: [{ serialNumber: serial(9) }] })
     expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_SERIALS")
   })
 
@@ -193,27 +198,47 @@ describe("goods received notes", () => {
     expect(res.json().error.code).toBe("GOODS_ALREADY_RECEIVED")
   })
 
-  it("records the rest in a later delivery, and completes once the serials are in", async () => {
-    const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { supplierInvoiceNumber: "INV-2" }))
+  it("refuses a warehouse that doesn't exist", async () => {
+    const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { warehouseId: 2147483647 }))
+    expect(res.statusCode).toBe(400)
+  })
+
+  it("records the rest in a later delivery, into the warehouse picked, and completes once the serials are in", async () => {
+    const replacementId = await replacementWarehouseId()
+    const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { warehouseId: replacementId, supplierInvoiceNumber: "INV-2" }))
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toMatchObject({ status: "needSerialNumbers", deliveries: [{ deliveryNo: 1 }, { deliveryNo: 2 }] })
+    expect(res.json()).toMatchObject({
+      status: "needSerialNumbers",
+      deliveries: [{ deliveryNo: 1, warehouseId: mainId }, { deliveryNo: 2, warehouseId: replacementId }],
+    })
     expect(await stockAvailable(productId)).toBe(8)
     expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: poId! } })).status).toBe("completed")
 
-    const done = await send("POST", `/goods-received-notes/${id}/serials`, { productId: serialProductId, units: [{ serialNumber: serial(3) }] })
+    const done = await send("POST", `/goods-received-notes/${id}/serials`, {
+      warehouseId: replacementId,
+      productId: serialProductId,
+      units: [{ serialNumber: serial(3) }],
+    })
     expect(done.json().status).toBe("completed")
     expect(await stockAvailable(serialProductId)).toBe(3)
     const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(3) }, include: { goodsReceivedNoteDelivery: true } })
     expect(unit.goodsReceivedNoteDelivery?.deliveryNo).toBe(2)
-    // Everything went into Main, and the figures add up.
-    const mainId = await mainWarehouseId()
-    expect(unit.warehouseId).toBe(mainId)
-    expect(unit.goodsReceivedNoteDelivery?.warehouseId).toBe(mainId)
-    expect(await db.stockLevel.findMany({ where: { productId: { in: [productId, serialProductId] } }, select: { productId: true, warehouseId: true, onHand: true }, orderBy: { productId: "asc" } }))
-      .toEqual([
-        { productId, warehouseId: mainId, onHand: 8 },
-        { productId: serialProductId, warehouseId: mainId, onHand: 3 },
-      ].sort((a, b) => a.productId.localeCompare(b.productId)))
+    // The first delivery went into Main, the second into Replacement, and the figures add up.
+    expect(unit.warehouseId).toBe(replacementId)
+    expect(unit.goodsReceivedNoteDelivery?.warehouseId).toBe(replacementId)
+    const levels = await db.stockLevel.findMany({
+      where: { productId: { in: [productId, serialProductId] } },
+      select: { productId: true, warehouseId: true, onHand: true },
+    })
+    expect(levels).toEqual(
+      expect.arrayContaining([
+        { productId, warehouseId: mainId, onHand: 5 },
+        { productId, warehouseId: replacementId, onHand: 3 },
+        { productId: serialProductId, warehouseId: mainId, onHand: 2 },
+        { productId: serialProductId, warehouseId: replacementId, onHand: 1 },
+      ]),
+    )
+    expect(levels).toHaveLength(4)
     expect(await checkStock([productId, serialProductId])).toEqual([])
   })
 

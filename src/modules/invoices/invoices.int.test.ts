@@ -9,6 +9,7 @@ import {
   mainWarehouseId,
   pickDropdownUsers,
   putStockInMain,
+  replacementWarehouseId,
   signIn,
   startApp,
   type TestUser,
@@ -129,10 +130,13 @@ const stock = async () => ({
 })
 const issueNote = async (invoiceId: number) => {
   const note = await db.deliveryNote.findFirstOrThrow({ where: { invoiceId } })
-  const set = (action: "verifier" | "issuer", userId: string) =>
-    app.inject({ method: "POST", url: `/api/v1/delivery-notes/${note.id}/${action}`, headers: { cookie: user.cookie }, payload: { userId } })
-  expect((await set("verifier", user.id)).statusCode).toBe(200)
-  return set("issuer", viewer.id)
+  const set = (action: "verifier" | "issuer", payload: object) =>
+    app.inject({ method: "POST", url: `/api/v1/delivery-notes/${note.id}/${action}`, headers: { cookie: user.cookie }, payload })
+  // The goods are in Main, so verifying from Replacement is refused.
+  const elsewhere = await set("verifier", { userId: user.id, warehouseId: await replacementWarehouseId() })
+  expect(elsewhere.json().error).toMatchObject({ code: "NOT_ENOUGH_STOCK", message: expect.stringMatching(/on hand in Replacement/) })
+  expect((await set("verifier", { userId: user.id, warehouseId: mainId })).statusCode).toBe(200)
+  return set("issuer", { userId: viewer.id })
 }
 
 describe("invoices", () => {
@@ -217,7 +221,7 @@ describe("serial numbers on invoices", () => {
   let serialProductId: string
   let id: number
   const serial = (n: number) => `TEST-INV-${stamp}-${n}`
-  const scan = (code: string) => post(user, `/${id}/serials/scan`, { code })
+  const scan = (code: string, warehouseId = mainId) => post(user, `/${id}/serials/scan`, { code, warehouseId })
 
   beforeAll(async () => {
     const product = await db.product.findUniqueOrThrow({ where: { id: productId }, select: { categoryId: true } })
@@ -271,11 +275,21 @@ describe("serial numbers on invoices", () => {
     expect(res.json().error).toMatchObject({ code: "SERIALS_MISSING", details: { lines: [{ quantity: 2, scanned: 0 }] } })
   })
 
+  it("refuses a unit that isn't in the warehouse scanned in", async () => {
+    const res = await scan(serial(1), await replacementWarehouseId())
+    expect(res.json().error).toMatchObject({ code: "SERIAL_NOT_AVAILABLE", message: `${serial(1)} is in Main, not Replacement` })
+  })
+
   it("scans a unit by its serial, ignoring case, and refuses it twice or an unknown code", async () => {
     const res = await scan(serial(1).toLowerCase())
     expect(res.json()).toEqual({ added: [{ serialItemId: expect.any(Number), serialNumber: serial(1), sku: `TEST-${stamp}-SN` }], skipped: 0 })
     expect((await scan(serial(1))).json().error.code).toBe("SERIAL_NOT_AVAILABLE")
     expect((await scan("TEST-NOPE")).json().error.code).toBe("SERIAL_NOT_FOUND")
+  })
+
+  it("scans only in the warehouse the invoice's units are in", async () => {
+    const res = await scan(serial(2), await replacementWarehouseId())
+    expect(res.json().error).toMatchObject({ code: "SERIAL_NOT_AVAILABLE", message: expect.stringMatching(/scanned in Main/) })
   })
 
   it("scans a pallet: adds its units the line still needs, skips the rest", async () => {

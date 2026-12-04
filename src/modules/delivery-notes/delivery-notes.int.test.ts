@@ -1,7 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, keepUserDropdown, mainBranchId, pickDropdownUsers, signIn, startApp, type TestUser } from "#test/helpers.js"
+import {
+  cleanupTestUsers,
+  keepUserDropdown,
+  mainBranchId,
+  mainWarehouseId,
+  pickDropdownUsers,
+  signIn,
+  startApp,
+  type TestUser,
+} from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and uses up a delivery note number. The note is made here directly; that
 // finalizing an invoice makes one is checked in invoices.int.test.ts.
@@ -12,6 +21,7 @@ let other: TestUser // in both dropdowns
 let viewer: TestUser
 let customerId: string
 let noteId: number
+let mainId: number // the Main warehouse
 let restoreVerifiers: () => Promise<void>
 let restoreIssuers: () => Promise<void>
 const stamp = Date.now()
@@ -40,6 +50,7 @@ beforeAll(async () => {
     },
   })
   noteId = (await db.deliveryNote.create({ data: { deliveryNoteNumber: `TEST-DN-${stamp}-draft`, invoiceId: invoice.id, branchId } })).id
+  mainId = await mainWarehouseId()
 })
 
 afterAll(async () => {
@@ -54,8 +65,14 @@ afterAll(async () => {
   await app.close()
 })
 
-const post = (who: TestUser, action: "verifier" | "issuer", userId: string) =>
-  app.inject({ method: "POST", url: `/api/v1/delivery-notes/${noteId}/${action}`, headers: { cookie: who.cookie }, payload: { userId } })
+// The verifier also picks the warehouse (Main here; the invoice has no lines, so any warehouse holds its goods).
+const post = (who: TestUser, action: "verifier" | "issuer", userId: string, warehouseId = mainId) =>
+  app.inject({
+    method: "POST",
+    url: `/api/v1/delivery-notes/${noteId}/${action}`,
+    headers: { cookie: who.cookie },
+    payload: action === "verifier" ? { userId, warehouseId } : { userId },
+  })
 
 describe("delivery notes", () => {
   it("shows the draft with its invoice and customer", async () => {
@@ -73,6 +90,16 @@ describe("delivery notes", () => {
     expect((await post(user, "issuer", other.id)).json().error.code).toBe("ITEM_VERIFIER_REQUIRED")
   })
 
+  it("needs the warehouse before the issuer, for a note verified before warehouses were asked", async () => {
+    await db.deliveryNote.update({ where: { id: noteId }, data: { itemVerifierId: user.id } })
+    expect((await post(user, "issuer", other.id)).json().error.code).toBe("DELIVERY_NOTE_WAREHOUSE_REQUIRED")
+    await db.deliveryNote.update({ where: { id: noteId }, data: { itemVerifierId: null } })
+  })
+
+  it("refuses a warehouse that doesn't exist", async () => {
+    expect((await post(user, "verifier", user.id, 2147483647)).statusCode).toBe(400)
+  })
+
   it("only takes users from the dropdown", async () => {
     expect((await post(user, "verifier", viewer.id)).statusCode).toBe(400)
   })
@@ -81,7 +108,7 @@ describe("delivery notes", () => {
     expect((await post(user, "verifier", other.id)).json().itemVerifierId).toBe(other.id)
     const res = await post(user, "verifier", user.id)
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toMatchObject({ status: "draft", itemVerifierId: user.id })
+    expect(res.json()).toMatchObject({ status: "draft", itemVerifierId: user.id, warehouseId: mainId })
   })
 
   it("refuses the verifier as the issuer", async () => {
@@ -91,7 +118,7 @@ describe("delivery notes", () => {
   it("issues it with a different issuer, then locks it", async () => {
     const res = await post(user, "issuer", other.id)
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toMatchObject({ status: "issued", itemVerifierId: user.id, itemIssuerId: other.id })
+    expect(res.json()).toMatchObject({ status: "issued", itemVerifierId: user.id, itemIssuerId: other.id, warehouseId: mainId })
     expect(res.json().deliveryNoteNumber).toMatch(/^DN\d{2}[A-Z]{3}01\d{6}$/) // the draft's final number, in its branch (01)
     expect(res.json().issuedAt).not.toBeNull()
     expect((await post(user, "verifier", other.id)).json().error.code).toBe("DELIVERY_NOTE_NOT_DRAFT")

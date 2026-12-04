@@ -27,18 +27,20 @@ describe("product bodies", () => {
 
 describe("stock adjustment body", () => {
   it("takes a signed whole quantity and a reason", () => {
-    expect(stockAdjustmentBody.parse({ quantity: -3, reason: " Count " })).toEqual({ quantity: -3, reason: "Count" })
+    expect(stockAdjustmentBody.parse({ warehouseId: 1, quantity: -3, reason: " Count " })).toEqual({ warehouseId: 1, quantity: -3, reason: "Count" })
   })
 
   it("takes units with trimmed serials, default pallet and accessories", () => {
-    expect(stockAdjustmentBody.parse({ reason: "Count", add: [{ serialNumber: " ab-12 " }] })).toEqual({
+    expect(stockAdjustmentBody.parse({ warehouseId: 1, reason: "Count", add: [{ serialNumber: " ab-12 " }] })).toEqual({
+      warehouseId: 1,
       reason: "Count",
       add: [{ serialNumber: "ab-12", palletNumber: null, accessories: [] }],
     })
   })
 
   it.each([
-    ["0", { quantity: 0, reason: "Count" }],
+    ["no warehouse", { quantity: 1, reason: "Count" }],
+    ["0", { warehouseId: 1, quantity: 0, reason: "Count" }],
     ["a fraction", { quantity: 1.5, reason: "Count" }],
     ["no reason", { quantity: 1, reason: " " }],
     ["nothing to change", { reason: "Count" }],

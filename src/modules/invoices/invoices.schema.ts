@@ -14,6 +14,7 @@ import {
   referenceLink,
 } from "#modules/quotations/quotations.schema.js"
 import { fieldsNotAllowed } from "#modules/quotations/quotations.types.js"
+import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 import { deliveryNoteStatus } from "#modules/delivery-notes/delivery-notes.schema.js"
 import { contentProblems, paymentProblems } from "./invoices.rules.js"
 
@@ -66,6 +67,7 @@ export const invoiceSerialPick = z.object({
     id: z.number().int(),
     serialNumber: z.string(),
     palletNumber: z.string().nullable(),
+    warehouseId: z.number().int().nullable().describe("Where the unit is (all of an invoice's units are in one); null once issued"),
     accessories: z.array(z.object({ serialNumber: z.string(), accessory: z.object({ name: z.string() }) })),
   }),
 })
@@ -249,6 +251,7 @@ export const updateInvoiceBody = invoiceFields.partial()
 
 export const scanSerialBody = z.object({
   code: z.string().trim().min(1).max(100).describe("A unit's serial, one of its accessory serials, or a pallet number"),
+  warehouseId: pickedWarehouseId.describe("The warehouse the worker scans in; the unit must be in stock there, as the invoice's other units"),
 })
 
 export const scanSerialResult = z.object({
@@ -259,6 +262,7 @@ export const scanSerialResult = z.object({
 export const invoiceSerialParams = z.object({ id: intId, serialItemId: intId })
 
 export type ListInvoicesQuery = z.infer<typeof listInvoicesQuery>
+export type ScanSerialBody = z.infer<typeof scanSerialBody>
 export type CreateInvoiceBody = z.infer<typeof createInvoiceBody>
 export type CreateDirectInvoiceBody = z.infer<typeof createDirectInvoiceBody>
 export type UpdateInvoiceBody = z.infer<typeof updateInvoiceBody>

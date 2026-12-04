@@ -2,6 +2,9 @@ import { z } from "zod"
 
 export const warehouseIdParams = z.object({ id: z.coerce.number().int().positive().max(2147483647) })
 
+/** The warehouse a worker picks where goods are handled (GRN deliveries and serials, invoice scans, delivery notes, adjustments). */
+export const pickedWarehouseId = z.number().int().positive().max(2147483647).describe("A warehouse that isn't deleted (GET /warehouses)")
+
 export const warehouse = z.object({
   id: z.number().int(),
   name: z.string(),

@@ -218,7 +218,10 @@ warehouse, and each serial unit in stock (or sold and not yet issued) has its `w
 commits its stock; issuing the delivery note takes it out of the warehouse (409 `NOT_ENOUGH_STOCK` or
 `UNITS_NOT_IN_WAREHOUSE` when the warehouse doesn't hold it); cancelling a finalized invoice releases the stock, or
 returns it into the warehouse it was issued from. GRN deliveries and serials, and stock adjustments, change on hand.
-For now all of that goes through **Main** (the worker picks the warehouse in step 5c). Every change is a
+The worker picks the warehouse wherever goods are handled (`warehouseId` in the body, 400 when it doesn't exist or is
+deleted): a GRN delivery, a GRN's serials, an invoice scan (the unit must be in stock there, and all units of one
+invoice come from one warehouse), a delivery note's verifier (the warehouse the goods leave from, refused when it
+doesn't hold them; issuing uses it) and a stock adjustment. Every change is a
 `StockMovement` with its `kind` (`received`, `committed`, `released`, `issued`, `returned`, `adjusted`, `imported`) and
 warehouse; its `balanceAfter` is on hand in that warehouse, or available stock when it has none. `GET /api/v1/stock/check`
 (`PRODUCTS.VIEW`) lists every product whose figures don't add up (available = on hand − committed; units in a

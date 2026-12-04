@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, putStockInMain, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainWarehouseId, putStockInMain, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // views and corrects units, adjusts stock
@@ -25,6 +25,7 @@ beforeAll(async () => {
     url: `/api/v1/products/${productId}/stock-adjustments`,
     headers: { cookie: user.cookie },
     payload: {
+      warehouseId: await mainWarehouseId(),
       reason: "Opening count",
       add: [
         { serialNumber: serial(1), palletNumber: "PAL-1", accessories: [{ accessoryId, serialNumber: wifi(1) }] },

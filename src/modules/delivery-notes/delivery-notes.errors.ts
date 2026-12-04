@@ -13,6 +13,13 @@ export class ItemVerifierRequiredError extends AppError {
   }
 }
 
+/** Verified before the warehouse was asked (step 5c of docs/plans/warehouses.md): the verifier sets it first. */
+export class DeliveryNoteWarehouseRequiredError extends AppError {
+  constructor(id: number) {
+    super(409, "DELIVERY_NOTE_WAREHOUSE_REQUIRED", `Delivery note ${id} has no warehouse yet: verify it again and pick where the goods are`)
+  }
+}
+
 /** Issuing takes the invoice's units out of one warehouse, so every one of them must be in it. */
 export class UnitsNotInWarehouseError extends AppError {
   constructor(serialNumbers: string[], warehouse: string) {

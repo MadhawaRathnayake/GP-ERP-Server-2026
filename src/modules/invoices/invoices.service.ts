@@ -78,6 +78,7 @@ const detailInclude = {
           id: true,
           serialNumber: true,
           palletNumber: true,
+          warehouseId: true,
           accessories: { where: { isDeleted: false }, select: { serialNumber: true, accessory: { select: { name: true } } } },
         },
       },

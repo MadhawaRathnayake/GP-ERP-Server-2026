@@ -4,7 +4,8 @@ import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { addUnits, countUnitsIn, removeUnits } from "#modules/serial-items/serial-items.service.js"
-import { adjust, mainWarehouseId } from "#modules/stock/stock.service.js"
+import { adjust } from "#modules/stock/stock.service.js"
+import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
 import {
   NothingToRegisterError,
   ProductDeletedError,
@@ -84,12 +85,11 @@ export async function deleteProduct(id: string, actor: Actor) {
 }
 
 /**
- * Changes stock on hand in Main by hand (until step 5c lets the worker pick the warehouse), recorded as a StockMovement
- * with the reason. A quantity-tracked product takes a signed quantity. A serial-tracked one adds units (stock up),
+ * Changes stock on hand in the picked warehouse by hand, recorded as a StockMovement with the reason. A quantity-tracked product takes a signed quantity. A serial-tracked one adds units (stock up),
  * removes units in stock (stock down), or registers serials for old stock that has none (stock unchanged), each unit
  * with its own movement (modules/serial-items). Stock that is committed to an invoice can't be taken out.
  */
-export async function adjustStock(id: string, { reason, quantity, add, remove, register }: StockAdjustmentBody, actor: Actor) {
+export async function adjustStock(id: string, { warehouseId, reason, quantity, add, remove, register }: StockAdjustmentBody, actor: Actor) {
   return db.$transaction(async (tx) => {
     // Locked like invoices and GRNs lock it, so a concurrent sale can't take the same stock.
     await tx.$executeRaw`SELECT 1 FROM "Product" WHERE id = ${id} FOR UPDATE`
@@ -98,7 +98,7 @@ export async function adjustStock(id: string, { reason, quantity, add, remove, r
     if (before.isDeleted) throw new ProductDeletedError(before.sku)
     if ((quantity !== undefined) !== (before.trackingType === "quantity")) throw new TrackingMismatchError(before.sku, before.trackingType)
 
-    const warehouseId = await mainWarehouseId(tx)
+    await pickedWarehouse(tx, warehouseId)
     let change = quantity ?? 0
     if (add) {
       await addUnits(tx, id, add, { warehouseId, remarks: reason }, actor)
@@ -114,7 +114,7 @@ export async function adjustStock(id: string, { reason, quantity, add, remove, r
     }
     if (change === 0) return tx.product.findUniqueOrThrow({ where: { id } })
 
-    // Refused (409 NOT_ENOUGH_STOCK) when it would take on hand in Main, or available stock, below zero.
+    // Refused (409 NOT_ENOUGH_STOCK) when it would take on hand in the warehouse, or available stock, below zero.
     await adjust(tx, warehouseId, [{ productId: id, quantity: change }], { remarks: reason }, actor)
     return tx.product.update({ where: { id }, data: { modifiedBy: actor.id, modifiedAt: new Date() } })
   })

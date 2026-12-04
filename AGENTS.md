@@ -172,8 +172,11 @@ Report each item as done or not done. A feature isn't finished until all of them
   warehouse is `StockLevel.onHand`. Only the stock module's movement functions change them (`receive`, `commit`,
   `release`, `issue`, `returnIssued`, `adjust`), each writing a `StockMovement` with its `kind` and warehouse, and
   refusing (409 `NOT_ENOUGH_STOCK`) a figure below zero. Rule: available = Σ on hand − committed; `GET /stock/check`
-  lists any product that breaks it. Finalizing commits, issuing a delivery note takes the goods out. Until step 5c every
-  delivery, issue and adjustment uses Main (`mainWarehouseId`). Tests give a product stock with `putStockInMain`.
+  lists any product that breaks it. Finalizing commits, issuing a delivery note takes the goods out. Where goods are
+  handled the client sends the warehouse the worker picked (`pickedWarehouseId` in the schema, `pickedWarehouse(tx, id)`
+  in the service: 400 when missing or deleted, and locked so it can't be deleted meanwhile): GRN deliveries and serials,
+  invoice scans (one warehouse per invoice), a delivery note's verifier (issuing uses that warehouse) and stock
+  adjustments. Tests give a product stock with `putStockInMain`; `replacementWarehouseId()` is an empty one.
 - **Document numbers:** every new document is numbered by the service, in the transaction that saves it:
   `nextDocumentNumber(tx, "IN", branchId, { draft })` (`modules/numbers`) → `IN26DEC01000001` (type, year, month,
   branch code, a counter per type, branch and month; drafts `…-draft`). The branch is the document's, not the user

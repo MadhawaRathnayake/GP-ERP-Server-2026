@@ -3,6 +3,7 @@ import { pageQuery, pageResult } from "#http/pagination.js"
 import { purchaseOrderStatus } from "#modules/purchase-orders/purchase-orders.schema.js"
 import { dateOnly, documentListLimit, onlySearchesAbove100, searchText } from "#modules/quotations/quotations.schema.js"
 import { unitInput } from "#modules/serial-items/serial-items.schema.js"
+import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 
 const supplierId = z.string().regex(/^SUP\d{5,}$/, "Must be a supplier id like SUP00001")
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -50,6 +51,7 @@ export const goodsReceivedNoteDelivery = z.object({
   supplierInvoiceNumber: z.string().nullable(),
   remarks: z.string().nullable(),
   isImported: z.boolean().describe("Recorded in the old system: already in stock there, so its units aren't asked for serials"),
+  warehouseId: z.number().int().describe("Where the goods arrived (GET /warehouses has its name)"),
   items: z.array(
     z.object({
       productId: z.string(),
@@ -165,6 +167,7 @@ export const deliveryItemInput = z.object({
 })
 
 export const deliveryBody = z.object({
+  warehouseId: pickedWarehouseId.describe("Where the goods arrived; quantity-tracked goods go into its stock"),
   receivedDate: dateOnly.optional().describe("Defaults to today"),
   supplierInvoiceNumber: z.string().trim().min(1).max(100).nullable().default(null),
   remarks: z.string().trim().min(1).max(500).nullable().default(null),
@@ -186,6 +189,7 @@ export const createGoodsReceivedNoteBody = deliveryBody.extend({
 })
 
 export const addSerialsBody = z.object({
+  warehouseId: pickedWarehouseId.describe("Where the units are; each goes into its stock"),
   productId,
   units: z
     .array(unitInput)

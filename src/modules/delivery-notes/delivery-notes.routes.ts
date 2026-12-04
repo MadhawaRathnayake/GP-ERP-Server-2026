@@ -81,11 +81,13 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: deliveryNoteIdParams,
         body: setItemVerifierBody,
         response: { 200: deliveryNote },
-        description: "Sets or changes the item verifier. Drafts only (409 `DELIVERY_NOTE_NOT_DRAFT`).",
+        description:
+          "Sets or changes the item verifier and the warehouse the goods leave from. Drafts only (409 `DELIVERY_NOTE_NOT_DRAFT`). " +
+          "409 `NOT_ENOUGH_STOCK` or `UNITS_NOT_IN_WAREHOUSE` when the warehouse doesn't hold the goods.",
       },
       config: { permission: "DELIVERY_NOTES.SET_VERIFIER" },
     },
-    (req) => setItemVerifier(req.params.id, req.body.userId, actorOf(req)),
+    (req) => setItemVerifier(req.params.id, req.body, actorOf(req)),
   )
 
   app.post(
@@ -96,8 +98,9 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: setItemIssuerBody,
         response: { 200: deliveryNote },
         description:
-          "Adds the item issuer and issues the note: the invoice's goods and units leave the warehouse (Main). 409 " +
-          "`DELIVERY_NOTE_NOT_DRAFT`, `ITEM_VERIFIER_REQUIRED`, `SAME_VERIFIER_AND_ISSUER`, `NOT_ENOUGH_STOCK` or `UNITS_NOT_IN_WAREHOUSE`.",
+          "Adds the item issuer and issues the note: the invoice's goods and units leave the note's warehouse. 409 " +
+          "`DELIVERY_NOTE_NOT_DRAFT`, `ITEM_VERIFIER_REQUIRED`, `DELIVERY_NOTE_WAREHOUSE_REQUIRED`, `SAME_VERIFIER_AND_ISSUER`, " +
+          "`NOT_ENOUGH_STOCK` or `UNITS_NOT_IN_WAREHOUSE`.",
       },
       config: { permission: "DELIVERY_NOTES.SET_ISSUER" },
     },

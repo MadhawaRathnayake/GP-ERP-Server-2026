@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, putStockInMain, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainWarehouseId, putStockInMain, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // can view, create, edit and delete products, and adjust their stock
@@ -77,8 +77,13 @@ describe("products", () => {
   })
 
   describe("stock adjustments", () => {
-    const adjust = (productId: string, payload: object, who = user) =>
-      app.inject({ method: "POST", url: `/api/v1/products/${productId}/stock-adjustments`, headers: { cookie: who.cookie }, payload })
+    const adjust = async (productId: string, payload: object, who = user) =>
+      app.inject({
+        method: "POST",
+        url: `/api/v1/products/${productId}/stock-adjustments`,
+        headers: { cookie: who.cookie },
+        payload: { warehouseId: await mainWarehouseId(), ...payload },
+      })
 
     it("require PRODUCTS.ADJUST_STOCK", async () => {
       const editor = await signIn(app, ["PRODUCTS.VIEW", "PRODUCTS.EDIT"])
@@ -104,6 +109,12 @@ describe("products", () => {
         code: "NOT_ENOUGH_STOCK",
         details: { shortfalls: expect.arrayContaining([expect.objectContaining({ figure: "available", has: 3, needed: 4 })]) },
       })
+    })
+
+    it("refuse a warehouse that doesn't exist", async () => {
+      const res = await adjust(id, { warehouseId: 2147483647, quantity: 1, reason: "Count" })
+      expect(res.statusCode).toBe(400)
+      expect(res.json().error.message).toMatch(/Warehouse 2147483647 doesn't exist/)
     })
 
     it("refuse units for a quantity-tracked product", async () => {

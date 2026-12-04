@@ -20,16 +20,6 @@ export function listStockLevels() {
   })
 }
 
-/**
- * Main, the first warehouse (migration 20261204160000_warehouses). Until step 5c lets the worker pick the warehouse,
- * every delivery, issue and adjustment goes through it.
- */
-export async function mainWarehouseId(tx: Prisma.TransactionClient) {
-  const main = await tx.warehouse.findFirst({ orderBy: { id: "asc" }, select: { id: true } })
-  if (!main) throw new NotFoundError("Warehouse", "Main")
-  return main.id
-}
-
 export interface StockChange {
   productId: string
   quantity: number // units moved; only adjust() takes a signed quantity

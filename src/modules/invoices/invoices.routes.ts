@@ -162,12 +162,13 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: scanSerialBody,
         response: { 200: scanSerialResult },
         description:
-          "Drafts only: picks the scanned unit (or a pallet's units) for its line. 404 `SERIAL_NOT_FOUND`, 409 " +
-          "`SERIAL_NOT_AVAILABLE` with the reason (another product, already scanned, on another invoice, not in stock, line full).",
+          "Drafts only: picks the scanned unit (or a pallet's units) in `warehouseId` for its line. 404 `SERIAL_NOT_FOUND`, 409 " +
+          "`SERIAL_NOT_AVAILABLE` with the reason (the invoice's units are in another warehouse, another product, already scanned, " +
+          "on another invoice, not in stock, in another warehouse, line full).",
       },
       config: { permission: "INVOICES.ADD_SERIALS" },
     },
-    (req) => scanSerial(req.params.id, req.body.code, actorOf(req)),
+    (req) => scanSerial(req.params.id, req.body, actorOf(req)),
   )
 
   app.delete(
