@@ -255,6 +255,15 @@ describe("products", () => {
     expect(res.statusCode).toBe(404)
   })
 
+  it("refuses deleting a product that still holds stock", async () => {
+    await putStockInMain(id, 3)
+    const res = await app.inject({ method: "DELETE", url: `/api/v1/products/${id}`, headers: { cookie: user.cookie } })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().error).toMatchObject({ code: "PRODUCT_HAS_STOCK", details: { onHand: 3, inTransit: 0 } })
+    expect((await db.product.findUniqueOrThrow({ where: { id } })).isDeleted).toBe(false)
+    await putStockInMain(id, 0)
+  })
+
   it("deletes softly: deactivated, hidden from the list, kept with its history", async () => {
     const changed = waitForChange("Product")
     expect((await app.inject({ method: "DELETE", url: `/api/v1/products/${id}`, headers: { cookie: user.cookie } })).statusCode).toBe(204)

@@ -507,7 +507,7 @@ enum StockMovementKind {
   issued // on hand −, committed −: a delivery note issued
   returned // on hand +, available +: an invoice cancelled after its delivery note was issued
   adjusted // on hand ±, available ±: a stock adjustment
-  imported // on hand +, available +: old-data imports, and the opening stock of Main
+  imported // on hand +, available +: old-data imports: the opening stock of Main, and of Replacement (scripts/import-old-replacement-stock.ts)
   reserved // reserved + in the source, available −: a stock transfer made, edited up or resubmitted
   unreserved // reserved − in the source, available +: a stock transfer edited down, rejected or cancelled
   reservedForInvoice // committed −, reserved + in the source: a transfer line that moves an invoice's stock is made

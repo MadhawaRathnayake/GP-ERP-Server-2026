@@ -166,7 +166,8 @@ Report each item as done or not done. A feature isn't finished until all of them
   `actor.branchId` on create and never changed; a new document type does the same.
 - **Warehouses:** where stock physically is (`Warehouse`; `Main` and `Replacement` from the migration). Not tied to
   branches or users. Read with any session; `WAREHOUSES.*` (any admin may give them) for the Admin card and changes.
-  A warehouse holding stock or units, or one an open stock transfer goes from or to, can't be deleted.
+  A warehouse holding stock or units, or one an open stock transfer goes from or to, can't be deleted. Nor can a
+  product holding stock (on hand anywhere, or in transit): `409 PRODUCT_HAS_STOCK`, adjust it to 0 first.
 - **Stock** (`modules/stock`, `docs/plans/warehouses.md` §3): a product has `stockAvailable` (can still be sold),
   `stockCommitted` (sold on a finalized invoice, not yet issued) and `stockInTransit` (sent on a stock transfer, not
   yet received); per warehouse `StockLevel.onHand` and `reserved` (on transfers, not yet sent). Only the stock module's
@@ -200,9 +201,9 @@ The old system (Express + MongoDB backend, Gatsby client) is at `C:UsersmadhaDoc
 Features are ported, not copied: analyse the old code, write a plan in `docs/plans/<feature>.md` (shape:
 `docs/plans/invoices.md`), agree the open questions with the owner, then build in this project's patterns.
 Procurement (internal requisitions, purchase orders, GRNs) starts from `docs/plans/supply.md`.
-**In progress: branches, warehouses, stock transfers and the new document numbers**, from
-`docs/plans/warehouses.md` (both repos). Read its §0 first: it holds the progress table and work log, and how to save
-your work there as you go. Anything about stock, branches or numbering follows that plan.
+**Done: branches, warehouses, stock transfers and the new document numbers** (2026-12-05), from
+`docs/plans/warehouses.md` (both repos): its §2 holds the owner's decisions and §8 the work log. Anything about
+stock, branches or numbering follows that plan.
 
 ## Modules not built yet (referenced by quotations and invoices)
 

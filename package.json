@@ -64,6 +64,7 @@
     "import:old-serials": "tsx --conditions=development scripts/import-old-serials.ts",
     "import:old-delivery-notes": "tsx --conditions=development scripts/import-old-delivery-notes.ts",
     "import:old-supply": "tsx --conditions=development scripts/import-old-supply.ts",
+    "import:old-replacement-stock": "tsx --conditions=development scripts/import-old-replacement-stock.ts",
     "postinstall": "prisma generate"
   },
   "dependencies": {

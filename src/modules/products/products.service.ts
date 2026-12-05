@@ -9,6 +9,7 @@ import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
 import {
   NothingToRegisterError,
   ProductDeletedError,
+  ProductHasStockError,
   TrackingMismatchError,
   TrackingTypeLockedError,
 } from "./products.errors.js"
@@ -81,6 +82,7 @@ export async function updateProduct(id: string, data: UpdateProductBody, actor: 
     if (data.trackingType && data.trackingType !== before.trackingType && (await isTrackingInUse(tx, before))) {
       throw new TrackingTypeLockedError(before.sku)
     }
+    if (data.isDeleted === true && !before.isDeleted) await assertNoStock(tx, before)
     const product = await tx.product.update({
       where: { id },
       data: { ...data, modifiedBy: actor.id, modifiedAt: new Date() },
@@ -89,6 +91,16 @@ export async function updateProduct(id: string, data: UpdateProductBody, actor: 
     await recordMovements(tx, before, product, actor, "Edited on the product form")
     return withStockOnHand(product)
   })
+}
+
+/**
+ * Refuses deleting a product that still holds stock (on hand in any warehouse, which includes what is committed or
+ * reserved, or in transit). Runs under the product's row lock, which every stock movement takes too.
+ */
+async function assertNoStock(tx: Prisma.TransactionClient, product: Pick<Product, "id" | "sku" | "stockInTransit">) {
+  const { _sum } = await tx.stockLevel.aggregate({ where: { productId: product.id }, _sum: { onHand: true } })
+  const onHand = _sum.onHand ?? 0
+  if (onHand > 0 || product.stockInTransit > 0) throw new ProductHasStockError(product.sku, onHand, product.stockInTransit)
 }
 
 /** Products are never deleted: they're deactivated, so their history stays. `PATCH { isDeleted: false }` restores one. */

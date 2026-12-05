@@ -105,6 +105,10 @@ export const returnIssued = (tx: Tx, warehouseId: number, changes: readonly Stoc
 export const adjust = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "adjusted", warehouseId, changes, source, actor)
 
+/** Stock moved over from the old system (scripts/import-old-*.ts): on hand and available go up, with no user and no document. */
+export const importStock = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource) =>
+  move(tx, "imported", warehouseId, changes, source, null)
+
 /** A stock transfer is made, edited up or resubmitted: its goods are reserved in the source and no longer available. */
 export const reserve = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "reserved", warehouseId, changes, source, actor)
@@ -138,13 +142,14 @@ type Figures = { available: number; committed: number; inTransit: number; onHand
 const none: Figures = { available: 0, committed: 0, inTransit: 0, onHand: 0, reserved: 0 }
 
 /** What one unit of each kind does to the figures (docs/plans/warehouses.md §3). */
-const effects: Record<Exclude<StockMovementKind, "imported">, Figures> = {
+const effects: Record<StockMovementKind, Figures> = {
   received: { ...none, available: 1, onHand: 1 },
   committed: { ...none, available: -1, committed: 1 },
   released: { ...none, available: 1, committed: -1 },
   issued: { ...none, committed: -1, onHand: -1 },
   returned: { ...none, available: 1, onHand: 1 },
   adjusted: { ...none, available: 1, onHand: 1 },
+  imported: { ...none, available: 1, onHand: 1 },
   reserved: { ...none, available: -1, reserved: 1 },
   unreserved: { ...none, available: 1, reserved: -1 },
   reservedForInvoice: { ...none, committed: -1, reserved: 1 },
@@ -174,7 +179,7 @@ async function move(
   warehouseId: number | null,
   changes: readonly StockChange[],
   source: StockMovementSource,
-  actor: Actor,
+  actor: Actor | null, // null: an import from the old system, made by no user
 ) {
   const moved = changes.filter((change) => change.quantity !== 0)
   if (moved.length === 0) return
@@ -241,10 +246,10 @@ async function move(
     if (warehouseId !== null && hasLevel) {
       await tx.stockLevel.update({
         where: { productId_warehouseId: { productId, warehouseId } },
-        data: { onHand: { increment: delta.onHand }, reserved: { increment: delta.reserved }, modifiedBy: actor.id, modifiedAt: now },
+        data: { onHand: { increment: delta.onHand }, reserved: { increment: delta.reserved }, modifiedBy: actor?.id ?? null, modifiedAt: now },
       })
     } else if (warehouseId !== null) {
-      await tx.stockLevel.create({ data: { productId, warehouseId, onHand: delta.onHand, createdBy: actor.id } })
+      await tx.stockLevel.create({ data: { productId, warehouseId, onHand: delta.onHand, createdBy: actor?.id ?? null } })
     }
     // Every kind changes at least one of these, so the stock version and the live event always follow.
     await tx.product.update({
@@ -255,7 +260,7 @@ async function move(
         stockInTransit: { increment: delta.inTransit },
       },
     })
-    movements.push({ ...source, kind, warehouseId, productId, quantity: delta[shown], balanceAfter: before[shown] + delta[shown], createdBy: actor.id })
+    movements.push({ ...source, kind, warehouseId, productId, quantity: delta[shown], balanceAfter: before[shown] + delta[shown], createdBy: actor?.id ?? null })
   }
   await tx.stockMovement.createMany({ data: movements })
 }
