@@ -21,7 +21,7 @@ For how to add an API, permissions, caching and errors, see the [README](README.
  │  products · categories · accessories · serial-items · stock · customers · suppliers · countries    │
  │  · quotations · invoices · delivery-notes · internal-requisitions · purchase-orders                │
  │  · goods-received-notes · approvals · dropdowns · settings · branches · users · roles · auth       │
- │  · warehouses · permissions · health                                                               │
+ │  · warehouses · stock-transfers · permissions · health                                             │
  │  services hold the business rules and know nothing about HTTP, cookies or who called them          │
  └─────────────────┬──────────────────────────────────────────────────────┬───────────────────────────┘
                    ▼                                                      ▼
@@ -70,14 +70,15 @@ These are called by other modules (rule 6). The ones taking a `tx` run inside th
 
 | Function | Module | Called by |
 |---|---|---|
-| `receive` / `commit` / `release` / `issue` / `returnIssued` / `adjust` (tx, …): the only way the stock figures (`stockAvailable`, `stockCommitted`, `StockLevel.onHand`) change, with a `StockMovement` per product | `stock` | products (stock adjustments), invoices (finalize, cancel), delivery-notes (issue), goods-received-notes (deliveries, serials) |
+| `receive` / `commit` / `release` / `issue` / `returnIssued` / `adjust` and the transfer movements `reserve` / `unreserve` / `reserveForInvoice` / `unreserveForInvoice` / `send` / `receiveTransfer` / `receiveForInvoice` (tx, …): the only way the stock figures (`stockAvailable`, `stockCommitted`, `stockInTransit`, `StockLevel.onHand` / `reserved`) change, with a `StockMovement` per product | `stock` | products (stock adjustments), invoices (finalize, cancel), delivery-notes (issue), goods-received-notes (deliveries, serials), stock-transfers |
+| `invoiceStockOnTransfers(tx, invoiceId)`: an invoice's committed stock that is on stock transfers | `stock-transfers` | invoices (cancel), delivery-notes (verify, issue) |
 | `addUnits(tx, …)`, `removeUnits(tx, …)`, `countUnitsInStock(tx, …)`: serial-tracked units | `serial-items` | products (stock adjustments), goods-received-notes (serials) |
 | `referenceNumbers()`: the old invoice and unit a service or warranty document is about | `quotations` (`quotations.references.ts`) | quotations, invoices |
 | `lineAmounts()`, `quotationTotals()`, `roundMoney()`, `serviceTotals()`: line and document amounts | `quotations` (`quotations.amounts.ts`) | invoices, purchase-orders |
 | `listProductAccessories()`, `setProductAccessories()` | `accessories` | products (`/products/:id/accessories`) |
 | `assertNoGoodsReceived(tx, …)` | `goods-received-notes` | internal-requisitions, purchase-orders (cancel) |
 | `dropdownUsers()`, `isDropdownUser()`: the users a dropdown offers | `dropdowns` | quotations, invoices, delivery-notes |
-| `isApprovalRequired()`, `listApprovals()`, `recordApproval()` | `approvals` | internal-requisitions, purchase-orders |
+| `isApprovalRequired()`, `listApprovals()`, `recordApproval()` | `approvals` | internal-requisitions, purchase-orders, stock-transfers |
 | `getSettings()`, `today()`: company settings, today in the company time zone | `settings` | quotations, invoices, purchase-orders, goods-received-notes |
 
 Rows are locked in one order so two transactions can't deadlock: the document (invoice, GRN, internal requisition)

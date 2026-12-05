@@ -3,15 +3,15 @@ import { z } from "zod"
 import { parseStockChange } from "./stock.events.js"
 import { stockLevel } from "./stock.schema.js"
 
-// The payload notify_stock_change() builds with json_build_object (migration 20261204180000_live_stock_figures).
+// The payload notify_stock_change() builds with json_build_object (migration 20261204190000_stock_transfers).
 const payload = {
   id: "PROD000001",
-  stockAvailable: 4,
+  stockAvailable: 2,
   stockCommitted: 2,
   stockInTransit: 0,
   stockOnHand: [
-    { warehouseId: 1, onHand: 5 },
-    { warehouseId: 2, onHand: 1 },
+    { warehouseId: 1, onHand: 5, reserved: 2 },
+    { warehouseId: 2, onHand: 1, reserved: 0 },
   ],
   stockVersion: 1042,
 }

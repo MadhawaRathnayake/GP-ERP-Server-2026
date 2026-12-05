@@ -18,7 +18,7 @@ const stockOf = (onHand: number, stockVersion: unknown) => ({
   stockAvailable: onHand,
   stockCommitted: 0,
   stockInTransit: 0,
-  stockOnHand: [{ warehouseId: mainId, onHand }],
+  stockOnHand: [{ warehouseId: mainId, onHand, reserved: 0 }],
   stockVersion,
 })
 
@@ -151,7 +151,7 @@ describe("stock", () => {
 
     // A figure written past the stock module is reported.
     await db.product.update({ where: { id: productId }, data: { stockAvailable: { increment: 1 } } })
-    expect(await checkStock([productId])).toEqual([{ productId, sku: expect.any(String), problem: "8 available, but 7 on hand − 0 committed = 7" }])
+    expect(await checkStock([productId])).toEqual([{ productId, sku: expect.any(String), problem: "8 available, but 7 on hand − 0 committed − 0 reserved = 7" }])
     await db.product.update({ where: { id: productId }, data: { stockAvailable: { decrement: 1 } } })
   })
 })

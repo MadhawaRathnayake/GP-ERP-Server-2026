@@ -76,6 +76,16 @@ describe("decisions", () => {
     ])
   })
 
+  it("keeps each screen's decisions apart, though documents of two screens share an id (no foreign key)", async () => {
+    const actor = { id: admin.id, sessionId: "", branchId: await mainBranchId() }
+    const other = await db.$transaction((tx) =>
+      recordApproval(tx, { screen: "PURCHASE_ORDERS", documentId, decision: "rejected", reason: "Too dear" }, actor),
+    )
+    decisionIds.push(other.id)
+    expect(await listApprovals("PURCHASE_ORDERS", documentId)).toMatchObject([{ id: other.id, reason: "Too dear" }])
+    expect((await listApprovals("INTERNAL_REQUISITIONS", documentId)).map((decision) => decision.id)).not.toContain(other.id)
+  })
+
   it("refuses a rejection without a reason", async () => {
     const actor = { id: admin.id, sessionId: "", branchId: await mainBranchId() }
     await expect(

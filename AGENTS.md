@@ -166,13 +166,16 @@ Report each item as done or not done. A feature isn't finished until all of them
   `actor.branchId` on create and never changed; a new document type does the same.
 - **Warehouses:** where stock physically is (`Warehouse`; `Main` and `Replacement` from the migration). Not tied to
   branches or users. Read with any session; `WAREHOUSES.*` (any admin may give them) for the Admin card and changes.
-  A warehouse holding stock or units can't be deleted.
+  A warehouse holding stock or units, or one an open stock transfer goes from or to, can't be deleted.
 - **Stock** (`modules/stock`, `docs/plans/warehouses.md` §3): a product has `stockAvailable` (can still be sold),
-  `stockCommitted` (sold on a finalized invoice, not yet issued) and `stockInTransit` (transfers, step 7b); on hand per
-  warehouse is `StockLevel.onHand`. Only the stock module's movement functions change them (`receive`, `commit`,
-  `release`, `issue`, `returnIssued`, `adjust`), each writing a `StockMovement` with its `kind` and warehouse, and
-  refusing (409 `NOT_ENOUGH_STOCK`) a figure below zero. Rule: available = Σ on hand − committed; `GET /stock/check`
-  lists any product that breaks it. Finalizing commits, issuing a delivery note takes the goods out. Products, `GET
+  `stockCommitted` (sold on a finalized invoice, not yet issued) and `stockInTransit` (sent on a stock transfer, not
+  yet received); per warehouse `StockLevel.onHand` and `reserved` (on transfers, not yet sent). Only the stock module's
+  movement functions change them (`receive`, `commit`, `release`, `issue`, `returnIssued`, `adjust`, and for transfers
+  `reserve`, `unreserve`, `reserveForInvoice`, `unreserveForInvoice`, `send`, `receiveTransfer`, `receiveForInvoice`),
+  each writing a `StockMovement` with its `kind` and warehouse, and refusing (409 `NOT_ENOUGH_STOCK`) any figure below
+  zero or free stock (on hand − reserved) below zero, so nothing takes reserved goods. Rule: available = Σ on hand −
+  committed − Σ reserved, in transit = what transfer lines sent and didn't receive; `GET /stock/check` lists any
+  product that breaks it. Finalizing commits, issuing a delivery note takes the goods out. Products, `GET
   /stock` and the live stock event carry every figure, with `stockOnHand` per warehouse (`stockLevelsOnHand` /
   `withStockOnHand` when reading a product); a movement writes `StockLevel` before `Product`, whose update sends the
   event. `GET /stock/movements?productId=` lists a product's movements. Where goods are
@@ -180,6 +183,12 @@ Report each item as done or not done. A feature isn't finished until all of them
   in the service: 400 when missing or deleted, and locked so it can't be deleted meanwhile): GRN deliveries and serials,
   invoice scans (one warehouse per invoice), a delivery note's verifier (issuing uses that warehouse) and stock
   adjustments. Tests give a product stock with `putStockInMain`; `replacementWarehouseId()` is an empty one.
+- **Stock transfers** (`modules/stock-transfers`, `docs/plans/warehouses.md` §5.4): made (reserves in the source),
+  approved (Admin → Approvals, `STOCK_TRANSFERS`), sent in shipments and received in receipts until complete; cancel
+  only before anything is sent. A line with `invoiceId` moves that invoice's committed stock: the invoice's delivery
+  note can't be verified or issued while any is on a transfer (409 `INVOICE_STOCK_ON_TRANSFER`), and cancelling the
+  invoice releases only what is still committed (`invoiceStockOnTransfers`). Locks: transfer, invoices, products,
+  units.
 - **Document numbers:** every new document is numbered by the service, in the transaction that saves it:
   `nextDocumentNumber(tx, "IN", branchId, { draft })` (`modules/numbers`) → `IN26DEC01000001` (type, year, month,
   branch code, a counter per type, branch and month; drafts `…-draft`). The branch is the document's, not the user

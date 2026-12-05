@@ -9,6 +9,8 @@ import { isDraftNumber, nextDocumentNumber } from "#modules/numbers/numbers.serv
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import { NotEnoughStockError } from "#modules/stock/stock.errors.js"
 import { issue } from "#modules/stock/stock.service.js"
+import { InvoiceStockOnTransferError } from "#modules/stock-transfers/stock-transfers.errors.js"
+import { invoiceStockOnTransfers } from "#modules/stock-transfers/stock-transfers.service.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
 import {
   DeliveryNoteNotDraftError,
@@ -209,20 +211,25 @@ async function takeGoodsOut(tx: Prisma.TransactionClient, invoiceId: number, del
 }
 
 /**
- * Refuses a warehouse that doesn't hold the invoice's goods: on hand for every product (409 NOT_ENOUGH_STOCK) and every
+ * Refuses while some of the invoice's goods are on a stock transfer (409 INVOICE_STOCK_ON_TRANSFER), and a warehouse
+ * that doesn't hold them: free stock for every product (409 NOT_ENOUGH_STOCK) and every
  * unit sold on it (409 UNITS_NOT_IN_WAREHOUSE). Returns the goods per product and the units.
  */
 async function assertHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number, warehouse: Warehouse) {
+  const onTransfers = await invoiceStockOnTransfers(tx, invoiceId)
+  if (onTransfers.length > 0) throw new InvoiceStockOnTransferError(onTransfers)
   const items = await tx.invoiceItem.findMany({ where: { invoiceId, isDeleted: false }, select: { productId: true, quantity: true } })
   const goods = quantitiesByProduct(items)
   const products = await tx.product.findMany({
     where: { id: { in: goods.map((line) => line.productId) } },
-    select: { id: true, sku: true, stockLevels: { where: { warehouseId: warehouse.id }, select: { onHand: true } } },
+    select: { id: true, sku: true, stockLevels: { where: { warehouseId: warehouse.id }, select: { onHand: true, reserved: true } } },
   })
+  // Only free stock may leave: what is reserved there is on a stock transfer.
   const shortfalls = goods.flatMap(({ productId, quantity }) => {
     const product = products.find((row) => row.id === productId)!
-    const onHand = product.stockLevels[0]?.onHand ?? 0
-    return onHand >= quantity ? [] : [{ productId, sku: product.sku, figure: `on hand in ${warehouse.name}`, has: onHand, needed: quantity }]
+    const level = product.stockLevels[0]
+    const free = (level?.onHand ?? 0) - (level?.reserved ?? 0)
+    return free >= quantity ? [] : [{ productId, sku: product.sku, figure: `free in ${warehouse.name} (on hand − reserved)`, has: free, needed: quantity }]
   })
   if (shortfalls.length > 0) throw new NotEnoughStockError(shortfalls)
 

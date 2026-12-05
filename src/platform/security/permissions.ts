@@ -130,6 +130,16 @@ export const PERMISSIONS = {
     CREATE: "Record deliveries of an approved purchase order or international internal requisition (adds the goods to stock)",
     ADD_SERIALS: "Add the serial numbers of received serial-tracked goods (each unit goes into stock)",
   },
+  STOCK_TRANSFERS: {
+    VIEW: "View stock transfers",
+    CREATE: "Create stock transfers (reserves their stock in the warehouse they leave from)",
+    EDIT: "Edit pending and rejected stock transfers (editing a rejected one resubmits it)",
+    DELETE: "Cancel stock transfers that nothing has been sent of, with a reason (gives back their stock)",
+    APPROVE: "Approve pending stock transfers",
+    REJECT: "Reject pending stock transfers, with a reason (gives back their stock)",
+    SEND: "Send a shipment of a stock transfer (its goods leave the warehouse and are in transit)",
+    RECEIVE: "Receive goods of a stock transfer in the warehouse it goes to",
+  },
   PURCHASE_OVERVIEW: {
     VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",
   },

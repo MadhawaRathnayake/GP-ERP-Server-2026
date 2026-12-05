@@ -20,6 +20,7 @@ import {
   QuotationNotConfirmedError,
 } from "./invoices.errors.js"
 import { addMonths, contentProblems, paymentProblems, quantitiesByProduct, stockShortages, type StockNeed } from "./invoices.rules.js"
+import { invoiceStockOnTransfers } from "#modules/stock-transfers/stock-transfers.service.js"
 import { releaseAllPicks, releasePicksBeyondLines, returnSoldUnits, sellPickedUnits } from "./invoices.serials.js"
 import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, UpdateInvoiceBody } from "./invoices.schema.js"
 
@@ -342,7 +343,7 @@ const cancelledStatuses: InvoiceStatus[] = ["cancelled", "cancelledAfterFinalize
 /**
  * Cancels a draft (→ cancelled; its scanned units are released) or a finalized invoice (→ cancelledAfterFinalized), and
  * its delivery note. A finalized invoice's stock becomes available again: released when its delivery note wasn't
- * issued (the goods never left), returned into the warehouse it was issued from when it was. Its units go back in stock. The quotation gets back the status it had before it was invoiced, so it can be invoiced
+ * issued (the goods never left; what is on a stock transfer becomes available when the transfer gives it back), returned into the warehouse it was issued from when it was. Its units go back in stock. The quotation gets back the status it had before it was invoiced, so it can be invoiced
  * again.
  */
 export async function cancelInvoice(id: number, actor: Actor) {
@@ -370,7 +371,7 @@ export async function cancelInvoice(id: number, actor: Actor) {
       // DeliveryNote_issued_warehouse_check: an issued note always has its warehouse.
       const issuedFrom = invoice.deliveryNote?.status === "issued" ? invoice.deliveryNote.warehouseId! : null
       await lockProducts(tx, needs)
-      if (issuedFrom === null) await release(tx, needs, source, actor)
+      if (issuedFrom === null) await release(tx, await stillCommitted(tx, id, needs), source, actor)
       else await returnIssued(tx, issuedFrom, needs, source, actor)
       await returnSoldUnits(tx, id, invoice.invoiceNumber, issuedFrom, actor)
     } else {
@@ -480,6 +481,18 @@ async function assertStock(lines: readonly StockNeed[], tx?: Prisma.TransactionC
 }
 
 /** Locks the products' rows in id order (quantitiesByProduct sorts them), so two invoices can't deadlock. */
+/**
+ * What of a finalized invoice's stock is still committed to it: its quantities less what is on stock transfers (moved
+ * there from the commitment; those goods become available when the transfer is received or given back).
+ */
+async function stillCommitted(tx: Prisma.TransactionClient, invoiceId: number, needs: readonly StockNeed[]) {
+  const onTransfers = await invoiceStockOnTransfers(tx, invoiceId)
+  return needs.map(({ productId, quantity }) => ({
+    productId,
+    quantity: quantity - onTransfers.filter((line) => line.productId === productId).reduce((total, line) => total + line.quantity, 0),
+  }))
+}
+
 async function lockProducts(tx: Prisma.TransactionClient, needs: readonly StockNeed[]) {
   if (needs.length === 0) return
   const ids = needs.map((need) => need.productId)

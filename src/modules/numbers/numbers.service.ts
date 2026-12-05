@@ -14,6 +14,7 @@ export type DocumentType =
   | "IR" // internal requisition
   | "PO" // purchase order
   | "GR" // goods received note
+  | "ST" // stock transfer
 
 const DRAFT_SUFFIX = "-draft"
 

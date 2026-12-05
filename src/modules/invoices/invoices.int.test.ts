@@ -136,7 +136,7 @@ const issueNote = async (invoiceId: number) => {
     app.inject({ method: "POST", url: `/api/v1/delivery-notes/${note.id}/${action}`, headers: { cookie: user.cookie }, payload })
   // The goods are in Main, so verifying from Replacement is refused.
   const elsewhere = await set("verifier", { userId: user.id, warehouseId: await replacementWarehouseId() })
-  expect(elsewhere.json().error).toMatchObject({ code: "NOT_ENOUGH_STOCK", message: expect.stringMatching(/on hand in Replacement/) })
+  expect(elsewhere.json().error).toMatchObject({ code: "NOT_ENOUGH_STOCK", message: expect.stringMatching(/free in Replacement/) })
   expect((await set("verifier", { userId: user.id, warehouseId: mainId })).statusCode).toBe(200)
   return set("issuer", { userId: viewer.id })
 }

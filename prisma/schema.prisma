@@ -199,6 +199,21 @@ model User {
   modifiedWarehouses               Warehouse[]                     @relation("WarehouseModifiedBy")
   createdStockLevels               StockLevel[]                    @relation("StockLevelCreatedBy")
   modifiedStockLevels              StockLevel[]                    @relation("StockLevelModifiedBy")
+  cancelledStockTransfers          StockTransfer[]                 @relation("StockTransferCancelledBy")
+  createdStockTransfers            StockTransfer[]                 @relation("StockTransferCreatedBy")
+  modifiedStockTransfers           StockTransfer[]                 @relation("StockTransferModifiedBy")
+  createdStockTransferItems        StockTransferItem[]             @relation("StockTransferItemCreatedBy")
+  modifiedStockTransferItems       StockTransferItem[]             @relation("StockTransferItemModifiedBy")
+  createdStockTransferShipments    StockTransferShipment[]         @relation("StockTransferShipmentCreatedBy")
+  modifiedStockTransferShipments   StockTransferShipment[]         @relation("StockTransferShipmentModifiedBy")
+  createdShipmentItems             StockTransferShipmentItem[]     @relation("StockTransferShipmentItemCreatedBy")
+  modifiedShipmentItems            StockTransferShipmentItem[]     @relation("StockTransferShipmentItemModifiedBy")
+  createdStockTransferReceipts     StockTransferReceipt[]          @relation("StockTransferReceiptCreatedBy")
+  modifiedStockTransferReceipts    StockTransferReceipt[]          @relation("StockTransferReceiptModifiedBy")
+  createdReceiptItems              StockTransferReceiptItem[]      @relation("StockTransferReceiptItemCreatedBy")
+  modifiedReceiptItems             StockTransferReceiptItem[]      @relation("StockTransferReceiptItemModifiedBy")
+  createdStockTransferSerialItems  StockTransferSerialItem[]       @relation("StockTransferSerialItemCreatedBy")
+  modifiedStockTransferSerialItems StockTransferSerialItem[]       @relation("StockTransferSerialItemModifiedBy")
 
   @@index([roleId])
   @@index([branchId])
@@ -219,6 +234,7 @@ model Branch {
   internalRequisitions InternalRequisition[] @relation("InternalRequisitionBranch")
   purchaseOrders       PurchaseOrder[]       @relation("PurchaseOrderBranch")
   goodsReceivedNotes   GoodsReceivedNote[]   @relation("GoodsReceivedNoteBranch")
+  stockTransfers       StockTransfer[]       @relation("StockTransferBranch")
   creator              User?                 @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy            String?
   createdAt            DateTime              @default(now()) @db.Timestamptz(3)
@@ -239,6 +255,8 @@ model Warehouse {
   serialItems    SerialItem[]
   deliveryNotes  DeliveryNote[]
   goodsReceived  GoodsReceivedNoteDelivery[]
+  transfersOut   StockTransfer[]             @relation("StockTransferFrom")
+  transfersIn    StockTransfer[]             @relation("StockTransferTo")
   creator        User?                       @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy      String?
   createdAt      DateTime                    @default(now()) @db.Timestamptz(3)
@@ -365,9 +383,9 @@ model Product {
   price                    Decimal                         @default(0) @db.Decimal(14, 2)
   cost                     Decimal                         @default(0) @db.Decimal(14, 2)
   // The stock figures (docs/plans/warehouses.md §3), changed only by modules/stock. On hand per warehouse: StockLevel.
-  stockAvailable           Int                             @default(0) // can still be sold: on hand − committed (− reserved, step 7b)
+  stockAvailable           Int                             @default(0) // can still be sold: on hand − committed − reserved
   stockCommitted           Int                             @default(0) // sold on a finalized invoice, not yet issued on its delivery note
-  stockInTransit           Int                             @default(0) // sent on a stock transfer, not yet received (step 7b)
+  stockInTransit           Int                             @default(0) // sent on a stock transfer, not yet received
   // Set by the database (Product_set_stock_version) from one counter for all products whenever stockAvailable changes;
   // never written by the app. Live stock (modules/stock) keeps the value with the higher version.
   stockVersion             BigInt                          @default(0)
@@ -387,6 +405,7 @@ model Product {
   purchaseOrderItems       PurchaseOrderItem[]
   goodsReceivedNoteItems   GoodsReceivedNoteItem[]
   grnDeliveryItems         GoodsReceivedNoteDeliveryItem[]
+  stockTransferItems       StockTransferItem[]
   changedAtMs              BigInt                          @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator                  User?                           @relation("ProductCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                String?
@@ -463,6 +482,8 @@ model StockMovement {
   invoice             Invoice?           @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   goodsReceivedNoteId Int? // the GRN whose delivery or serials put the goods in stock
   goodsReceivedNote   GoodsReceivedNote? @relation(fields: [goodsReceivedNoteId], references: [id], onDelete: Restrict)
+  stockTransferId     Int? // the stock transfer made, sent, received, rejected or cancelled (StockMovement_source_check: one source at most)
+  stockTransfer       StockTransfer?     @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
   creator             User?              @relation("StockMovementCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy           String?
   createdAt           DateTime           @default(now()) @db.Timestamptz(3)
@@ -475,9 +496,10 @@ model StockMovement {
   @@index([invoiceId])
   @@index([goodsReceivedNoteId])
   @@index([warehouseId])
+  @@index([stockTransferId])
 }
 
-/// Which stock figures a movement changed (docs/plans/warehouses.md §3). The stock transfer kinds come in step 7b.
+/// Which stock figures a movement changed (docs/plans/warehouses.md §3).
 enum StockMovementKind {
   received // on hand +, available +: a GRN delivery or GRN serials
   committed // available −, committed +: an invoice finalized
@@ -486,6 +508,13 @@ enum StockMovementKind {
   returned // on hand +, available +: an invoice cancelled after its delivery note was issued
   adjusted // on hand ±, available ±: a stock adjustment
   imported // on hand +, available +: old-data imports, and the opening stock of Main
+  reserved // reserved + in the source, available −: a stock transfer made, edited up or resubmitted
+  unreserved // reserved − in the source, available +: a stock transfer edited down, rejected or cancelled
+  reservedForInvoice // committed −, reserved + in the source: a transfer line that moves an invoice's stock is made
+  unreservedForInvoice // reserved − in the source, committed +: that line edited down, rejected or cancelled
+  sent // on hand − and reserved − in the source, in transit +: a stock transfer shipment
+  transferReceived // in transit −, on hand + in the destination, available +: a stock transfer receipt
+  receivedForInvoice // in transit −, on hand + in the destination, committed +: a receipt of a line that moves an invoice's stock
 }
 
 // What is physically in each warehouse: one row per product and warehouse that ever held it. Changed only by
@@ -496,6 +525,7 @@ model StockLevel {
   warehouseId Int
   warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   onHand      Int       @default(0) // >= 0 (StockLevel_onHand_check)
+  reserved    Int       @default(0) // on stock transfers from here, not yet sent; 0 <= reserved <= onHand (StockLevel_reserved_check)
   creator     User?     @relation("StockLevelCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy   String?
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
@@ -517,12 +547,13 @@ enum SerialItemStatus {
   sold // on a finalized invoice
   usedForRepair // used as a repair part
   removed // taken out by a stock adjustment
+  inTransit // sent on a stock transfer, not yet received (in no warehouse)
 }
 
 // One physical unit: its current state. SerialItemMovement is its history.
 // Hand-written SQL (20261112120000_serial_items): unique index "SerialItem_serialNumber_key" on upper(serialNumber)
 // where not deleted (a serial is unique across all products, ignoring case), CHECK "SerialItem_invoice_check"
-// (invoiceId set iff sold).
+// (sold has its invoice; in transit may keep it, when the transfer moves that invoice's stock; nothing else has one).
 model SerialItem {
   id                          Int                        @id @default(autoincrement())
   productId                   String
@@ -534,11 +565,12 @@ model SerialItem {
   warehouse                   Warehouse?                 @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   goodsReceivedNoteDeliveryId Int? // the GRN delivery it arrived on; NULL = stock adjustment or imported
   goodsReceivedNoteDelivery   GoodsReceivedNoteDelivery? @relation(fields: [goodsReceivedNoteDeliveryId], references: [id], onDelete: Restrict)
-  invoiceId                   Int? // the finalized invoice it is sold on (status sold)
+  invoiceId                   Int? // the finalized invoice it is sold on (status sold, or inTransit on that invoice's transfer line)
   invoice                     Invoice?                   @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   accessories                 SerialItemAccessory[]
   movements                   SerialItemMovement[]
   invoicePicks                InvoiceSerialItem[]
+  transfers                   StockTransferSerialItem[]
   quotations                  Quotation[]                @relation("QuotationOldSerialItem") // service and warranty quotations about it
   claimInvoices               Invoice[]                  @relation("InvoiceOldSerialItem") // service and warranty invoices about it
   creator                     User?                      @relation("SerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -567,6 +599,8 @@ model SerialItemMovement {
   goodsReceivedNoteDelivery   GoodsReceivedNoteDelivery? @relation(fields: [goodsReceivedNoteDeliveryId], references: [id], onDelete: Restrict)
   invoiceId                   Int?
   invoice                     Invoice?                   @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  stockTransferId             Int? // the stock transfer that sent or received it
+  stockTransfer               StockTransfer?             @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
   remarks                     String? // a stock adjustment's reason, "Serial corrected: A → B", …
   creator                     User?                      @relation("SerialItemMovementCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                   String?
@@ -579,6 +613,7 @@ model SerialItemMovement {
   @@index([serialItemId, createdAt])
   @@index([invoiceId])
   @@index([goodsReceivedNoteDeliveryId])
+  @@index([stockTransferId])
 }
 
 // What can come in a product's box with its own serial: a WiFi module, a data logger, a battery … (Admin list).
@@ -994,6 +1029,7 @@ model Invoice {
   serialItemMovements   SerialItemMovement[]
   serialPicks           InvoiceSerialItem[]
   stockMovements        StockMovement[]
+  stockTransferItems    StockTransferItem[] // transfer lines that move its committed stock
   laterInvoices         Invoice[]             @relation("InvoiceOldInvoice") // service and warranty invoices about it
   laterQuotations       Quotation[]           @relation("QuotationOldInvoice")
   // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its
@@ -1493,4 +1529,200 @@ model GoodsReceivedNoteDeliveryItem {
   @@index([deliveryId])
   @@index([productId])
   @@index([goodsReceivedNoteItemId])
+}
+
+// ─── Stock transfers ──────────────────────────────────────────────────────────
+// docs/plans/warehouses.md §5.4. A transfer moves stock from one warehouse to another, like a purchase order and its
+// GRN: the lines say what is to move; shipments send it (one or more) and receipts take it in (one or more), until
+// everything sent has arrived. Nothing is lost in transit: there is no write-off and no cancel once anything is sent.
+
+// pending (waiting for approval, when Admin → Approvals requires it) → approved (may be sent) | rejected (edit to
+// resubmit). The first shipment makes it inTransit; completed once every line is fully sent and received. cancelled:
+// stopped before anything was sent.
+enum StockTransferStatus {
+  pending
+  approved
+  rejected
+  inTransit
+  completed
+  cancelled
+}
+
+// Making a transfer reserves its lines in the source (they leave available at once); the stock module keeps the
+// figures. Hand-written SQL (20261204190000_stock_transfers): CHECKs StockTransfer_warehouses_check (from <> to) and
+// StockTransfer_cancel_check.
+model StockTransfer {
+  id                  Int                     @id @default(autoincrement())
+  stockTransferNumber String                  @unique // ST26DEC01000001 (modules/numbers)
+  fromWarehouseId     Int
+  fromWarehouse       Warehouse               @relation("StockTransferFrom", fields: [fromWarehouseId], references: [id], onDelete: Restrict)
+  toWarehouseId       Int
+  toWarehouse         Warehouse               @relation("StockTransferTo", fields: [toWarehouseId], references: [id], onDelete: Restrict)
+  status              StockTransferStatus     @default(pending)
+  remarks             String?
+  cancelReason        String?
+  canceller           User?                   @relation("StockTransferCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  cancelledBy         String?
+  cancelledAt         DateTime?               @db.Timestamptz(3)
+  items               StockTransferItem[]
+  shipments           StockTransferShipment[]
+  receipts            StockTransferReceipt[]
+  stockMovements      StockMovement[]
+  serialItemMovements SerialItemMovement[]
+  branchId            Int // the branch of the user who made it; never changes
+  branch              Branch                  @relation("StockTransferBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator             User?                   @relation("StockTransferCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy           String?
+  createdAt           DateTime                @default(now()) @db.Timestamptz(3)
+  modifier            User?                   @relation("StockTransferModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy          String?
+  modifiedAt          DateTime?               @db.Timestamptz(3)
+  isDeleted           Boolean                 @default(false)
+
+  @@index([status, id]) // the list: filtered by status, newest first
+  @@index([createdAt])
+  @@index([fromWarehouseId])
+  @@index([toWarehouseId])
+  @@index([stockTransferNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "StockTransfer_stockTransferNumber_trgm_idx") // searches (`contains`)
+  @@index([branchId])
+}
+
+// One product line. In transit = sentQuantity − receivedQuantity. invoiceId: the line moves that finalized invoice's
+// committed stock (its delivery note not yet issued), so it stays committed to it the whole way. Saving new lines (an
+// edit while pending or rejected) soft-deletes the old ones, as on PurchaseOrderItem. Hand-written SQL: CHECK
+// StockTransferItem_quantities_check (0 <= received <= sent <= quantity, quantity >= 1) and unique index
+// StockTransferItem_line_key on (stockTransferId, productId, invoiceId) where not deleted, NULLs equal.
+model StockTransferItem {
+  id               Int                         @id @default(autoincrement())
+  stockTransferId  Int
+  stockTransfer    StockTransfer               @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
+  lineNo           Int // display order, 1, 2, 3, …
+  productId        String
+  product          Product                     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  quantity         Int // to move
+  sentQuantity     Int                         @default(0) // Σ its shipments
+  receivedQuantity Int                         @default(0) // Σ its receipts
+  invoiceId        Int?
+  invoice          Invoice?                    @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  shipmentItems    StockTransferShipmentItem[]
+  receiptItems     StockTransferReceiptItem[]
+  serialItems      StockTransferSerialItem[]
+  creator          User?                       @relation("StockTransferItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy        String?
+  createdAt        DateTime                    @default(now()) @db.Timestamptz(3)
+  modifier         User?                       @relation("StockTransferItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy       String?
+  modifiedAt       DateTime?                   @db.Timestamptz(3)
+  isDeleted        Boolean                     @default(false)
+
+  @@index([stockTransferId, lineNo])
+  @@index([productId])
+  @@index([invoiceId])
+}
+
+// One shipment sent (e.g. one lorry): its goods leave the source and are in transit. Final once saved.
+model StockTransferShipment {
+  id              Int                         @id @default(autoincrement())
+  stockTransferId Int
+  stockTransfer   StockTransfer               @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
+  shipmentNo      Int // 1, 2, 3, … within the transfer
+  remarks         String?
+  items           StockTransferShipmentItem[]
+  serialItems     StockTransferSerialItem[]   @relation("StockTransferSerialItemSent")
+  creator         User?                       @relation("StockTransferShipmentCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy       String? // who sent it; createdAt is when
+  createdAt       DateTime                    @default(now()) @db.Timestamptz(3)
+  modifier        User?                       @relation("StockTransferShipmentModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy      String?
+  modifiedAt      DateTime?                   @db.Timestamptz(3)
+  isDeleted       Boolean                     @default(false)
+
+  @@unique([stockTransferId, shipmentNo])
+}
+
+// What one shipment sent of a line (more than 0: StockTransferShipmentItem_quantity_check).
+model StockTransferShipmentItem {
+  id                  Int                   @id @default(autoincrement())
+  shipmentId          Int
+  shipment            StockTransferShipment @relation(fields: [shipmentId], references: [id], onDelete: Restrict)
+  stockTransferItemId Int
+  stockTransferItem   StockTransferItem     @relation(fields: [stockTransferItemId], references: [id], onDelete: Restrict)
+  quantity            Int
+  creator             User?                 @relation("StockTransferShipmentItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy           String?
+  createdAt           DateTime              @default(now()) @db.Timestamptz(3)
+  modifier            User?                 @relation("StockTransferShipmentItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy          String?
+  modifiedAt          DateTime?             @db.Timestamptz(3)
+  isDeleted           Boolean               @default(false)
+
+  @@index([shipmentId])
+  @@index([stockTransferItemId])
+}
+
+// One receipt at the destination: goods in transit arrive there. Not tied to one shipment (two may arrive together).
+// Final once saved.
+model StockTransferReceipt {
+  id              Int                        @id @default(autoincrement())
+  stockTransferId Int
+  stockTransfer   StockTransfer              @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
+  receiptNo       Int // 1, 2, 3, … within the transfer
+  remarks         String?
+  items           StockTransferReceiptItem[]
+  serialItems     StockTransferSerialItem[]  @relation("StockTransferSerialItemReceived")
+  creator         User?                      @relation("StockTransferReceiptCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy       String? // who received it; createdAt is when
+  createdAt       DateTime                   @default(now()) @db.Timestamptz(3)
+  modifier        User?                      @relation("StockTransferReceiptModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy      String?
+  modifiedAt      DateTime?                  @db.Timestamptz(3)
+  isDeleted       Boolean                    @default(false)
+
+  @@unique([stockTransferId, receiptNo])
+}
+
+// What one receipt took in of a line (more than 0: StockTransferReceiptItem_quantity_check).
+model StockTransferReceiptItem {
+  id                  Int                  @id @default(autoincrement())
+  receiptId           Int
+  receipt             StockTransferReceipt @relation(fields: [receiptId], references: [id], onDelete: Restrict)
+  stockTransferItemId Int
+  stockTransferItem   StockTransferItem    @relation(fields: [stockTransferItemId], references: [id], onDelete: Restrict)
+  quantity            Int
+  creator             User?                @relation("StockTransferReceiptItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy           String?
+  createdAt           DateTime             @default(now()) @db.Timestamptz(3)
+  modifier            User?                @relation("StockTransferReceiptItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy          String?
+  modifiedAt          DateTime?            @db.Timestamptz(3)
+  isDeleted           Boolean              @default(false)
+
+  @@index([receiptId])
+  @@index([stockTransferItemId])
+}
+
+// Each serial unit on a transfer line: the shipment that sent it and the receipt that took it in (NULL while in
+// transit). A unit travels once per line (@@unique).
+model StockTransferSerialItem {
+  id                  Int                   @id @default(autoincrement())
+  stockTransferItemId Int
+  stockTransferItem   StockTransferItem     @relation(fields: [stockTransferItemId], references: [id], onDelete: Restrict)
+  serialItemId        Int
+  serialItem          SerialItem            @relation(fields: [serialItemId], references: [id], onDelete: Restrict)
+  shipmentId          Int
+  shipment            StockTransferShipment @relation("StockTransferSerialItemSent", fields: [shipmentId], references: [id], onDelete: Restrict)
+  receiptId           Int?
+  receipt             StockTransferReceipt? @relation("StockTransferSerialItemReceived", fields: [receiptId], references: [id], onDelete: Restrict)
+  creator             User?                 @relation("StockTransferSerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy           String?
+  createdAt           DateTime              @default(now()) @db.Timestamptz(3)
+  modifier            User?                 @relation("StockTransferSerialItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy          String?
+  modifiedAt          DateTime?             @db.Timestamptz(3)
+  isDeleted           Boolean               @default(false)
+
+  @@unique([stockTransferItemId, serialItemId])
+  @@index([serialItemId])
+  @@index([shipmentId])
+  @@index([receiptId])
 }
