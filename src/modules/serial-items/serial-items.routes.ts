@@ -18,7 +18,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/",
     {
       schema: { querystring: listSerialItemsQuery, response: { 200: serialItemPage } },
-      config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "SerialItemAccessory", "Accessory", "Product", "Invoice"] },
+      config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "SerialItemAccessory", "Accessory", "Product", "Invoice", "InvoiceSerialItem"] },
     },
     (req) => listSerialItems(req.query),
   )
@@ -30,7 +30,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description: "Serial products whose stock on hand isn't their number of units on hand (in stock, or sold and not yet issued)",
         response: { 200: stockCheck },
       },
-      config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "Product"] },
+      config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "Product", "StockLevel"] },
     },
     () => runStockCheck(),
   )
@@ -55,7 +55,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: serialItemIdParams, response: { 200: serialItem } },
       config: {
         permission: "SERIAL_ITEMS.VIEW",
-        cache: ["SerialItem", "SerialItemAccessory", "SerialItemMovement", "Accessory", "Product", "Invoice", "Customer", "User"],
+        cache: ["SerialItem", "SerialItemAccessory", "SerialItemMovement", "Accessory", "Product", "Invoice", "InvoiceSerialItem", "Customer", "User"],
       },
     },
     (req) => getSerialItem(req.params.id),
