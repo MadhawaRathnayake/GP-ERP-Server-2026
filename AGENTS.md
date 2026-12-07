@@ -207,7 +207,10 @@ stock, branches or numbering follows that plan.
 
 ## Modules not built yet (referenced by quotations and invoices)
 
-Repairs (repair received notes) and Troubleshoots don't exist yet. `Quotation` already has columns for them:
+**They are planned in `docs/plans/after-sales.md`** (repairs and warranty replacements, both repos; read its §0
+first). Until that plan's steps change it, the rest of this section holds.
+
+Repair received notes exist (`modules/repair-received-notes`, step 1: received, Confirm Repair, cancel; the `TECHNICIAN` dropdown; `RN` numbers). Repairs and Troubleshoots don't exist yet, and the quotation's `repairReceiveNoteId` stays free text until step 5 links repair invoices. `Quotation` already has columns for them:
 `repairReceiveNoteId` (service) and `troubleshootId` (warranty). (The old invoice and the old unit of service and warranty
 quotations are links since `20261112150000_reference_links`: `oldInvoiceId` / `oldSerialItemId` with the number copied
 into `oldInvoiceNumber` / `oldSerialNumber` by `quotations.references.ts`; imported quotations have the old-system

@@ -1,0 +1,60 @@
+import type { RepairReceivedNoteStatus } from "#generated/prisma/client.js"
+
+// The rules of a repair received note (docs/plans/after-sales.md §3.1, §5.1), each in one place so the technical team's
+// review (step 16) can change it cheaply. Steps 3 and 5 add repairCreated, repairCompleted and issued.
+
+/** What each action needs the note's status to be. */
+export const STATUSES_FOR = {
+  edit: ["received"],
+  confirm: ["received"],
+  cancel: ["received", "repairConfirmed"],
+} as const satisfies Record<string, readonly RepairReceivedNoteStatus[]>
+
+export type RepairReceivedNoteAction = keyof typeof STATUSES_FOR
+
+/** Whether `action` is allowed on a note in `status`. */
+export const allows = (action: RepairReceivedNoteAction, status: RepairReceivedNoteStatus) =>
+  (STATUSES_FOR[action] as readonly RepairReceivedNoteStatus[]).includes(status)
+
+/** The item is still with the technical team: in a list's window however old, and can't be taken in again meanwhile. */
+export const OPEN_STATUSES: RepairReceivedNoteStatus[] = ["received", "repairConfirmed"]
+
+/** A status in plain words, for messages. */
+export const STATUS_WORDS: Record<RepairReceivedNoteStatus, string> = {
+  received: "received",
+  repairConfirmed: "confirmed for repair",
+  cancelled: "cancelled",
+}
+
+/** Who the item belongs to, and the invoice it was sold on. */
+export interface CustomerFields {
+  isNonGp: boolean
+  customerId: string | null
+  customerName: string | null
+  customerPhone: string | null
+  customerAddress: string | null
+  customerEmail: string | null
+  oldInvoiceId: number | null
+}
+
+/**
+ * Why the customer fields don't fit the kind of item, as { field: message }; empty when they do. A GP item (bought from
+ * Gunda Power) has a customer picked from the customers and nothing typed; a non-GP item (bought elsewhere) has the
+ * customer typed, at least a name and a phone, and no GP invoice. The database's RepairReceivedNote_customer_check holds
+ * the customer part too.
+ */
+export function customerProblems(fields: CustomerFields) {
+  const problems: Partial<Record<keyof CustomerFields, string>> = {}
+  if (fields.isNonGp) {
+    if (fields.customerId !== null) problems.customerId = "A non-GP item's customer is typed, not picked"
+    if (fields.customerName === null) problems.customerName = "Type the customer's name"
+    if (fields.customerPhone === null) problems.customerPhone = "Type the customer's phone number"
+    if (fields.oldInvoiceId !== null) problems.oldInvoiceId = "A non-GP item wasn't sold on a Gunda Power invoice"
+  } else {
+    if (fields.customerId === null) problems.customerId = "Pick the customer"
+    for (const field of ["customerName", "customerPhone", "customerAddress", "customerEmail"] as const) {
+      if (fields[field] !== null) problems[field] = "A GP item's customer is picked from the customers, not typed"
+    }
+  }
+  return problems
+}

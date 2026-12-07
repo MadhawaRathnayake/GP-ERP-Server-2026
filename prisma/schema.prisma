@@ -214,6 +214,13 @@ model User {
   modifiedReceiptItems             StockTransferReceiptItem[]      @relation("StockTransferReceiptItemModifiedBy")
   createdStockTransferSerialItems  StockTransferSerialItem[]       @relation("StockTransferSerialItemCreatedBy")
   modifiedStockTransferSerialItems StockTransferSerialItem[]       @relation("StockTransferSerialItemModifiedBy")
+  receivedRepairReceivedNotes      RepairReceivedNote[]            @relation("RepairReceivedNoteReceivedBy")
+  confirmedRepairReceivedNotes     RepairReceivedNote[]            @relation("RepairReceivedNoteConfirmedBy")
+  cancelledRepairReceivedNotes     RepairReceivedNote[]            @relation("RepairReceivedNoteCancelledBy")
+  createdRepairReceivedNotes       RepairReceivedNote[]            @relation("RepairReceivedNoteCreatedBy")
+  modifiedRepairReceivedNotes      RepairReceivedNote[]            @relation("RepairReceivedNoteModifiedBy")
+  createdRepairReceivedNoteItems   RepairReceivedNoteItem[]        @relation("RepairReceivedNoteItemCreatedBy")
+  modifiedRepairReceivedNoteItems  RepairReceivedNoteItem[]        @relation("RepairReceivedNoteItemModifiedBy")
 
   @@index([roleId])
   @@index([branchId])
@@ -235,6 +242,7 @@ model Branch {
   purchaseOrders       PurchaseOrder[]       @relation("PurchaseOrderBranch")
   goodsReceivedNotes   GoodsReceivedNote[]   @relation("GoodsReceivedNoteBranch")
   stockTransfers       StockTransfer[]       @relation("StockTransferBranch")
+  repairReceivedNotes  RepairReceivedNote[]  @relation("RepairReceivedNoteBranch")
   creator              User?                 @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy            String?
   createdAt            DateTime              @default(now()) @db.Timestamptz(3)
@@ -406,6 +414,7 @@ model Product {
   goodsReceivedNoteItems   GoodsReceivedNoteItem[]
   grnDeliveryItems         GoodsReceivedNoteDeliveryItem[]
   stockTransferItems       StockTransferItem[]
+  repairReceivedNoteItems  RepairReceivedNoteItem[] // items received for repair that are this model
   changedAtMs              BigInt                          @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator                  User?                           @relation("ProductCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                String?
@@ -573,6 +582,7 @@ model SerialItem {
   transfers                   StockTransferSerialItem[]
   quotations                  Quotation[]                @relation("QuotationOldSerialItem") // service and warranty quotations about it
   claimInvoices               Invoice[]                  @relation("InvoiceOldSerialItem") // service and warranty invoices about it
+  repairReceivedNoteItems     RepairReceivedNoteItem[] // the times it was brought in for repair
   creator                     User?                      @relation("SerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                   String?
   createdAt                   DateTime                   @default(now()) @db.Timestamptz(3)
@@ -690,43 +700,44 @@ enum CustomerType {
 // Ids are CUS000001, CUS000002, … (next_customer_id(), hand-written SQL like next_user_id()).
 // Hand-written: unique index "Customer_code_key" on upper(code) where not deleted.
 model Customer {
-  id                    String       @id @default(dbgenerated("next_customer_id()"))
+  id                    String               @id @default(dbgenerated("next_customer_id()"))
   code                  String
   type                  CustomerType
   title                 String?
   name                  String
   email                 String?
-  phones                String[]     @default([])
+  phones                String[]             @default([])
   houseNumber           String?
   street                String?
   city                  String?
   district              String?
   province              String?
-  country               String       @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
+  country               String               @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
   contactPerson         String?
-  contactPhones         String[]     @default([])
+  contactPhones         String[]             @default([])
   vatNumber             String?
   tinNumber             String?
   pvNumber              String?
   seaRegistrationNumber String? // Sri Lanka Sustainable Energy Authority registration, e.g. SLSEA/SBS/00309
   salesPersonId         String?
-  salesPerson           User?        @relation("CustomerSalesPerson", fields: [salesPersonId], references: [id], onDelete: Restrict)
-  isCommissioned        Boolean      @default(false) // gets special offers (large or frequent orders); flagged for sales staff, no price logic
-  isActive              Boolean      @default(true) //last invoice is less than 6months
-  isDormant             Boolean      @default(false) //last invoice is over 18months
-  lastInvoiceDate       DateTime?    @db.Timestamptz(3)
-  totalInvoices         Int          @default(0) // set by the system from invoices, like isActive, isDormant and lastInvoiceDate
+  salesPerson           User?                @relation("CustomerSalesPerson", fields: [salesPersonId], references: [id], onDelete: Restrict)
+  isCommissioned        Boolean              @default(false) // gets special offers (large or frequent orders); flagged for sales staff, no price logic
+  isActive              Boolean              @default(true) //last invoice is less than 6months
+  isDormant             Boolean              @default(false) //last invoice is over 18months
+  lastInvoiceDate       DateTime?            @db.Timestamptz(3)
+  totalInvoices         Int                  @default(0) // set by the system from invoices, like isActive, isDormant and lastInvoiceDate
   notes                 String?
   quotations            Quotation[]
   invoices              Invoice[]
-  changedAtMs           BigInt       @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
-  creator               User?        @relation("CustomerCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  repairReceivedNotes   RepairReceivedNote[]
+  changedAtMs           BigInt               @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
+  creator               User?                @relation("CustomerCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
-  createdAt             DateTime     @default(now()) @db.Timestamptz(3)
-  modifier              User?        @relation("CustomerModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  createdAt             DateTime             @default(now()) @db.Timestamptz(3)
+  modifier              User?                @relation("CustomerModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
   modifiedBy            String?
-  modifiedAt            DateTime?    @db.Timestamptz(3)
-  isDeleted             Boolean      @default(false)
+  modifiedAt            DateTime?            @db.Timestamptz(3)
+  isDeleted             Boolean              @default(false)
 
   @@index([code])
   @@index([name])
@@ -1032,6 +1043,7 @@ model Invoice {
   stockTransferItems    StockTransferItem[] // transfer lines that move its committed stock
   laterInvoices         Invoice[]             @relation("InvoiceOldInvoice") // service and warranty invoices about it
   laterQuotations       Quotation[]           @relation("QuotationOldInvoice")
+  repairReceivedNotes   RepairReceivedNote[]  @relation("RepairReceivedNoteOldInvoice") // items brought in for repair that were sold on it
   // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its
   // stock and units are as the old system left them.
   isImported            Boolean               @default(false)
@@ -1725,4 +1737,94 @@ model StockTransferSerialItem {
   @@index([serialItemId])
   @@index([shipmentId])
   @@index([receiptId])
+}
+
+// ─── After sales (docs/plans/after-sales.md) ───
+
+// received → repairConfirmed (Confirm Repair) → … ; cancelled (with a reason) from received or repairConfirmed. Steps 3
+// and 5 add repairCreated, repairCompleted and issued (Postgres can't drop enum values, so they come when used).
+enum RepairReceivedNoteStatus {
+  received
+  repairConfirmed
+  cancelled
+}
+
+// An item a customer brings in for repair (the old RRN). A GP item's customer is a Customer; a non-GP item's
+// (isNonGp, bought elsewhere) is typed: name and phone, optionally address and email. oldInvoiceId: the invoice the item
+// was sold on, its number copied into oldInvoiceNumber (old-system text without a link on imported notes). The status
+// changes only on the server (after-sales plan D9). Hand-written SQL (20261206090000_repair_received_notes): CHECKs
+// RepairReceivedNote_customer_check, _old_invoice_check, _confirm_check and _cancel_check.
+model RepairReceivedNote {
+  id                       Int                      @id @default(autoincrement())
+  repairReceivedNoteNumber String                   @unique // RN26DEC01000001 (modules/numbers)
+  isNonGp                  Boolean                  @default(false)
+  customerId               String? // GP item
+  customer                 Customer?                @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customerName             String? // non-GP item: typed
+  customerPhone            String?
+  customerAddress          String?
+  customerEmail            String?
+  receivedAt               DateTime                 @db.Timestamptz(3) // when the item came in (the old date and time received)
+  oldInvoiceId             Int?
+  oldInvoice               Invoice?                 @relation("RepairReceivedNoteOldInvoice", fields: [oldInvoiceId], references: [id], onDelete: Restrict)
+  oldInvoiceNumber         String?
+  receivedById             String // the technician who took it in (user dropdown TECHNICIAN)
+  receivedBy               User                     @relation("RepairReceivedNoteReceivedBy", fields: [receivedById], references: [id], onDelete: Restrict)
+  initialObservations      String?
+  status                   RepairReceivedNoteStatus @default(received)
+  confirmer                User?                    @relation("RepairReceivedNoteConfirmedBy", fields: [confirmedBy], references: [id], onDelete: Restrict)
+  confirmedBy              String?
+  confirmedAt              DateTime?                @db.Timestamptz(3)
+  cancelReason             String?
+  canceller                User?                    @relation("RepairReceivedNoteCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  cancelledBy              String?
+  cancelledAt              DateTime?                @db.Timestamptz(3)
+  items                    RepairReceivedNoteItem[]
+  branchId                 Int // the branch of the user who made it; never changes
+  branch                   Branch                   @relation("RepairReceivedNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator                  User?                    @relation("RepairReceivedNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy                String?
+  createdAt                DateTime                 @default(now()) @db.Timestamptz(3)
+  modifier                 User?                    @relation("RepairReceivedNoteModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy               String?
+  modifiedAt               DateTime?                @db.Timestamptz(3)
+  isDeleted                Boolean                  @default(false)
+
+  @@index([status, id]) // the list: filtered by status, newest first
+  @@index([createdAt])
+  @@index([customerId])
+  @@index([oldInvoiceId])
+  @@index([receivedById])
+  @@index([repairReceivedNoteNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "RepairReceivedNote_repairReceivedNoteNumber_trgm_idx") // searches (`contains`)
+  @@index([branchId])
+}
+
+// One item received. productId: the GP model, when it is one (model and category are then copied from it); else model
+// is typed. serialItemId: the unit, when the serial is one the system knows (serialNumber is always the text). Saving new
+// items (an edit while received) soft-deletes the old ones, as on StockTransferItem. Hand-written SQL: CHECK
+// RepairReceivedNoteItem_text_check (model not blank; a unit link has its serial).
+model RepairReceivedNoteItem {
+  id                   Int                @id @default(autoincrement())
+  repairReceivedNoteId Int
+  repairReceivedNote   RepairReceivedNote @relation(fields: [repairReceivedNoteId], references: [id], onDelete: Restrict)
+  lineNo               Int // display order, 1, 2, 3, …
+  productId            String?
+  product              Product?           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  model                String
+  category             String?
+  serialItemId         Int?
+  serialItem           SerialItem?        @relation(fields: [serialItemId], references: [id], onDelete: Restrict)
+  serialNumber         String?
+  accessoriesReceived  String? // what came with it, typed (charger, cables, …)
+  creator              User?              @relation("RepairReceivedNoteItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy            String?
+  createdAt            DateTime           @default(now()) @db.Timestamptz(3)
+  modifier             User?              @relation("RepairReceivedNoteItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy           String?
+  modifiedAt           DateTime?          @db.Timestamptz(3)
+  isDeleted            Boolean            @default(false)
+
+  @@index([repairReceivedNoteId, lineNo])
+  @@index([productId])
+  @@index([serialItemId])
 }

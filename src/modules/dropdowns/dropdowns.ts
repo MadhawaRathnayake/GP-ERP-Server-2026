@@ -4,6 +4,7 @@ export const USER_DROPDOWNS = {
   SALES_MANAGER: "Sales manager on quotations",
   ITEM_VERIFIER: "Item verifier on delivery notes",
   ITEM_ISSUER: "Item issuer on delivery notes",
+  TECHNICIAN: "Technician on repair received notes",
 } as const satisfies Record<string, string>
 
 export type UserDropdownCode = keyof typeof USER_DROPDOWNS

@@ -21,7 +21,7 @@ For how to add an API, permissions, caching and errors, see the [README](README.
  │  products · categories · accessories · serial-items · stock · customers · suppliers · countries    │
  │  · quotations · invoices · delivery-notes · internal-requisitions · purchase-orders                │
  │  · goods-received-notes · approvals · dropdowns · settings · branches · users · roles · auth       │
- │  · warehouses · stock-transfers · permissions · health                                             │
+ │  · warehouses · stock-transfers · repair-received-notes · permissions · health                     │
  │  services hold the business rules and know nothing about HTTP, cookies or who called them          │
  └─────────────────┬──────────────────────────────────────────────────────┬───────────────────────────┘
                    ▼                                                      ▼

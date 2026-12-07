@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest"
+import { createRepairReceivedNoteBody, updateRepairReceivedNoteBody } from "./repair-received-notes.schema.js"
+import { allows, customerProblems, type CustomerFields } from "./repair-received-notes.rules.js"
+
+const gp: CustomerFields = {
+  isNonGp: false,
+  customerId: "CUST000001",
+  customerName: null,
+  customerPhone: null,
+  customerAddress: null,
+  customerEmail: null,
+  oldInvoiceId: 12,
+}
+const nonGp: CustomerFields = { ...gp, isNonGp: true, customerId: null, customerName: "Nimal", customerPhone: "0771234567", oldInvoiceId: null }
+
+describe("allows", () => {
+  it("edits and confirms only a received note", () => {
+    expect(allows("edit", "received")).toBe(true)
+    expect(allows("edit", "repairConfirmed")).toBe(false)
+    expect(allows("confirm", "received")).toBe(true)
+    expect(allows("confirm", "repairConfirmed")).toBe(false)
+    expect(allows("confirm", "cancelled")).toBe(false)
+  })
+
+  it("cancels until the repair is made, but not twice", () => {
+    expect(allows("cancel", "received")).toBe(true)
+    expect(allows("cancel", "repairConfirmed")).toBe(true)
+    expect(allows("cancel", "cancelled")).toBe(false)
+  })
+})
+
+describe("customerProblems", () => {
+  it("takes a GP item's customer from the customers, with its invoice", () => {
+    expect(customerProblems(gp)).toEqual({})
+    expect(customerProblems({ ...gp, customerId: null, customerPhone: "0771234567" })).toEqual({
+      customerId: "Pick the customer",
+      customerPhone: "A GP item's customer is picked from the customers, not typed",
+    })
+  })
+
+  it("types a non-GP item's customer, at least a name and a phone, and has no GP invoice", () => {
+    expect(customerProblems(nonGp)).toEqual({})
+    expect(customerProblems({ ...nonGp, customerAddress: "Kandy", customerEmail: "n@example.com" })).toEqual({})
+    expect(customerProblems({ ...nonGp, customerId: "CUST000001", customerName: null, customerPhone: null, oldInvoiceId: 12 })).toEqual({
+      customerId: "A non-GP item's customer is typed, not picked",
+      customerName: "Type the customer's name",
+      customerPhone: "Type the customer's phone number",
+      oldInvoiceId: "A non-GP item wasn't sold on a Gunda Power invoice",
+    })
+  })
+})
+
+describe("createRepairReceivedNoteBody", () => {
+  const body = { customerId: "CUST000001", receivedById: "USER00002", items: [{ model: "Inverter 5kW" }] }
+
+  it("defaults to a GP item received now, with nothing typed", () => {
+    expect(createRepairReceivedNoteBody.parse(body)).toEqual({
+      ...body,
+      isNonGp: false,
+      customerName: null,
+      customerPhone: null,
+      customerAddress: null,
+      customerEmail: null,
+      oldInvoiceId: null,
+      initialObservations: null,
+      items: [{ productId: null, model: "Inverter 5kW", category: null, serialNumber: null, accessoriesReceived: null }],
+    })
+  })
+
+  it("puts the customer rules on their fields", () => {
+    const result = createRepairReceivedNoteBody.safeParse({ ...body, isNonGp: true })
+    expect(result.error?.issues.map((issue) => issue.path.join("."))).toEqual(["customerId", "customerName", "customerPhone"])
+  })
+
+  it("needs an item, with a product or a model, and each serial once", () => {
+    expect(createRepairReceivedNoteBody.safeParse({ ...body, items: [] }).success).toBe(false)
+    expect(createRepairReceivedNoteBody.safeParse({ ...body, items: [{ serialNumber: "SN1" }] }).error?.issues[0]?.path).toEqual(["items", 0, "model"])
+    const twice = createRepairReceivedNoteBody.safeParse({ ...body, items: [{ model: "A", serialNumber: "sn1" }, { model: "B", serialNumber: "SN1" }] })
+    expect(twice.error?.issues[0]?.message).toBe("Each serial number once")
+  })
+
+  it("reads the time received with its offset", () => {
+    const parsed = createRepairReceivedNoteBody.parse({ ...body, receivedAt: "2026-12-06T09:30:00+05:30" })
+    expect(parsed.receivedAt).toEqual(new Date("2026-12-06T04:00:00.000Z"))
+    expect(createRepairReceivedNoteBody.safeParse({ ...body, receivedAt: "2026-12-06" }).success).toBe(false)
+  })
+})
+
+describe("updateRepairReceivedNoteBody", () => {
+  it("changes only what is sent (no defaults)", () => {
+    expect(updateRepairReceivedNoteBody.parse({ initialObservations: "No display" })).toEqual({ initialObservations: "No display" })
+  })
+})

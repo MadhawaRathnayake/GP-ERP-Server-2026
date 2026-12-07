@@ -9,6 +9,7 @@ import { watchDeliveryNoteChanges } from "#modules/delivery-notes/delivery-notes
 import { watchInternalRequisitionChanges } from "#modules/internal-requisitions/internal-requisitions.events.js"
 import { watchPurchaseOrderChanges } from "#modules/purchase-orders/purchase-orders.events.js"
 import { watchStockTransferChanges } from "#modules/stock-transfers/stock-transfers.events.js"
+import { watchRepairReceivedNoteChanges } from "#modules/repair-received-notes/repair-received-notes.events.js"
 import { watchGoodsReceivedNoteChanges } from "#modules/goods-received-notes/goods-received-notes.events.js"
 import { watchCustomerChanges } from "#modules/customers/customers.events.js"
 import { watchSupplierChanges } from "#modules/suppliers/suppliers.events.js"
@@ -39,6 +40,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   const stopPurchaseOrders = await watchPurchaseOrderChanges((id) => send("purchaseOrder", { id }, "PURCHASE_ORDERS.VIEW"))
   const stopGoodsReceivedNotes = await watchGoodsReceivedNoteChanges((id) => send("goodsReceivedNote", { id }, "GOODS_RECEIVED_NOTES.VIEW"))
   const stopStockTransfers = await watchStockTransferChanges((id) => send("stockTransfer", { id }, "STOCK_TRANSFERS.VIEW"))
+  const stopRepairReceivedNotes = await watchRepairReceivedNoteChanges((id) => send("repairReceivedNote", { id }, "REPAIR_RECEIVED_NOTES.VIEW"))
   const stopCustomers = await watchCustomerChanges((id) => send("customer", { id }, "CUSTOMERS.VIEW"))
   const stopSuppliers = await watchSupplierChanges((id) => send("supplier", { id }, "SUPPLIERS.VIEW"))
   const stopProducts = await watchProductChanges((id) => send("product", { id }, "PRODUCTS.VIEW"))
@@ -53,6 +55,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     stopCustomers()
     stopGoodsReceivedNotes()
     stopStockTransfers()
+    stopRepairReceivedNotes()
     stopPurchaseOrders()
     stopInternalRequisitions()
     stopDeliveryNotes()
@@ -72,6 +75,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "- `purchaseOrder` (PURCHASE_ORDERS.VIEW): `{ id }` of a purchase order that was created or changed; reload it with `GET /api/v1/purchase-orders/by-ids`.",
           "- `goodsReceivedNote` (GOODS_RECEIVED_NOTES.VIEW): `{ id }` of a GRN that was created or changed; reload it with `GET /api/v1/goods-received-notes/by-ids`.",
           "- `stockTransfer` (STOCK_TRANSFERS.VIEW): `{ id }` of a stock transfer that was created or changed (or got a shipment or receipt); reload it with `GET /api/v1/stock-transfers/by-ids`.",
+          "- `repairReceivedNote` (REPAIR_RECEIVED_NOTES.VIEW): `{ id }` of a repair received note that was created or changed; reload it with `GET /api/v1/repair-received-notes/by-ids`.",
           "- `customer` (CUSTOMERS.VIEW): `{ id }` of a customer that was created, changed or deleted; reload it with `GET /api/v1/customers/by-ids`.",
           "- `supplier` (SUPPLIERS.VIEW): `{ id }` of a supplier that was created, changed or deleted; reload it with `GET /api/v1/suppliers/by-ids`.",
           "- `product` (PRODUCTS.VIEW): `{ id }` of a product that was created, changed or deleted (not stock alone: see `stock`); reload it with `GET /api/v1/products/by-ids`.",

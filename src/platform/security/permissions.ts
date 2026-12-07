@@ -140,6 +140,13 @@ export const PERMISSIONS = {
     SEND: "Send a shipment of a stock transfer (its goods leave the warehouse and are in transit)",
     RECEIVE: "Receive goods of a stock transfer in the warehouse it goes to",
   },
+  REPAIR_RECEIVED_NOTES: {
+    VIEW: "View repair received notes (items brought in for repair)",
+    CREATE: "Create repair received notes",
+    EDIT: "Edit repair received notes while the item is received (not yet confirmed for repair)",
+    CONFIRM: "Confirm repair on received items (Confirm Repair)",
+    CANCEL: "Cancel repair received notes before the repair is made, with a reason",
+  },
   PURCHASE_OVERVIEW: {
     VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",
   },

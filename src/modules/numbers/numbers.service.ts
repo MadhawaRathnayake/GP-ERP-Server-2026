@@ -15,6 +15,7 @@ export type DocumentType =
   | "PO" // purchase order
   | "GR" // goods received note
   | "ST" // stock transfer
+  | "RN" // repair received note
 
 const DRAFT_SUFFIX = "-draft"
 

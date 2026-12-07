@@ -1,0 +1,139 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import type { App } from "#app.js"
+import { db } from "#core/db.js"
+import {
+  cleanupTestUsers,
+  keepUserDropdown,
+  mainBranchId,
+  mainWarehouseId,
+  pickDropdownUsers,
+  signIn,
+  startApp,
+  type TestUser,
+} from "#test/helpers.js"
+
+// Uses ERP-DB like every integration test, and uses up this month's repair received note numbers. It changes the
+// TECHNICIAN dropdown; afterAll puts it back.
+
+let app: App
+let user: TestUser // every repair received note permission, and a technician
+let viewer: TestUser // can only view; not a technician
+let branchId: number
+let productId: string // serial-tracked
+let customerId: string
+let unitId: number
+let restoreTechnicians: () => Promise<void>
+const noteIds: number[] = []
+const stamp = Date.now()
+const serial = `TEST-RN-${stamp}`
+const accessorySerial = `TEST-RN-${stamp}-ACC`
+
+beforeAll(async () => {
+  app = await startApp()
+  user = await signIn(app, [
+    "REPAIR_RECEIVED_NOTES.VIEW",
+    "REPAIR_RECEIVED_NOTES.CREATE",
+    "REPAIR_RECEIVED_NOTES.EDIT",
+    "REPAIR_RECEIVED_NOTES.CONFIRM",
+    "REPAIR_RECEIVED_NOTES.CANCEL",
+  ])
+  viewer = await signIn(app, ["REPAIR_RECEIVED_NOTES.VIEW"])
+  branchId = await mainBranchId()
+  restoreTechnicians = await keepUserDropdown("TECHNICIAN")
+  await pickDropdownUsers("TECHNICIAN", [user.id])
+
+  const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
+  productId = (await db.product.create({ data: { sku: `TEST-${stamp}`, title: `Repair test ${stamp}`, categoryId, warrantyMonths: 12, trackingType: "serial", price: 100 } })).id
+  unitId = (await db.serialItem.create({ data: { productId, serialNumber: serial, warehouseId: await mainWarehouseId() } })).id
+  const accessoryId = (await db.accessory.create({ data: { name: `TEST-${stamp}` } })).id
+  await db.serialItemAccessory.create({ data: { serialItemId: unitId, accessoryId, serialNumber: accessorySerial } })
+  customerId = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })).id
+})
+
+afterAll(async () => {
+  await db.repairReceivedNoteItem.deleteMany({ where: { repairReceivedNoteId: { in: noteIds } } })
+  await db.repairReceivedNote.deleteMany({ where: { id: { in: noteIds } } })
+  await db.serialItemAccessory.deleteMany({ where: { serialItemId: unitId } })
+  await db.accessory.deleteMany({ where: { name: `TEST-${stamp}` } })
+  await db.serialItem.deleteMany({ where: { id: unitId } })
+  await db.product.deleteMany({ where: { id: productId } })
+  await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
+  await db.customer.deleteMany({ where: { id: customerId } })
+  await restoreTechnicians()
+  await cleanupTestUsers()
+  await app.close()
+})
+
+const call = (method: "GET" | "POST" | "PATCH", url: string, payload?: object, who = user) =>
+  app.inject({ method, url: `/api/v1/repair-received-notes${url}`, headers: { cookie: who.cookie }, ...(payload && { payload }) })
+
+async function create(body: object, who = user) {
+  const res = await call("POST", "", { receivedById: user.id, ...body }, who)
+  if (res.statusCode === 201) noteIds.push(res.json().id)
+  return res
+}
+
+describe("a repair received note's life", () => {
+  let id: number
+
+  it("looks up a known serial, by an accessory's serial too", async () => {
+    const res = await call("GET", `/serial-lookup?serialNumber=${accessorySerial.toLowerCase()}`)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ id: unitId, serialNumber: serial, product: { id: productId }, invoice: null, warrantyEndsAt: null })
+    expect((await call("GET", "/serial-lookup?serialNumber=NOT-A-UNIT-123")).statusCode).toBe(404)
+  })
+
+  it("saves a GP item as received, linking the unit and taking its product", async () => {
+    const res = await create({ customerId, items: [{ serialNumber: serial.toLowerCase(), accessoriesReceived: "Charger" }] })
+    expect(res.statusCode).toBe(201)
+    expect(res.json()).toMatchObject({
+      repairReceivedNoteNumber: expect.stringMatching(/^RN\d{2}[A-Z]{3}\d{2}\d{6}$/),
+      status: "received",
+      isNonGp: false,
+      customer: { id: customerId },
+      receivedBy: { id: user.id },
+      branchId,
+      items: [{ lineNo: 1, productId, model: `Repair test ${stamp}`, category: `TEST-${stamp}`, serialNumber: serial, serialItemId: unitId, accessoriesReceived: "Charger" }],
+    })
+    id = res.json().id
+  })
+
+  it("refuses the same unit on a second open note", async () => {
+    const res = await create({ customerId, items: [{ serialNumber: serial }] })
+    expect(res.json().error.code).toBe("ITEM_ALREADY_IN_REPAIR")
+  })
+
+  it("refuses a non-technician, a wrong customer kind, a time in the future, and a viewer", async () => {
+    expect((await create({ customerId, receivedById: viewer.id, items: [{ model: "X" }] })).statusCode).toBe(400)
+    expect((await create({ isNonGp: true, customerId, items: [{ model: "X" }] })).statusCode).toBe(400)
+    expect((await create({ customerId, receivedAt: "2099-01-01T00:00:00Z", items: [{ model: "X" }] })).statusCode).toBe(400)
+    expect((await create({ customerId, items: [{ model: "X" }] }, viewer)).statusCode).toBe(403)
+  })
+
+  it("edits a received note; switching to non-GP needs the typed customer", async () => {
+    expect((await call("PATCH", `/${id}`, { isNonGp: true, customerId: null })).statusCode).toBe(400)
+    const res = await call("PATCH", `/${id}`, { isNonGp: true, customerId: null, customerName: "Nimal", customerPhone: "0771234567", initialObservations: "No display" })
+    expect(res.json()).toMatchObject({ isNonGp: true, customerId: null, customerName: "Nimal", initialObservations: "No display", items: [{ serialItemId: unitId }] })
+  })
+
+  it("confirms the repair once, and then can't be edited", async () => {
+    const res = await call("POST", `/${id}/confirm`)
+    expect(res.json()).toMatchObject({ status: "repairConfirmed", confirmer: { id: user.id } })
+    expect((await call("POST", `/${id}/confirm`)).json().error.code).toBe("REPAIR_RECEIVED_NOTE_STATUS")
+    expect((await call("PATCH", `/${id}`, { initialObservations: "Later" })).json().error.code).toBe("REPAIR_RECEIVED_NOTE_STATUS")
+  })
+
+  it("is found in its list window and by a search", async () => {
+    const window = await call("GET", "/?since=2099-01-01&limit=100")
+    expect(window.json().data.map((row: { id: number }) => row.id)).toContain(id)
+    const found = await call("GET", `/?q=${serial}`)
+    expect(found.json().data).toMatchObject([{ id, items: [{ serialNumber: serial }] }])
+  })
+
+  it("cancels with a reason, which frees the unit for another note", async () => {
+    const res = await call("POST", `/${id}/cancel`, { reason: "Customer took it back" })
+    expect(res.json()).toMatchObject({ status: "cancelled", cancelReason: "Customer took it back", canceller: { id: user.id } })
+    expect((await call("POST", `/${id}/cancel`, { reason: "Again" })).json().error.code).toBe("REPAIR_RECEIVED_NOTE_STATUS")
+    expect((await create({ customerId, items: [{ serialNumber: serial }] })).statusCode).toBe(201)
+  })
+})

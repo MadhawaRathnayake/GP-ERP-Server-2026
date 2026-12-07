@@ -1,0 +1,196 @@
+import { z } from "zod"
+import { pageQuery, pageResult } from "#http/pagination.js"
+import {
+  dateOnly,
+  documentListLimit,
+  onlySearchesAbove100,
+  referenceLink,
+  searchText,
+} from "#modules/quotations/quotations.schema.js"
+import { serialItemStatus, serialNumberText } from "#modules/serial-items/serial-items.schema.js"
+import { customerProblems, type CustomerFields } from "./repair-received-notes.rules.js"
+
+const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
+const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
+const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
+// Integer ids: anything above 2^31 − 1 can't exist (and would fail in Prisma, not 404).
+const intId = z.coerce.number().int().positive().max(2147483647)
+const text = (max: number) => z.string().trim().min(1).max(max)
+
+/** A moment with its offset, e.g. 2026-12-06T09:30:00+05:30. */
+const dateTime = z
+  .codec(z.iso.datetime({ offset: true }), z.date(), {
+    decode: (moment) => new Date(moment),
+    encode: (date) => date.toISOString(),
+  })
+  .meta({ type: "string", format: "date-time", example: "2026-12-06T09:30:00+05:30" })
+
+export const repairReceivedNoteIdParams = z.object({ id: intId })
+
+export const repairReceivedNoteStatus = z
+  .enum(["received", "repairConfirmed", "cancelled"])
+  .describe("received → repairConfirmed (Confirm Repair); cancelled, with a reason, from either")
+
+const person = z.object({ id: z.string(), name: z.string() })
+
+/** A unit the system knows: what it is, the invoice it was sold on, and its warranty. */
+export const serialUnit = z.object({
+  id: z.number().int(),
+  serialNumber: z.string(),
+  status: serialItemStatus,
+  product: z.object({ id: z.string(), sku: z.string(), title: z.string() }),
+  invoice: z
+    .object({
+      id: z.number().int(),
+      invoiceNumber: z.string().nullable(),
+      customer: z.object({ id: z.string(), code: z.string(), name: z.string() }),
+    })
+    .nullable()
+    .describe("The invoice it was sold on; null when it hasn't been sold"),
+  warrantyEndsAt: dateOnly.nullable().describe("Its invoice line's warranty end; null when not sold or without warranty"),
+})
+
+export const repairReceivedNoteItem = z.object({
+  id: z.number().int(),
+  lineNo: z.number().int(),
+  productId: z.string().nullable().describe("The GP model, when it is one"),
+  product: z.object({ sku: z.string(), title: z.string() }).nullable(),
+  model: z.string(),
+  category: z.string().nullable(),
+  serialNumber: z.string().nullable(),
+  serialItemId: z.number().int().nullable().describe("Set when the serial is a unit the system knows"),
+  serialItem: serialUnit.nullable(),
+  accessoriesReceived: z.string().nullable(),
+})
+
+// A list row: the note with its items' model and serial.
+export const repairReceivedNoteSummary = z.object({
+  id: z.number().int(),
+  repairReceivedNoteNumber: z.string().describe("RN26DEC01000001"),
+  isNonGp: z.boolean().describe("Bought elsewhere: the customer is typed, not picked"),
+  customerId: z.string().nullable(),
+  customer: z.object({ id: z.string(), code: z.string(), name: z.string() }).nullable(),
+  customerName: z.string().nullable().describe("Non-GP: typed"),
+  customerPhone: z.string().nullable(),
+  customerAddress: z.string().nullable(),
+  customerEmail: z.string().nullable(),
+  receivedAt: z.date(),
+  oldInvoiceId: z.number().int().nullable().describe("The invoice the item was sold on"),
+  oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported notes"),
+  receivedById: z.string(),
+  receivedBy: person.describe("The technician who took it in"),
+  initialObservations: z.string().nullable(),
+  status: repairReceivedNoteStatus,
+  items: z.array(z.object({ model: z.string(), serialNumber: z.string().nullable() })),
+  confirmedBy: z.string().nullable(),
+  confirmedAt: z.date().nullable(),
+  cancelReason: z.string().nullable(),
+  cancelledBy: z.string().nullable(),
+  cancelledAt: z.date().nullable(),
+  branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
+  createdBy: z.string().nullable(),
+  creator: person.nullable(),
+  createdAt: z.date(),
+  modifiedBy: z.string().nullable(),
+  modifiedAt: z.date().nullable(),
+  isDeleted: z.boolean(),
+})
+
+export const repairReceivedNote = repairReceivedNoteSummary.extend({
+  items: z.array(repairReceivedNoteItem),
+  confirmer: person.nullable(),
+  canceller: person.nullable(),
+})
+
+export const repairReceivedNotePage = pageResult(repairReceivedNoteSummary)
+
+export const repairReceivedNoteSummaryList = z.array(repairReceivedNoteSummary)
+
+export const repairReceivedNoteIdsQuery = z.object({
+  ids: z
+    .string()
+    .regex(/^[1-9]\d*(,[1-9]\d*)*$/, "Comma-separated repair received note ids")
+    .transform((list) => [...new Set(list.split(",").map(Number))])
+    .pipe(z.array(z.number().int().max(2147483647)).max(100))
+    .describe("Comma-separated repair received note ids, at most 100"),
+})
+
+export const listRepairReceivedNotesQuery = pageQuery
+  .extend({
+    limit: documentListLimit,
+    q: searchText
+      .optional()
+      .describe("Every word (3+ characters) must match part of the note number, the customer's code or name, or an item's model or serial"),
+    since: dateOnly
+      .optional()
+      .describe("Created on or after this day (UTC), plus every older one still open (received, confirmed for repair): a list's usual window"),
+    status: repairReceivedNoteStatus.optional(),
+  })
+  .refine(...onlySearchesAbove100)
+
+export const serialLookupQuery = z.object({ serialNumber: serialNumberText.describe("A unit's serial, or one of its accessories'") })
+
+export const repairReceivedNoteItemInput = z
+  .object({
+    productId: productId.nullable().default(null).describe("The GP model; its title and category are copied into model and category"),
+    model: text(200).nullable().default(null).describe("Typed when the item isn't a GP model; ignored when productId is set"),
+    category: text(100).nullable().default(null).describe("Typed when the item isn't a GP model; ignored when productId is set"),
+    serialNumber: serialNumberText
+      .nullable()
+      .default(null)
+      .describe("A unit the system knows is linked (and sets the product); any other is kept as typed"),
+    accessoriesReceived: text(1000).nullable().default(null),
+  })
+  .refine((item) => item.productId !== null || item.model !== null, { message: "Pick the product or type the model", path: ["model"] })
+
+const repairReceivedNoteFields = z.object({
+  isNonGp: z.boolean().describe("Bought elsewhere: type the customer instead of picking one"),
+  customerId: customerId.nullable().describe("GP item: the customer"),
+  customerName: text(200).nullable().describe("Non-GP item: required"),
+  customerPhone: text(50).nullable().describe("Non-GP item: required"),
+  customerAddress: text(500).nullable(),
+  customerEmail: z.string().trim().toLowerCase().pipe(z.email()).nullable(),
+  receivedAt: dateTime.describe("When the item came in; not in the future"),
+  oldInvoiceId: referenceLink("Id of the finalized invoice the item was sold on; GP items only"),
+  receivedById: userId.describe("The technician who took it in: one of GET /repair-received-notes/technicians"),
+  initialObservations: text(5000).nullable(),
+  items: z
+    .array(repairReceivedNoteItemInput)
+    .min(1, "Add the item received")
+    .max(50)
+    .refine((items) => {
+      const serials = items.flatMap((item) => (item.serialNumber === null ? [] : [item.serialNumber.toUpperCase()]))
+      return new Set(serials).size === serials.length
+    }, "Each serial number once")
+    .describe("In display order. On update, replaces every item"),
+})
+
+/** Adds the customer rules' problems (repair-received-notes.rules.ts) as issues on their fields. */
+function checkCustomer(fields: CustomerFields, ctx: z.RefinementCtx) {
+  for (const [path, message] of Object.entries(customerProblems(fields))) ctx.addIssue({ code: "custom", message, path: [path] })
+}
+
+export const createRepairReceivedNoteBody = repairReceivedNoteFields
+  .extend({
+    isNonGp: repairReceivedNoteFields.shape.isNonGp.default(false),
+    customerId: repairReceivedNoteFields.shape.customerId.default(null),
+    customerName: repairReceivedNoteFields.shape.customerName.default(null),
+    customerPhone: repairReceivedNoteFields.shape.customerPhone.default(null),
+    customerAddress: repairReceivedNoteFields.shape.customerAddress.default(null),
+    customerEmail: repairReceivedNoteFields.shape.customerEmail.default(null),
+    receivedAt: repairReceivedNoteFields.shape.receivedAt.optional().describe("When the item came in; now when left out"),
+    oldInvoiceId: repairReceivedNoteFields.shape.oldInvoiceId.default(null),
+    initialObservations: repairReceivedNoteFields.shape.initialObservations.default(null),
+  })
+  .superRefine(checkCustomer)
+
+// Received only. From the fields without defaults (see the pitfall in AGENTS.md); the customer rules are checked by the
+// service against the saved note.
+export const updateRepairReceivedNoteBody = repairReceivedNoteFields.partial()
+
+export const cancelRepairReceivedNoteBody = z.object({ reason: text(500).describe("Why it is cancelled") })
+
+export type ListRepairReceivedNotesQuery = z.infer<typeof listRepairReceivedNotesQuery>
+export type RepairReceivedNoteItemInput = z.infer<typeof repairReceivedNoteItemInput>
+export type CreateRepairReceivedNoteBody = z.infer<typeof createRepairReceivedNoteBody>
+export type UpdateRepairReceivedNoteBody = z.infer<typeof updateRepairReceivedNoteBody>
