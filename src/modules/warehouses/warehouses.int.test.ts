@@ -34,7 +34,13 @@ describe("warehouses", () => {
   it("creates a warehouse", async () => {
     const res = await create({ name: name("a") })
     expect(res.statusCode).toBe(201)
-    expect(res.json()).toMatchObject({ createdBy: admin.id, isDeleted: false })
+    expect(res.json()).toMatchObject({ createdBy: admin.id, isDeleted: false, separateVerifierAndIssuer: true })
+  })
+
+  it("turns the separate verifier and issuer rule off and on", async () => {
+    const created = (await create({ name: name("small"), separateVerifierAndIssuer: false })).json()
+    expect(created.separateVerifierAndIssuer).toBe(false)
+    expect((await update(created.id, { separateVerifierAndIssuer: true })).json().separateVerifierAndIssuer).toBe(true)
   })
 
   it("needs WAREHOUSES.CREATE to create", async () => {

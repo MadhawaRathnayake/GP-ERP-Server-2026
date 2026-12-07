@@ -27,8 +27,9 @@ export class UnitsNotInWarehouseError extends AppError {
   }
 }
 
+/** Only where the note's warehouse says so (Warehouse.separateVerifierAndIssuer, Admin → Warehouses). */
 export class SameVerifierAndIssuerError extends AppError {
-  constructor() {
-    super(409, "SAME_VERIFIER_AND_ISSUER", "The item issuer can't be the same user as the item verifier")
+  constructor(warehouseName: string) {
+    super(409, "SAME_VERIFIER_AND_ISSUER", `In ${warehouseName}, the item issuer can't be the same user as the item verifier`)
   }
 }

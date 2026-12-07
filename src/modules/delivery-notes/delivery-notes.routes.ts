@@ -99,7 +99,8 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         response: { 200: deliveryNote },
         description:
           "Adds the item issuer and issues the note: the invoice's goods and units leave the note's warehouse. 409 " +
-          "`DELIVERY_NOTE_NOT_DRAFT`, `ITEM_VERIFIER_REQUIRED`, `DELIVERY_NOTE_WAREHOUSE_REQUIRED`, `SAME_VERIFIER_AND_ISSUER`, " +
+          "`DELIVERY_NOTE_NOT_DRAFT`, `ITEM_VERIFIER_REQUIRED`, `DELIVERY_NOTE_WAREHOUSE_REQUIRED`, `SAME_VERIFIER_AND_ISSUER` " +
+          "(the verifier, where the warehouse's `separateVerifierAndIssuer` is on), " +
           "`NOT_ENOUGH_STOCK` or `UNITS_NOT_IN_WAREHOUSE`.",
       },
       config: { permission: "DELIVERY_NOTES.SET_ISSUER" },

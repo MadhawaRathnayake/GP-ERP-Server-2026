@@ -4,6 +4,8 @@ import { dropdownUserList } from "#modules/dropdowns/dropdowns.schema.js"
 import {
   createDirectInvoiceBody,
   createInvoiceBody,
+  findInvoicesQuery,
+  foundInvoices,
   invoice,
   invoiceIdParams,
   invoiceIdsQuery,
@@ -15,6 +17,7 @@ import {
   scanSerialResult,
   updateInvoiceBody,
 } from "./invoices.schema.js"
+import { assertMayFindInvoices, FIND_INVOICE_PERMISSIONS, findInvoices } from "./invoices.find.js"
 import { releaseSerial, scanSerial } from "./invoices.serials.js"
 import {
   cancelInvoice,
@@ -58,6 +61,25 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "INVOICES.CREATE_DIRECT", cache: ["UserDropdown", "UserDropdownUser", "UserDropdownRole", "User"] },
     },
     () => listSalesManagers(),
+  )
+
+  // The invoice an item was sold on, for the screens that take an item back. Its permission is any of several (checked
+  // in the handler), so it isn't cached: the route cache answers before the handler runs.
+  app.get(
+    "/find",
+    {
+      schema: {
+        querystring: findInvoicesQuery,
+        response: { 200: foundInvoices },
+        description:
+          "Finalized invoices matching every detail given, newest first, each with its lines and the units sold on it. " +
+          `Needs one of ${FIND_INVOICE_PERMISSIONS.join(", ")}.`,
+      },
+    },
+    (req) => {
+      assertMayFindInvoices(req.user.permissions)
+      return findInvoices(req.query)
+    },
   )
 
   app.get(

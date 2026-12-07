@@ -212,6 +212,15 @@ describe("app wiring", () => {
     expect(res.json().error).toMatchObject({ code: "FORBIDDEN", details: { permission } })
   })
 
+  it("lets only invoice viewers and the screens that take items back find invoices", async () => {
+    const res = await app.inject({ url: "/api/v1/invoices/find?reference=SN123", headers: signedIn })
+    expect(res.statusCode).toBe(403)
+    expect(res.json().error).toMatchObject({
+      code: "FORBIDDEN",
+      details: { permission: "INVOICES.VIEW or REPAIR_RECEIVED_NOTES.CREATE or REPAIR_RECEIVED_NOTES.EDIT" },
+    })
+  })
+
   it("lets any signed-in user read their own profile", async () => {
     const res = await app.inject({ url: "/api/v1/auth/me", headers: signedIn })
     expect(res.statusCode).toBe(200)

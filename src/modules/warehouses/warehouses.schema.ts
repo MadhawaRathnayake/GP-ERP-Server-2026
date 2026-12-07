@@ -8,6 +8,7 @@ export const pickedWarehouseId = z.number().int().positive().max(2147483647).des
 export const warehouse = z.object({
   id: z.number().int(),
   name: z.string(),
+  separateVerifierAndIssuer: z.boolean().describe("A delivery note issued from here needs an item issuer who isn't its item verifier"),
   createdBy: z.string().nullable(),
   createdAt: z.date(),
   modifiedBy: z.string().nullable(),
@@ -23,11 +24,16 @@ export const listWarehousesQuery = z.object({
 
 const name = z.string().trim().min(1).max(100)
 
-export const createWarehouseBody = z.object({ name })
+const separateVerifierAndIssuer = z
+  .boolean()
+  .describe("A delivery note issued from here needs an item issuer who isn't its item verifier; false lets one person do both")
+
+export const createWarehouseBody = z.object({ name, separateVerifierAndIssuer: separateVerifierAndIssuer.default(true) })
 
 export const updateWarehouseBody = z
   .object({
     name,
+    separateVerifierAndIssuer,
     isDeleted: z.boolean().describe("true = deleted: hidden from lists and pickers by default; false restores it"),
   })
   .partial()

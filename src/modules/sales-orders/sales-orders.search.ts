@@ -23,7 +23,12 @@ export function parseOrderSearch(input: string | undefined): OrderSearch | null 
 
 /** The text as a case-insensitive "contains" pattern for ILIKE, with its own % and _ matched literally. */
 export function containsPattern(text: string) {
-  return `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`
+  return `%${exactPattern(text)}%`
+}
+
+/** The text as a case-insensitive "equals" pattern for ILIKE: no wildcards, so it can use the same trigram indexes. */
+export function exactPattern(text: string) {
+  return text.replace(/[\\%_]/g, (c) => `\\${c}`)
 }
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]

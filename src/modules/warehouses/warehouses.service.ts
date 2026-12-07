@@ -14,9 +14,9 @@ export async function getWarehouse(id: number) {
   return warehouse
 }
 
-export async function createWarehouse({ name }: CreateWarehouseBody, actor: Actor) {
+export async function createWarehouse({ name, separateVerifierAndIssuer }: CreateWarehouseBody, actor: Actor) {
   await assertNameFree(name)
-  return db.warehouse.create({ data: { name, createdBy: actor.id } })
+  return db.warehouse.create({ data: { name, separateVerifierAndIssuer, createdBy: actor.id } })
 }
 
 // Unknown id → Prisma P2025 → 404 (platform/http/error-handler.plugin.ts).

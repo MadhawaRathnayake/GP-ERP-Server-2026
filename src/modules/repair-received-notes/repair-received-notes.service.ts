@@ -51,6 +51,8 @@ const unitSelect = {
 
 const detailInclude = {
   ...summaryInclude,
+  // What the printed note shows of a GP customer.
+  customer: { select: { ...customerSummary.select, phones: true, email: true, houseNumber: true, street: true, city: true, district: true } },
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
@@ -279,6 +281,9 @@ async function itemLines(tx: Tx, items: readonly RepairReceivedNoteItemInput[], 
       throw new BadRequestError(`Serial ${unit.serialNumber} is a ${sku}, not the product picked`)
     }
     const productId = unit?.productId ?? item.productId
+    if (productId === null && item.model === null) {
+      throw new BadRequestError(`Serial ${item.serialNumber} isn't a unit the system knows: pick the product or type the model`)
+    }
     const product = productId === null ? null : products.find((row) => row.id === productId)
     // A unit's product is what it is, even if deleted since; a product picked by hand must be a current one.
     if (productId !== null && (!product || (!unit && product.isDeleted))) throw new BadRequestError(`Product ${productId} doesn't exist or is deleted`)

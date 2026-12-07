@@ -256,22 +256,25 @@ model Branch {
 // branch. Picked only where goods are handled (GRN, serial scans, delivery note, adjustment, transfer). The migration
 // creates Main and Replacement. Never deleted: "deleting" one sets isDeleted = true.
 model Warehouse {
-  id             Int                         @id @default(autoincrement())
-  name           String                      @unique
-  stockLevels    StockLevel[]
-  stockMovements StockMovement[]
-  serialItems    SerialItem[]
-  deliveryNotes  DeliveryNote[]
-  goodsReceived  GoodsReceivedNoteDelivery[]
-  transfersOut   StockTransfer[]             @relation("StockTransferFrom")
-  transfersIn    StockTransfer[]             @relation("StockTransferTo")
-  creator        User?                       @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy      String?
-  createdAt      DateTime                    @default(now()) @db.Timestamptz(3)
-  modifier       User?                       @relation("WarehouseModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy     String?
-  modifiedAt     DateTime?                   @db.Timestamptz(3)
-  isDeleted      Boolean                     @default(false)
+  id                        Int                         @id @default(autoincrement())
+  name                      String                      @unique
+  // A delivery note issued from here needs an item issuer who isn't its item verifier (four eyes). Off for a small
+  // warehouse one person runs. Read when the note is issued (delivery-notes.service.ts, setItemIssuer).
+  separateVerifierAndIssuer Boolean                     @default(true)
+  stockLevels               StockLevel[]
+  stockMovements            StockMovement[]
+  serialItems               SerialItem[]
+  deliveryNotes             DeliveryNote[]
+  goodsReceived             GoodsReceivedNoteDelivery[]
+  transfersOut              StockTransfer[]             @relation("StockTransferFrom")
+  transfersIn               StockTransfer[]             @relation("StockTransferTo")
+  creator                   User?                       @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy                 String?
+  createdAt                 DateTime                    @default(now()) @db.Timestamptz(3)
+  modifier                  User?                       @relation("WarehouseModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy                String?
+  modifiedAt                DateTime?                   @db.Timestamptz(3)
+  isDeleted                 Boolean                     @default(false)
 }
 
 // Signed-in sessions; Redis caches them in front of this table. See platform/security/sessions.ts.
@@ -593,6 +596,8 @@ model SerialItem {
 
   @@index([productId, status])
   @@index([palletNumber])
+  @@index([serialNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "SerialItem_serialNumber_trgm_idx") // `contains` searches
+  @@index([palletNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "SerialItem_palletNumber_trgm_idx")
   @@index([goodsReceivedNoteDeliveryId])
   @@index([invoiceId])
   @@index([warehouseId])
@@ -688,6 +693,7 @@ model SerialItemAccessory {
 
   @@index([serialItemId])
   @@index([accessoryId])
+  @@index([serialNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "SerialItemAccessory_serialNumber_trgm_idx") // `contains` searches
 }
 
 // ─── Sales ───────────────────────────────────────────────────────────────────

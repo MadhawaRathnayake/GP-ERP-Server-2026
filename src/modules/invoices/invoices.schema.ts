@@ -261,7 +261,82 @@ export const scanSerialResult = z.object({
 
 export const invoiceSerialParams = z.object({ id: intId, serialItemId: intId })
 
+// ─── Finding the invoice an item was sold on (invoices.find.ts) ───
+
+const findText = z.string().trim().min(3, "Type at least 3 characters").max(100)
+
+export const findInvoicesQuery = z
+  .object({
+    reference: findText
+      .optional()
+      .describe(
+        "Exactly a whole number, any case: a unit's serial, an accessory's serial, a pallet number, or an invoice, " +
+          "quotation, delivery note or sales order number",
+      ),
+    number: findText.optional().describe("Part of any of the numbers `reference` matches"),
+    customer: findText.optional().describe("Part of the customer's name or code, or their phone number in any format (6+ digits)"),
+    product: findText.optional().describe("Part of the name or SKU of a product on the invoice"),
+    from: dateOnly.optional().describe("Finalized on or after this day (company timezone)"),
+    to: dateOnly.optional().describe("Finalized on or before this day (company timezone)"),
+    amount: z
+      .string()
+      .trim()
+      .transform((text) => text.replace(/,/g, ""))
+      .pipe(z.string().regex(/^\d{1,12}(\.\d{1,2})?$/, "Must be an amount like 245000.50"))
+      .optional()
+      .describe("The invoice total exactly, e.g. 245000.50 (commas allowed)"),
+    limit: z.coerce.number().int().min(1).max(50).default(20),
+  })
+  .refine(({ reference, number, customer, product, from, to, amount }) => [reference, number, customer, product, from, to, amount].some(Boolean), {
+    message: "Give at least one detail to search for",
+  })
+  .refine(({ from, to }) => !from || !to || from <= to, { message: "From must be on or before To", path: ["to"] })
+
+const foundUnit = z.object({
+  id: z.number().int(),
+  serialNumber: z.string(),
+  matched: z.boolean().describe("Its serial, an accessory's serial or its pallet matched `reference` or `number`"),
+})
+
+export const foundInvoice = z.object({
+  id: z.number().int(),
+  invoiceNumber: z.string().nullable(),
+  type: quotationType,
+  finalizedAt: z.date().nullable().describe("The invoice date"),
+  grandTotal: money,
+  isImported: z.boolean().describe("Made in the old system"),
+  branchId: z.number().int(),
+  customer: z.object({ id: z.string(), code: z.string(), name: z.string(), phones: z.array(z.string()) }),
+  salesOrder: z.object({ id: z.number().int(), orderNumber: z.string() }),
+  quotation: z.object({ id: z.number().int(), quotationNumber: z.string() }).nullable(),
+  deliveryNote: z
+    .object({ id: z.number().int(), deliveryNoteNumber: z.string(), status: deliveryNoteStatus, issuedAt: z.date().nullable() })
+    .nullable(),
+  lines: z.array(
+    z.object({
+      id: z.number().int(),
+      lineNo: z.number().int(),
+      productId: z.string(),
+      product: z.object({ sku: z.string(), title: z.string() }),
+      description: z.string(),
+      quantity: z.number().int(),
+      unitPrice: money,
+      lineTotal: money,
+      warrantyEndsAt: dateOnly.nullable().describe("null without warranty"),
+      unitCount: z.number().int().describe("Units of the product sold on the invoice"),
+      matchedCount: z.number().int().describe("How many of them matched `reference` or `number`"),
+      units: z.array(foundUnit).describe("At most 10: the matched units first, then the others by serial"),
+    }),
+  ),
+})
+
+export const foundInvoices = z.object({
+  invoices: z.array(foundInvoice).describe("Finalized invoices only, newest first"),
+  total: z.number().int().describe("How many match; more than `invoices` holds when above `limit`"),
+})
+
 export type ListInvoicesQuery = z.infer<typeof listInvoicesQuery>
+export type FindInvoicesQuery = z.infer<typeof findInvoicesQuery>
 export type ScanSerialBody = z.infer<typeof scanSerialBody>
 export type CreateInvoiceBody = z.infer<typeof createInvoiceBody>
 export type CreateDirectInvoiceBody = z.infer<typeof createDirectInvoiceBody>

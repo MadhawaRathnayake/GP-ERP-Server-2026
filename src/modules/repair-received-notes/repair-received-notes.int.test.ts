@@ -107,6 +107,7 @@ describe("a repair received note's life", () => {
     expect((await create({ customerId, receivedById: viewer.id, items: [{ model: "X" }] })).statusCode).toBe(400)
     expect((await create({ isNonGp: true, customerId, items: [{ model: "X" }] })).statusCode).toBe(400)
     expect((await create({ customerId, receivedAt: "2099-01-01T00:00:00Z", items: [{ model: "X" }] })).statusCode).toBe(400)
+    expect((await create({ customerId, items: [{ serialNumber: "NOT-A-UNIT-123" }] })).statusCode).toBe(400)
     expect((await create({ customerId, items: [{ model: "X" }] }, viewer)).statusCode).toBe(403)
   })
 

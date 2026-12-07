@@ -164,8 +164,9 @@ export async function setItemVerifier(id: number, { userId, warehouseId }: SetIt
 }
 
 /**
- * Adds the item issuer, a different user from the verifier, which issues the note: the invoice's goods and units leave
- * the note's warehouse. Refused when the warehouse doesn't hold them.
+ * Adds the item issuer, which issues the note: the invoice's goods and units leave the note's warehouse. The issuer must
+ * be a different user from the verifier where that warehouse says so (Warehouse.separateVerifierAndIssuer). Refused when
+ * the warehouse doesn't hold the goods.
  */
 export async function setItemIssuer(id: number, userId: string, actor: Actor) {
   if (!(await isDropdownUser("ITEM_ISSUER", userId))) {
@@ -179,15 +180,20 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
     // Issuing gives a draft number (DN26DEC01000004-draft) its final one, in the note's branch; a note made before the
     // new numbers keeps its GPDN- number. If the note is refused below, the rollback gives the number back.
     const deliveryNoteNumber = isDraftNumber(note.deliveryNoteNumber) ? await nextDocumentNumber(tx, "DN", note.branchId) : note.deliveryNoteNumber
+    // The note is locked (after its invoice, as cancelling does), so its verifier can't change its warehouse until it is
+    // issued: the rule read here is the one of the warehouse the goods leave from.
+    const [{ warehouseId }] = await tx.$queryRaw<[{ warehouseId: number | null }]>`
+      SELECT "warehouseId" FROM "DeliveryNote" WHERE id = ${id} FOR UPDATE`
+    const rule = warehouseId === null ? null : await tx.warehouse.findUnique({ where: { id: warehouseId }, select: { separateVerifierAndIssuer: true } })
+    // A missing warehouse keeps the strict rule; the note is refused for it below anyway.
+    const separate = rule?.separateVerifierAndIssuer ?? true
     const now = new Date()
-    // `not: userId` also leaves out a note with no verifier (NULL <> x isn't true), so refuse() says which rule failed.
+    // Both leave out a note with no verifier (NULL <> x isn't true), so refuse() says which rule failed.
     const { count } = await tx.deliveryNote.updateMany({
-      where: { id, status: "draft", itemVerifierId: { not: userId }, warehouseId: { not: null } },
+      where: { id, status: "draft", itemVerifierId: separate ? { not: userId } : { not: null }, warehouseId: { not: null } },
       data: { deliveryNoteNumber, itemIssuerId: userId, status: "issued", issuedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
     if (count === 0) await refuse(id)
-    // Read after the update, which locked the row, so the verifier can't change the warehouse in between.
-    const { warehouseId } = await tx.deliveryNote.findUniqueOrThrow({ where: { id }, select: { warehouseId: true } })
     await takeGoodsOut(tx, note.invoiceId, deliveryNoteNumber, await pickedWarehouse(tx, warehouseId!), actor)
   })
   return getDeliveryNote(id)
@@ -241,10 +247,13 @@ async function assertHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number,
 
 /** Throws the reason a conditional update changed nothing. */
 async function refuse(id: number): Promise<never> {
-  const note = await db.deliveryNote.findUnique({ where: { id }, select: { status: true, itemVerifierId: true, warehouseId: true } })
+  const note = await db.deliveryNote.findUnique({
+    where: { id },
+    select: { status: true, itemVerifierId: true, warehouseId: true, warehouse: { select: { name: true } } },
+  })
   if (!note) throw new NotFoundError("Delivery note", String(id))
   if (note.status !== "draft") throw new DeliveryNoteNotDraftError(id)
   if (!note.itemVerifierId) throw new ItemVerifierRequiredError(id)
   if (note.warehouseId === null) throw new DeliveryNoteWarehouseRequiredError(id)
-  throw new SameVerifierAndIssuerError()
+  throw new SameVerifierAndIssuerError(note.warehouse?.name ?? `warehouse ${note.warehouseId}`)
 }

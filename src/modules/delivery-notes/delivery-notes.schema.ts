@@ -123,7 +123,7 @@ export const setItemVerifierBody = z.object({
 })
 
 export const setItemIssuerBody = z.object({
-  userId: userId.describe("One of GET /delivery-notes/item-issuers; not the item verifier"),
+  userId: userId.describe("One of GET /delivery-notes/item-issuers; not the item verifier where the note's warehouse requires it (separateVerifierAndIssuer)"),
 })
 
 export type ListDeliveryNotesQuery = z.infer<typeof listDeliveryNotesQuery>

@@ -72,9 +72,10 @@ describe("createRepairReceivedNoteBody", () => {
     expect(result.error?.issues.map((issue) => issue.path.join("."))).toEqual(["customerId", "customerName", "customerPhone"])
   })
 
-  it("needs an item, with a product or a model, and each serial once", () => {
+  it("needs an item, with a product, a model or a serial (the service checks it is known), and each serial once", () => {
     expect(createRepairReceivedNoteBody.safeParse({ ...body, items: [] }).success).toBe(false)
-    expect(createRepairReceivedNoteBody.safeParse({ ...body, items: [{ serialNumber: "SN1" }] }).error?.issues[0]?.path).toEqual(["items", 0, "model"])
+    expect(createRepairReceivedNoteBody.safeParse({ ...body, items: [{ accessoriesReceived: "Charger" }] }).error?.issues[0]?.path).toEqual(["items", 0, "model"])
+    expect(createRepairReceivedNoteBody.safeParse({ ...body, items: [{ serialNumber: "SN1" }] }).success).toBe(true)
     const twice = createRepairReceivedNoteBody.safeParse({ ...body, items: [{ model: "A", serialNumber: "sn1" }, { model: "B", serialNumber: "SN1" }] })
     expect(twice.error?.issues[0]?.message).toBe("Each serial number once")
   })

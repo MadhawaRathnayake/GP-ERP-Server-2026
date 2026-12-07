@@ -21,7 +21,9 @@ let other: TestUser // in both dropdowns
 let viewer: TestUser
 let customerId: string
 let noteId: number
+let smallNoteId: number // issued from smallId
 let mainId: number // the Main warehouse
+let smallId: number // a test warehouse one person runs: separateVerifierAndIssuer off
 let restoreVerifiers: () => Promise<void>
 let restoreIssuers: () => Promise<void>
 const stamp = Date.now()
@@ -37,20 +39,26 @@ beforeAll(async () => {
   for (const code of ["ITEM_VERIFIER", "ITEM_ISSUER"]) await pickDropdownUsers(code, [user.id, other.id])
   customerId = (await db.customer.create({ data: { code: `TEST-${stamp}`, type: "B2B", name: `Test Customer ${stamp}`, country: "LKA" } })).id
   const branchId = await mainBranchId()
-  const invoice = await db.invoice.create({
-    data: {
-      draftNumber: `TEST-${stamp}-draft`,
-      invoiceNumber: `TEST-${stamp}`,
-      status: "finalized",
-      salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}`, branchId } })).id,
-      customerId,
-      salesManagerId: user.id,
-      dueDate: new Date(),
-      branchId,
-    },
-  })
-  noteId = (await db.deliveryNote.create({ data: { deliveryNoteNumber: `TEST-DN-${stamp}-draft`, invoiceId: invoice.id, branchId } })).id
+  // A finalized invoice with no lines and its draft note.
+  const draftNote = async (suffix: string) => {
+    const invoice = await db.invoice.create({
+      data: {
+        draftNumber: `TEST-${stamp}${suffix}-draft`,
+        invoiceNumber: `TEST-${stamp}${suffix}`,
+        status: "finalized",
+        salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}${suffix}`, branchId } })).id,
+        customerId,
+        salesManagerId: user.id,
+        dueDate: new Date(),
+        branchId,
+      },
+    })
+    return (await db.deliveryNote.create({ data: { deliveryNoteNumber: `TEST-DN-${stamp}${suffix}-draft`, invoiceId: invoice.id, branchId } })).id
+  }
+  noteId = await draftNote("")
+  smallNoteId = await draftNote("-S")
   mainId = await mainWarehouseId()
+  smallId = (await db.warehouse.create({ data: { name: `TEST-WH-${stamp}`, separateVerifierAndIssuer: false } })).id
 })
 
 afterAll(async () => {
@@ -59,6 +67,7 @@ afterAll(async () => {
   await db.invoice.deleteMany({ where: { customerId } })
   await db.salesOrder.deleteMany({ where: { id: { in: orders.map((o) => o.id) } } })
   await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
+  await db.warehouse.deleteMany({ where: { id: smallId } })
   await restoreVerifiers()
   await restoreIssuers()
   await cleanupTestUsers()
@@ -66,10 +75,10 @@ afterAll(async () => {
 })
 
 // The verifier also picks the warehouse (Main here; the invoice has no lines, so any warehouse holds its goods).
-const post = (who: TestUser, action: "verifier" | "issuer", userId: string, warehouseId = mainId) =>
+const post = (who: TestUser, action: "verifier" | "issuer", userId: string, warehouseId = mainId, id = noteId) =>
   app.inject({
     method: "POST",
-    url: `/api/v1/delivery-notes/${noteId}/${action}`,
+    url: `/api/v1/delivery-notes/${id}/${action}`,
     headers: { cookie: who.cookie },
     payload: action === "verifier" ? { userId, warehouseId } : { userId },
   })
@@ -111,8 +120,17 @@ describe("delivery notes", () => {
     expect(res.json()).toMatchObject({ status: "draft", itemVerifierId: user.id, warehouseId: mainId })
   })
 
-  it("refuses the verifier as the issuer", async () => {
-    expect((await post(user, "issuer", user.id)).json().error.code).toBe("SAME_VERIFIER_AND_ISSUER")
+  it("refuses the verifier as the issuer where the warehouse says so (Main)", async () => {
+    const { error } = (await post(user, "issuer", user.id)).json()
+    expect(error.code).toBe("SAME_VERIFIER_AND_ISSUER")
+    expect(error.message).toContain("Main")
+  })
+
+  it("lets the verifier issue it from a warehouse that doesn't separate them", async () => {
+    expect((await post(user, "verifier", user.id, smallId, smallNoteId)).statusCode).toBe(200)
+    const res = await post(user, "issuer", user.id, smallId, smallNoteId)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ status: "issued", itemVerifierId: user.id, itemIssuerId: user.id, warehouseId: smallId })
   })
 
   it("issues it with a different issuer, then locks it", async () => {

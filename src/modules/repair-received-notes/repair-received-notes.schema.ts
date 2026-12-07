@@ -97,6 +97,20 @@ export const repairReceivedNoteSummary = z.object({
 })
 
 export const repairReceivedNote = repairReceivedNoteSummary.extend({
+  customer: z
+    .object({
+      id: z.string(),
+      code: z.string(),
+      name: z.string(),
+      phones: z.array(z.string()),
+      email: z.string().nullable(),
+      houseNumber: z.string().nullable(),
+      street: z.string().nullable(),
+      city: z.string().nullable(),
+      district: z.string().nullable(),
+    })
+    .nullable()
+    .describe("GP item: the customer, with what the printed note shows"),
   items: z.array(repairReceivedNoteItem),
   confirmer: person.nullable(),
   canceller: person.nullable(),
@@ -141,7 +155,11 @@ export const repairReceivedNoteItemInput = z
       .describe("A unit the system knows is linked (and sets the product); any other is kept as typed"),
     accessoriesReceived: text(1000).nullable().default(null),
   })
-  .refine((item) => item.productId !== null || item.model !== null, { message: "Pick the product or type the model", path: ["model"] })
+  // A serial alone is enough when the system knows it (the service checks that): its unit gives the product.
+  .refine((item) => item.productId !== null || item.model !== null || item.serialNumber !== null, {
+    message: "Pick the product or type the model",
+    path: ["model"],
+  })
 
 const repairReceivedNoteFields = z.object({
   isNonGp: z.boolean().describe("Bought elsewhere: type the customer instead of picking one"),
