@@ -5,10 +5,10 @@ import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
-import { referenceNumbers } from "#modules/quotations/quotations.references.js"
+import { assertReferencesFit, referenceNumbers, unitSaleProblem } from "#modules/quotations/quotations.references.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import { ItemAlreadyInRepairError, RepairReceivedNoteStatusError } from "./repair-received-notes.errors.js"
-import { allows, customerProblems, OPEN_STATUSES } from "./repair-received-notes.rules.js"
+import { allows, customerProblems, OPEN_STATUSES, requesterProblems } from "./repair-received-notes.rules.js"
 import type {
   CreateRepairReceivedNoteBody,
   ListRepairReceivedNotesQuery,
@@ -71,6 +71,9 @@ export function listRepairReceivedNotes({ q, since, status, ...page }: ListRepai
           OR: [
             { repairReceivedNoteNumber: contains },
             { customerName: contains },
+            // Who brought it in, so every claim one person made can be found.
+            { requesterName: contains },
+            { requesterPhone: contains },
             { customer: { OR: [{ code: contains }, { name: contains }] } },
             { items: { some: { isDeleted: false, OR: [{ model: contains }, { serialNumber: contains }] } } },
           ],
@@ -114,7 +117,9 @@ export async function lookUpSerial(serialNumber: string) {
 export async function createRepairReceivedNote({ items, receivedAt, ...data }: CreateRepairReceivedNoteBody, actor: Actor) {
   const { id } = await db.$transaction(async (tx) => {
     await assertTechnician(data.receivedById)
-    const lines = await itemLines(tx, items, null)
+    const owner = { isNonGp: data.isNonGp, customerId: data.customerId, oldInvoiceId: data.oldInvoiceId }
+    await assertReferencesFit({ buyerId: owner.customerId ?? undefined, oldInvoiceId: owner.oldInvoiceId, oldSerialItemId: null }, tx)
+    const lines = await itemLines(tx, items, null, owner)
     const note = await tx.repairReceivedNote.create({
       data: {
         ...data,
@@ -136,21 +141,41 @@ export async function updateRepairReceivedNote(id: number, { items, receivedAt, 
   await db.$transaction(async (tx) => {
     const before = await lockNote(tx, id)
     if (!allows("edit", before.status)) throw new RepairReceivedNoteStatusError(before.repairReceivedNoteNumber, before.status, "edited")
-    const problems = customerProblems({
+    const owner = {
       isNonGp: data.isNonGp ?? before.isNonGp,
       customerId: data.customerId !== undefined ? data.customerId : before.customerId,
+      oldInvoiceId: data.oldInvoiceId !== undefined ? data.oldInvoiceId : before.oldInvoiceId,
+    }
+    const problems = customerProblems({
+      ...owner,
       customerName: data.customerName !== undefined ? data.customerName : before.customerName,
       customerPhone: data.customerPhone !== undefined ? data.customerPhone : before.customerPhone,
       customerAddress: data.customerAddress !== undefined ? data.customerAddress : before.customerAddress,
       customerEmail: data.customerEmail !== undefined ? data.customerEmail : before.customerEmail,
-      oldInvoiceId: data.oldInvoiceId !== undefined ? data.oldInvoiceId : before.oldInvoiceId,
     })
+    Object.assign(
+      problems,
+      requesterProblems({
+        isNonGp: owner.isNonGp,
+        requesterName: data.requesterName !== undefined ? data.requesterName : before.requesterName,
+        requesterPhone: data.requesterPhone !== undefined ? data.requesterPhone : before.requesterPhone,
+        requesterAddress: data.requesterAddress !== undefined ? data.requesterAddress : before.requesterAddress,
+        requesterNote: data.requesterNote !== undefined ? data.requesterNote : before.requesterNote,
+      }),
+    )
     if (Object.keys(problems).length > 0) throw new BadRequestError(Object.values(problems).join(". "), problems)
     if (data.receivedById !== undefined && data.receivedById !== before.receivedById) await assertTechnician(data.receivedById)
+    // Who the item belongs to changed: the invoice, and the units already on the note, must still fit.
+    const ownerChanged = owner.isNonGp !== before.isNonGp || owner.customerId !== before.customerId || owner.oldInvoiceId !== before.oldInvoiceId
+    if (ownerChanged) await assertReferencesFit({ buyerId: owner.customerId ?? undefined, oldInvoiceId: owner.oldInvoiceId, oldSerialItemId: null }, tx)
+    if (ownerChanged && !items) {
+      const saved = await tx.repairReceivedNoteItem.findMany({ where: { repairReceivedNoteId: id, isDeleted: false, serialItemId: { not: null } }, select: { serialItemId: true } })
+      await assertUnitsFit(tx, saved.map((item) => item.serialItemId!), owner)
+    }
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (items) {
-      const lines = await itemLines(tx, items, id)
+      const lines = await itemLines(tx, items, id, owner)
       await tx.repairReceivedNoteItem.updateMany({ where: { repairReceivedNoteId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
       await tx.repairReceivedNoteItem.createMany({ data: lines.map((line) => ({ ...line, repairReceivedNoteId: id, createdBy: actor.id })) })
     }
@@ -246,16 +271,55 @@ function withWarranty({ invoice, productId, ...unit }: Unit) {
   }
 }
 
+/** Who a note's item belongs to: the note's customer and the invoice it was sold on. */
+interface Owner {
+  isNonGp: boolean
+  customerId: string | null
+  oldInvoiceId: number | null
+}
+
+/**
+ * Refuses a unit that the note's customer didn't buy on the note's invoice (400): one not sold, sold to someone else, a
+ * GP unit on a non-GP note, or one on another invoice. One note is about one invoice, so a GP note with a unit must
+ * link the invoice it was sold on (Find the purchase sets both). The customer is always the buyer; someone else who
+ * brings it in (an end user of a dealer's sale) is recorded as the requester.
+ */
+async function assertUnitsFit(tx: Tx, unitIds: number[], owner: Owner) {
+  if (unitIds.length === 0) return
+  const units = await tx.serialItem.findMany({ where: { id: { in: unitIds } }, select: saleSelect })
+  for (const unit of units) {
+    const problem =
+      unitSaleProblem(unit, { buyerId: owner.customerId ?? undefined, invoiceId: owner.oldInvoiceId }) ??
+      (owner.isNonGp
+        ? `Serial ${unit.serialNumber} was sold by Gunda Power on invoice ${unit.invoice!.invoiceNumber}: take it in as a GP item, with that invoice's customer`
+        : null) ??
+      (owner.oldInvoiceId === null
+        ? `Serial ${unit.serialNumber} was sold on invoice ${unit.invoice!.invoiceNumber}: find the purchase, so the note is for that invoice`
+        : null)
+    if (problem) throw new BadRequestError(problem)
+  }
+}
+
+// What assertUnitsFit needs to know of a unit's sale.
+const saleSelect = {
+  serialNumber: true,
+  status: true,
+  invoiceId: true,
+  invoice: { select: { invoiceNumber: true, status: true, customerId: true } },
+} satisfies Prisma.SerialItemSelect
+
 /**
  * The rows to save for the items (`noteId`: the note being edited, null on create). A known serial links its unit, whose
- * product the item then is (400 if another product was picked), and the unit must not be in for repair on another open
- * note (409). A product's title and category are copied into model and category.
+ * product the item then is (400 if another product was picked); the unit must have been sold to the note's customer on
+ * its invoice (assertUnitsFit) and must not be in for repair on another open note (409). A product's title and category
+ * are copied into model and category.
  */
-async function itemLines(tx: Tx, items: readonly RepairReceivedNoteItemInput[], noteId: number | null) {
+async function itemLines(tx: Tx, items: readonly RepairReceivedNoteItemInput[], noteId: number | null, owner: Owner) {
   const units = await Promise.all(items.map(async (item) => (item.serialNumber === null ? null : await findUnitId(tx, item.serialNumber))))
   const unitIds = [...new Set(units.filter((unitId) => unitId !== null))].toSorted((a, b) => a - b)
   if (unitIds.length > 0) await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${unitIds}::int[]) ORDER BY id FOR UPDATE`
   if (unitIds.length !== units.filter((unitId) => unitId !== null).length) throw new BadRequestError("The same unit is on two items")
+  await assertUnitsFit(tx, unitIds, owner)
   const unitRows = await tx.serialItem.findMany({ where: { id: { in: unitIds } }, select: { id: true, serialNumber: true, productId: true } })
 
   const inRepair = await tx.repairReceivedNoteItem.findFirst({

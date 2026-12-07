@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { createRepairReceivedNoteBody, updateRepairReceivedNoteBody } from "./repair-received-notes.schema.js"
-import { allows, customerProblems, type CustomerFields } from "./repair-received-notes.rules.js"
+import { allows, customerProblems, requesterProblems, type CustomerFields } from "./repair-received-notes.rules.js"
 
 const gp: CustomerFields = {
   isNonGp: false,
@@ -50,6 +50,23 @@ describe("customerProblems", () => {
   })
 })
 
+describe("requesterProblems", () => {
+  const none = { isNonGp: false, requesterName: null, requesterPhone: null, requesterAddress: null, requesterNote: null }
+
+  it("accepts no requester, or one with a name", () => {
+    expect(requesterProblems(none)).toEqual({})
+    expect(requesterProblems({ ...none, requesterName: "Kamal", requesterPhone: "0771234567" })).toEqual({})
+  })
+
+  it("needs the name when anything else is given", () => {
+    expect(Object.keys(requesterProblems({ ...none, requesterPhone: "0771234567" }))).toEqual(["requesterName"])
+  })
+
+  it("refuses a requester on a non-GP item", () => {
+    expect(Object.keys(requesterProblems({ ...none, isNonGp: true, requesterName: "Kamal" }))).toEqual(["requesterName"])
+  })
+})
+
 describe("createRepairReceivedNoteBody", () => {
   const body = { customerId: "CUST000001", receivedById: "USER00002", items: [{ model: "Inverter 5kW" }] }
 
@@ -61,6 +78,10 @@ describe("createRepairReceivedNoteBody", () => {
       customerPhone: null,
       customerAddress: null,
       customerEmail: null,
+      requesterName: null,
+      requesterPhone: null,
+      requesterAddress: null,
+      requesterNote: null,
       oldInvoiceId: null,
       initialObservations: null,
       items: [{ productId: null, model: "Inverter 5kW", category: null, serialNumber: null, accessoriesReceived: null }],

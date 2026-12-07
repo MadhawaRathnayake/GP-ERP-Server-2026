@@ -1770,6 +1770,12 @@ model RepairReceivedNote {
   customerPhone            String?
   customerAddress          String?
   customerEmail            String?
+  // GP item brought in by someone who isn't the customer (an end user of a dealer's sale): who they are, kept in case
+  // the claim is questioned. Name required when any is set; never on a non-GP item (RepairReceivedNote_requester_check).
+  requesterName            String?
+  requesterPhone           String?
+  requesterAddress         String?
+  requesterNote            String?
   receivedAt               DateTime                 @db.Timestamptz(3) // when the item came in (the old date and time received)
   oldInvoiceId             Int?
   oldInvoice               Invoice?                 @relation("RepairReceivedNoteOldInvoice", fields: [oldInvoiceId], references: [id], onDelete: Restrict)

@@ -10,7 +10,7 @@ import { getSettings, today } from "#modules/settings/settings.service.js"
 import { lineAmounts, quotationTotals, roundMoney, serviceTotals } from "./quotations.amounts.js"
 import { QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
 import { permissionsForChange } from "./quotations.permissions.js"
-import { referenceNumbers } from "./quotations.references.js"
+import { assertReferencesFit, referenceNumbers } from "./quotations.references.js"
 import { contentProblems, fieldsNotAllowed, FIELDS_OF_TYPE, type QuotationContent } from "./quotations.types.js"
 import { searchWords, type CreateQuotationBody, type ListQuotationsQuery, type QuotationItemInput, type UpdateQuotationBody } from "./quotations.schema.js"
 
@@ -108,6 +108,7 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
   const lines = await buildLines(items, vatRate)
 
   const { id } = await db.$transaction(async (tx) => {
+    await assertReferencesFit({ oldInvoiceId: data.oldInvoiceId, oldSerialItemId: data.oldSerialItemId }, tx)
     // A quotation starts a sales order, in its branch; its invoices join that order (modules/sales-orders).
     const order = await tx.salesOrder.create({
       data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
@@ -183,6 +184,12 @@ export async function updateQuotation(
     if (data.salesManagerId && data.salesManagerId !== before.salesManagerId) await assertSalesManager(data.salesManagerId)
     // Against the saved values: changing the type means sending null for the fields the new type can't have.
     assertTypeFields(data.type ?? before.type, { ...before, ...data })
+    // The links must fit each other; checked again whenever one of them changes.
+    const links = {
+      oldInvoiceId: data.oldInvoiceId === undefined ? before.oldInvoiceId : data.oldInvoiceId,
+      oldSerialItemId: data.oldSerialItemId === undefined ? before.oldSerialItemId : data.oldSerialItemId,
+    }
+    if (links.oldInvoiceId !== before.oldInvoiceId || links.oldSerialItemId !== before.oldSerialItemId) await assertReferencesFit(links, tx)
     const type = data.type ?? before.type
     const serviceCharge = data.serviceCharge === undefined ? before.serviceCharge : data.serviceCharge
     assertContent(type, {

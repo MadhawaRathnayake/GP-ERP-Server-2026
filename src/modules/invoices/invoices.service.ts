@@ -6,7 +6,7 @@ import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { lineAmounts, quotationTotals, roundMoney, serviceTotals } from "#modules/quotations/quotations.amounts.js"
-import { referenceNumbers } from "#modules/quotations/quotations.references.js"
+import { assertReferencesFit, referenceNumbers } from "#modules/quotations/quotations.references.js"
 import type { QuotationItemInput } from "#modules/quotations/quotations.schema.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { commit, release, returnIssued } from "#modules/stock/stock.service.js"
@@ -168,6 +168,8 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
       throw new QuotationNotConfirmedError(quotationId)
     }
     assertRules(quotation.type, lines.length, data.serviceCharge, data.paymentMethod, data.paymentDetails)
+    // Checked again: the invoice the quotation refers to may have been cancelled since.
+    await assertReferencesFit({ oldInvoiceId: quotation.oldInvoiceId, oldSerialItemId: quotation.oldSerialItemId }, tx)
 
     const invoice = await tx.invoice.create({
       data: {
@@ -214,6 +216,7 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
   await assertStock(lines)
 
   const { id } = await db.$transaction(async (tx) => {
+    await assertReferencesFit({ oldInvoiceId: data.oldInvoiceId, oldSerialItemId: data.oldSerialItemId }, tx)
     // Without a quotation, the invoice starts its own sales order, in its branch (modules/sales-orders).
     const order = await tx.salesOrder.create({
       data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },

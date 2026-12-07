@@ -8,7 +8,7 @@ import {
   searchText,
 } from "#modules/quotations/quotations.schema.js"
 import { serialItemStatus, serialNumberText } from "#modules/serial-items/serial-items.schema.js"
-import { customerProblems, type CustomerFields } from "./repair-received-notes.rules.js"
+import { customerProblems, requesterProblems, type CustomerFields, type RequesterFields } from "./repair-received-notes.rules.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -74,6 +74,10 @@ export const repairReceivedNoteSummary = z.object({
   customerPhone: z.string().nullable(),
   customerAddress: z.string().nullable(),
   customerEmail: z.string().nullable(),
+  requesterName: z.string().nullable().describe("GP item brought in by someone who isn't the customer: their name"),
+  requesterPhone: z.string().nullable(),
+  requesterAddress: z.string().nullable(),
+  requesterNote: z.string().nullable(),
   receivedAt: z.date(),
   oldInvoiceId: z.number().int().nullable().describe("The invoice the item was sold on"),
   oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported notes"),
@@ -134,7 +138,7 @@ export const listRepairReceivedNotesQuery = pageQuery
     limit: documentListLimit,
     q: searchText
       .optional()
-      .describe("Every word (3+ characters) must match part of the note number, the customer's code or name, or an item's model or serial"),
+      .describe("Every word (3+ characters) must match part of the note number, the customer's code or name, the name or phone of who brought it in, or an item's model or serial"),
     since: dateOnly
       .optional()
       .describe("Created on or after this day (UTC), plus every older one still open (received, confirmed for repair): a list's usual window"),
@@ -168,6 +172,10 @@ const repairReceivedNoteFields = z.object({
   customerPhone: text(50).nullable().describe("Non-GP item: required"),
   customerAddress: text(500).nullable(),
   customerEmail: z.string().trim().toLowerCase().pipe(z.email()).nullable(),
+  requesterName: text(200).nullable().describe("GP item brought in by someone who isn't the customer: required when any requester field is set"),
+  requesterPhone: text(50).nullable(),
+  requesterAddress: text(500).nullable(),
+  requesterNote: text(1000).nullable().describe("e.g. how they are related to the customer, the ID they showed"),
   receivedAt: dateTime.describe("When the item came in; not in the future"),
   oldInvoiceId: referenceLink("Id of the finalized invoice the item was sold on; GP items only"),
   receivedById: userId.describe("The technician who took it in: one of GET /repair-received-notes/technicians"),
@@ -183,9 +191,11 @@ const repairReceivedNoteFields = z.object({
     .describe("In display order. On update, replaces every item"),
 })
 
-/** Adds the customer rules' problems (repair-received-notes.rules.ts) as issues on their fields. */
-function checkCustomer(fields: CustomerFields, ctx: z.RefinementCtx) {
-  for (const [path, message] of Object.entries(customerProblems(fields))) ctx.addIssue({ code: "custom", message, path: [path] })
+/** Adds the customer and requester rules' problems (repair-received-notes.rules.ts) as issues on their fields. */
+function checkCustomer(fields: CustomerFields & RequesterFields, ctx: z.RefinementCtx) {
+  for (const [path, message] of Object.entries({ ...customerProblems(fields), ...requesterProblems(fields) })) {
+    ctx.addIssue({ code: "custom", message, path: [path] })
+  }
 }
 
 export const createRepairReceivedNoteBody = repairReceivedNoteFields
@@ -196,6 +206,10 @@ export const createRepairReceivedNoteBody = repairReceivedNoteFields
     customerPhone: repairReceivedNoteFields.shape.customerPhone.default(null),
     customerAddress: repairReceivedNoteFields.shape.customerAddress.default(null),
     customerEmail: repairReceivedNoteFields.shape.customerEmail.default(null),
+    requesterName: repairReceivedNoteFields.shape.requesterName.default(null),
+    requesterPhone: repairReceivedNoteFields.shape.requesterPhone.default(null),
+    requesterAddress: repairReceivedNoteFields.shape.requesterAddress.default(null),
+    requesterNote: repairReceivedNoteFields.shape.requesterNote.default(null),
     receivedAt: repairReceivedNoteFields.shape.receivedAt.optional().describe("When the item came in; now when left out"),
     oldInvoiceId: repairReceivedNoteFields.shape.oldInvoiceId.default(null),
     initialObservations: repairReceivedNoteFields.shape.initialObservations.default(null),

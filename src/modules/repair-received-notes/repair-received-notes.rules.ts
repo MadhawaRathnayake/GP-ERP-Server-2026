@@ -58,3 +58,25 @@ export function customerProblems(fields: CustomerFields) {
   }
   return problems
 }
+
+/** Who brought a GP item in, when it isn't the customer (an end user claiming on a dealer's sale). */
+export interface RequesterFields {
+  isNonGp: boolean
+  requesterName: string | null
+  requesterPhone: string | null
+  requesterAddress: string | null
+  requesterNote: string | null
+}
+
+/**
+ * Why the requester fields don't fit, as { field: message }; empty when they do. They are for a GP item brought in by
+ * someone other than its customer: the name is required when any is given; a non-GP item's customer is already the
+ * person who brought it. The database's RepairReceivedNote_requester_check holds the same.
+ */
+export function requesterProblems(fields: RequesterFields) {
+  const problems: Partial<Record<keyof RequesterFields, string>> = {}
+  const given = [fields.requesterName, fields.requesterPhone, fields.requesterAddress, fields.requesterNote].some((value) => value !== null)
+  if (fields.isNonGp && given) problems.requesterName = "A non-GP item's customer is the person who brought it: type them as the customer"
+  else if (given && fields.requesterName === null) problems.requesterName = "Type the name of the person who brought it"
+  return problems
+}

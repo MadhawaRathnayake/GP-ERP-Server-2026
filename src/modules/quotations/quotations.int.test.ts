@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, keepUserDropdown, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepUserDropdown, mainBranchId, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 import { getSettings } from "#modules/settings/settings.service.js"
 import { autoCancelOldQuotations } from "./quotations.expiry.js"
 
@@ -50,14 +50,19 @@ beforeAll(async () => {
 
 // Quotations first: their sales manager is a test user, and a user with quotations can't be removed.
 afterAll(async () => {
-  // Every quotation starts a sales order (Restrict): collect them first, remove them after their quotations.
-  const orders = await db.salesOrder.findMany({ where: { quotation: { customerId } }, select: { id: true } })
+  // Every quotation (and the invoice a test unit was sold on) has a sales order (Restrict): collect them first, remove
+  // them after their documents.
+  const orders = await db.salesOrder.findMany({
+    where: { OR: [{ quotation: { customerId } }, { invoices: { some: { customer: { code: { startsWith: `TEST-${stamp}` } } } } }] },
+    select: { id: true },
+  })
   await db.quotationItem.deleteMany({ where: { quotation: { customerId } } })
   await db.quotation.deleteMany({ where: { customerId } })
+  await db.serialItem.deleteMany({ where: { serialNumber: { startsWith: `TEST-Q-${stamp}` } } })
+  await db.invoice.deleteMany({ where: { customer: { code: { startsWith: `TEST-${stamp}` } } } })
   await db.salesOrder.deleteMany({ where: { id: { in: orders.map((order) => order.id) } } })
-  await db.serialItem.deleteMany({ where: { serialNumber: `TEST-Q-${stamp}` } })
   await restoreSalesManagers()
-  await db.customer.deleteMany({ where: { code: `TEST-${stamp}` } })
+  await db.customer.deleteMany({ where: { code: { startsWith: `TEST-${stamp}` } } })
   await db.product.deleteMany({ where: { sku: { startsWith: `TEST-${stamp}` } } })
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
   await cleanupTestUsers()
@@ -226,10 +231,32 @@ describe("quotations", () => {
   })
 
   it("prices a service quotation by its charge, and turns it into a sales quotation with lines", async () => {
-    // The unit is a link: the server copies its serial. An unknown one is refused.
-    const unit = await db.serialItem.create({ data: { productId, serialNumber: `TEST-Q-${stamp}` } })
+    // The unit is a link: the server copies its serial. It must have been sold (here to a dealer, the buyer: the
+    // quotation's customer, who is billed, may be someone else); an unknown one, or one never sold, is refused.
+    const branchId = await mainBranchId()
+    const buyerId = (await db.customer.create({ data: { code: `TEST-${stamp}-BUYER`, type: "B2B", name: `Dealer ${stamp}`, country: "LKA" } })).id
+    const soldInvoice = async (suffix: string) =>
+      db.invoice.create({
+        data: {
+          draftNumber: `TEST-Q-${stamp}${suffix}-draft`,
+          invoiceNumber: `TEST-Q-${stamp}${suffix}`,
+          status: "finalized",
+          salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-Q-SO-${stamp}${suffix}`, branchId } })).id,
+          customerId: buyerId,
+          salesManagerId: user.id,
+          dueDate: new Date(),
+          branchId,
+        },
+      })
+    const sold = await soldInvoice("")
+    const unit = await db.serialItem.create({ data: { productId, serialNumber: `TEST-Q-${stamp}`, status: "sold", invoiceId: sold.id } })
+    const inStock = await db.serialItem.create({ data: { productId, serialNumber: `TEST-Q-${stamp}-STOCK` } })
     const references = { repairReceiveNoteId: "RRN-1", oldSerialItemId: unit.id }
     expect((await create(user, { customerId, type: "service", repairReceiveNoteId: "RRN-1", oldSerialItemId: 2147483647, serviceCharge: 5000 })).statusCode).toBe(400)
+    expect((await create(user, { customerId, type: "service", oldSerialItemId: inStock.id, serviceCharge: 5000 })).statusCode).toBe(400)
+    // A unit on another invoice than the one linked is refused; the billed customer may differ from the buyer.
+    const other = await soldInvoice("-2")
+    expect((await create(user, { customerId, type: "service", oldInvoiceId: other.id, oldSerialItemId: unit.id, serviceCharge: 5000 })).statusCode).toBe(400)
     const delivery = { paymentTerms: "advancePayment", deliveryLocation: "Colombo warehouse" }
     const withLines = await create(user, { customerId, type: "service", serviceCharge: 5000, items: [{ productId, quantity: 1 }] })
     expect(withLines.statusCode).toBe(400)
