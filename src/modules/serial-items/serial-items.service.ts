@@ -3,7 +3,12 @@ import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
-import { SerialItemsNotAvailableError, SerialItemsPickedError, SerialNumbersTakenError } from "./serial-items.errors.js"
+import {
+  SerialItemsHeldForRepairError,
+  SerialItemsNotAvailableError,
+  SerialItemsPickedError,
+  SerialNumbersTakenError,
+} from "./serial-items.errors.js"
 import type { ListSerialItemsQuery, UnitInput, UpdateSerialItemBody } from "./serial-items.schema.js"
 
 // Units of serial-tracked products (docs/plans/serial-numbers.md). A unit is registered in stock (a GRN delivery or a
@@ -260,8 +265,8 @@ export async function removeUnits(
 }
 
 /**
- * Locks the units (id order) and checks they are this product's, in stock in the warehouse and not scanned on a draft
- * invoice (kept for it, docs/plans/serial-numbers.md §3.5).
+ * Locks the units (id order) and checks they are this product's, in stock in the warehouse, not scanned on a draft
+ * invoice (kept for it, docs/plans/serial-numbers.md §3.5) and not held for a repair (docs/plans/after-sales.md D21).
  */
 export async function lockUnits(tx: Prisma.TransactionClient, productId: string, serialItemIds: readonly number[], warehouseId: number) {
   const ids = [...new Set(serialItemIds)].toSorted((a, b) => a - b)
@@ -287,6 +292,13 @@ export async function lockUnits(tx: Prisma.TransactionClient, productId: string,
     throw new SerialItemsPickedError(
       picks.map((pick) => ({ serialNumber: pick.serialItem.serialNumber, invoice: pick.invoice.invoiceNumber ?? pick.invoice.draftNumber })),
     )
+  }
+  const holds = await tx.repairSerialItem.findMany({
+    where: { serialItemId: { in: ids }, releasedAt: null, isDeleted: false },
+    select: { serialItem: { select: { serialNumber: true } }, repair: { select: { repairNumber: true } } },
+  })
+  if (holds.length > 0) {
+    throw new SerialItemsHeldForRepairError(holds.map((hold) => ({ serialNumber: hold.serialItem.serialNumber, repair: hold.repair.repairNumber })))
   }
   return units
 }

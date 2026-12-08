@@ -40,6 +40,7 @@ beforeAll(async () => {
     "REPAIR_RECEIVED_NOTES.EDIT",
     "REPAIR_RECEIVED_NOTES.CONFIRM",
     "REPAIR_RECEIVED_NOTES.CANCEL",
+    "REPAIR_RECEIVED_NOTES.REOPEN",
   ])
   viewer = await signIn(app, ["REPAIR_RECEIVED_NOTES.VIEW"])
   branchId = await mainBranchId()
@@ -74,6 +75,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  await db.repairJobEvent.deleteMany({ where: { repairReceivedNoteId: { in: noteIds } } })
   await db.repairReceivedNoteItem.deleteMany({ where: { repairReceivedNoteId: { in: noteIds } } })
   await db.repairReceivedNote.deleteMany({ where: { id: { in: noteIds } } })
   await db.serialItemAccessory.deleteMany({ where: { serialItemId: unitId } })
@@ -198,8 +200,27 @@ describe("a repair received note's life", () => {
 
   it("cancels with a reason, which frees the unit for another note", async () => {
     const res = await call("POST", `/${id}/cancel`, { reason: "Customer took it back" })
-    expect(res.json()).toMatchObject({ status: "cancelled", cancelReason: "Customer took it back", canceller: { id: user.id } })
+    expect(res.json()).toMatchObject({
+      status: "cancelled",
+      cancelReason: "Customer took it back",
+      canceller: { id: user.id },
+      events: [
+        { action: "received", toStatus: "received" },
+        { action: "confirmed", fromStatus: "received", toStatus: "repairConfirmed" },
+        { action: "cancelled", fromStatus: "repairConfirmed", toStatus: "cancelled", reason: "Customer took it back" },
+      ],
+    })
     expect((await call("POST", `/${id}/cancel`, { reason: "Again" })).json().error.code).toBe("REPAIR_RECEIVED_NOTE_STATUS")
     expect((await create({ customerId, oldInvoiceId: invoiceId, items: [{ serialNumber: serial }] })).statusCode).toBe(201)
+  })
+
+  it("reopens only while its item isn't in for repair on another note", async () => {
+    expect((await call("POST", `/${id}/reopen`, { reason: "By mistake" })).json().error.code).toBe("ITEM_ALREADY_IN_REPAIR")
+    const other = noteIds.at(-1)!
+    await call("POST", `/${other}/cancel`, { reason: "Taken in twice" })
+    const res = await call("POST", `/${id}/reopen`, { reason: "Cancelled by mistake" })
+    expect(res.json()).toMatchObject({ status: "repairConfirmed", cancelReason: null, cancelledAt: null })
+    expect(res.json().events.at(-1)).toMatchObject({ action: "reopened", fromStatus: "cancelled", toStatus: "repairConfirmed", reason: "Cancelled by mistake" })
+    expect((await call("POST", `/${id}/reopen`, { reason: "Again" })).json().error.code).toBe("REPAIR_RECEIVED_NOTE_STATUS")
   })
 })

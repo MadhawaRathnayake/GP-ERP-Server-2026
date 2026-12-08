@@ -221,6 +221,16 @@ model User {
   modifiedRepairReceivedNotes      RepairReceivedNote[]            @relation("RepairReceivedNoteModifiedBy")
   createdRepairReceivedNoteItems   RepairReceivedNoteItem[]        @relation("RepairReceivedNoteItemCreatedBy")
   modifiedRepairReceivedNoteItems  RepairReceivedNoteItem[]        @relation("RepairReceivedNoteItemModifiedBy")
+  technicianRepairs                Repair[]                        @relation("RepairTechnician")
+  completedRepairs                 Repair[]                        @relation("RepairCompletedBy")
+  createdRepairs                   Repair[]                        @relation("RepairCreatedBy")
+  modifiedRepairs                  Repair[]                        @relation("RepairModifiedBy")
+  createdRepairParts               RepairPart[]                    @relation("RepairPartCreatedBy")
+  modifiedRepairParts              RepairPart[]                    @relation("RepairPartModifiedBy")
+  createdRepairSerialItems         RepairSerialItem[]              @relation("RepairSerialItemCreatedBy")
+  modifiedRepairSerialItems        RepairSerialItem[]              @relation("RepairSerialItemModifiedBy")
+  createdRepairJobEvents           RepairJobEvent[]                @relation("RepairJobEventCreatedBy")
+  modifiedRepairJobEvents          RepairJobEvent[]                @relation("RepairJobEventModifiedBy")
 
   @@index([roleId])
   @@index([branchId])
@@ -243,6 +253,7 @@ model Branch {
   goodsReceivedNotes   GoodsReceivedNote[]   @relation("GoodsReceivedNoteBranch")
   stockTransfers       StockTransfer[]       @relation("StockTransferBranch")
   repairReceivedNotes  RepairReceivedNote[]  @relation("RepairReceivedNoteBranch")
+  repairs              Repair[]              @relation("RepairBranch")
   creator              User?                 @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy            String?
   createdAt            DateTime              @default(now()) @db.Timestamptz(3)
@@ -268,6 +279,7 @@ model Warehouse {
   goodsReceived             GoodsReceivedNoteDelivery[]
   transfersOut              StockTransfer[]             @relation("StockTransferFrom")
   transfersIn               StockTransfer[]             @relation("StockTransferTo")
+  repairParts               RepairPart[] // spare parts taken from here
   creator                   User?                       @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                 String?
   createdAt                 DateTime                    @default(now()) @db.Timestamptz(3)
@@ -418,6 +430,8 @@ model Product {
   grnDeliveryItems         GoodsReceivedNoteDeliveryItem[]
   stockTransferItems       StockTransferItem[]
   repairReceivedNoteItems  RepairReceivedNoteItem[] // items received for repair that are this model
+  repairParts              RepairPart[] // used as a spare part
+  repairPicks              RepairSerialItem[]
   changedAtMs              BigInt                          @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator                  User?                           @relation("ProductCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                String?
@@ -514,9 +528,9 @@ model StockMovement {
 /// Which stock figures a movement changed (docs/plans/warehouses.md §3).
 enum StockMovementKind {
   received // on hand +, available +: a GRN delivery or GRN serials
-  committed // available −, committed +: an invoice finalized
-  released // committed −, available +: an invoice cancelled before its delivery note was issued
-  issued // on hand −, committed −: a delivery note issued
+  committed // available −, committed +: an invoice finalized, or a part added to a repair
+  released // committed −, available +: an invoice cancelled before its delivery note was issued, or a repair's part taken off
+  issued // on hand −, committed −: a delivery note issued, or a repair completed (its parts used)
   returned // on hand +, available +: an invoice cancelled after its delivery note was issued
   adjusted // on hand ±, available ±: a stock adjustment
   imported // on hand +, available +: old-data imports: the opening stock of Main, and of Replacement (scripts/import-old-replacement-stock.ts)
@@ -527,6 +541,7 @@ enum StockMovementKind {
   sent // on hand − and reserved − in the source, in transit +: a stock transfer shipment
   transferReceived // in transit −, on hand + in the destination, available +: a stock transfer receipt
   receivedForInvoice // in transit −, on hand + in the destination, committed +: a receipt of a line that moves an invoice's stock
+  unissued // on hand +, committed +: a completed repair reopened or cancelled: its used parts come back, held for it
 }
 
 // What is physically in each warehouse: one row per product and warehouse that ever held it. Changed only by
@@ -586,6 +601,7 @@ model SerialItem {
   quotations                  Quotation[]                @relation("QuotationOldSerialItem") // service and warranty quotations about it
   claimInvoices               Invoice[]                  @relation("InvoiceOldSerialItem") // service and warranty invoices about it
   repairReceivedNoteItems     RepairReceivedNoteItem[] // the times it was brought in for repair
+  repairPicks                 RepairSerialItem[] // scanned as a spare part on a repair
   creator                     User?                      @relation("SerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                   String?
   createdAt                   DateTime                   @default(now()) @db.Timestamptz(3)
@@ -1747,11 +1763,14 @@ model StockTransferSerialItem {
 
 // ─── After sales (docs/plans/after-sales.md) ───
 
-// received → repairConfirmed (Confirm Repair) → … ; cancelled (with a reason) from received or repairConfirmed. Steps 3
-// and 5 add repairCreated, repairCompleted and issued (Postgres can't drop enum values, so they come when used).
+// The status of the whole repair job (plan D20): received → repairConfirmed (Confirm Repair) → repairCreated (its
+// Repair made) → repairCompleted (the Repair completed); cancelled (with a reason) from any of them, and reopened back.
+// Step 5 adds issued (Postgres can't drop enum values, so they come when used).
 enum RepairReceivedNoteStatus {
   received
   repairConfirmed
+  repairCreated
+  repairCompleted
   cancelled
 }
 
@@ -1792,6 +1811,8 @@ model RepairReceivedNote {
   cancelledBy              String?
   cancelledAt              DateTime?                @db.Timestamptz(3)
   items                    RepairReceivedNoteItem[]
+  repair                   Repair? // its repair, once made (plan D20: at most one, ever)
+  events                   RepairJobEvent[] // the job's history
   branchId                 Int // the branch of the user who made it; never changes
   branch                   Branch                   @relation("RepairReceivedNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator                  User?                    @relation("RepairReceivedNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1839,4 +1860,137 @@ model RepairReceivedNoteItem {
   @@index([repairReceivedNoteId, lineNo])
   @@index([productId])
   @@index([serialItemId])
+}
+
+// inProgress (parts held, serial units scanned) → completed (Complete: parts used) → back with Reopen; cancelled with
+// its job (the RRN's cancel). Step 5 adds issued.
+enum RepairStatus {
+  inProgress
+  completed
+  cancelled
+}
+
+// A repair (the old GPR) of a confirmed repair received note: at most one per note, ever (plan D20). Spare parts are
+// held (committed) while it is in progress and leave stock when it is completed (D19). serviceCharge is what the
+// technician charges, without VAT (how it is invoiced: step 5); required to complete. Status changes only on the
+// server. Hand-written SQL (20261207130000_repairs): CHECKs Repair_service_charge_check, Repair_complete_check.
+model Repair {
+  id                   Int                @id @default(autoincrement())
+  repairNumber         String             @unique // RP26DEC01000001 (modules/numbers)
+  repairReceivedNoteId Int                @unique
+  repairReceivedNote   RepairReceivedNote @relation(fields: [repairReceivedNoteId], references: [id], onDelete: Restrict)
+  reportDate           DateTime           @db.Date // the day of the repair report
+  technicianId         String // the technician doing it (user dropdown TECHNICIAN)
+  technician           User               @relation("RepairTechnician", fields: [technicianId], references: [id], onDelete: Restrict)
+  errorDescription     String? // what was wrong
+  repairTypes          String[]           @default([]) // what was done, in words (the old types of repair)
+  serviceCharge        Decimal?           @db.Decimal(14, 2)
+  status               RepairStatus       @default(inProgress)
+  completer            User?              @relation("RepairCompletedBy", fields: [completedBy], references: [id], onDelete: Restrict)
+  completedBy          String?
+  completedAt          DateTime?          @db.Timestamptz(3)
+  parts                RepairPart[]
+  picks                RepairSerialItem[]
+  events               RepairJobEvent[]
+  branchId             Int // the branch of the user who made it; never changes
+  branch               Branch             @relation("RepairBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator              User?              @relation("RepairCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy            String?
+  createdAt            DateTime           @default(now()) @db.Timestamptz(3)
+  modifier             User?              @relation("RepairModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy           String?
+  modifiedAt           DateTime?          @db.Timestamptz(3)
+  isDeleted            Boolean            @default(false)
+
+  @@index([status, id]) // the list: filtered by status, newest first
+  @@index([createdAt])
+  @@index([technicianId])
+  @@index([repairNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Repair_repairNumber_trgm_idx") // searches (`contains`)
+  @@index([branchId])
+}
+
+// A spare part on a repair: a product, how many, and the warehouse they come from. One live line per product
+// (RepairPart_product_live_key). Saving new parts soft-deletes the old lines, as on StockTransferItem. Hand-written SQL:
+// CHECK RepairPart_quantity_check.
+model RepairPart {
+  id          Int       @id @default(autoincrement())
+  repairId    Int
+  repair      Repair    @relation(fields: [repairId], references: [id], onDelete: Restrict)
+  lineNo      Int // display order, 1, 2, 3, …
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouseId Int
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  quantity    Int // > 0
+  creator     User?     @relation("RepairPartCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy   String?
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  modifier    User?     @relation("RepairPartModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy  String?
+  modifiedAt  DateTime? @db.Timestamptz(3)
+  isDeleted   Boolean   @default(false)
+
+  @@index([repairId, lineNo])
+  @@index([productId])
+  @@index([warehouseId])
+}
+
+// A unit scanned for a serial-tracked part of a repair (a "pick", like InvoiceSerialItem): held for it while it is in
+// stock, used when the repair is completed. releasedAt: taken off, or its repair cancelled. One live pick per unit
+// (RepairSerialItem_serialItemId_live_key).
+model RepairSerialItem {
+  id           Int        @id @default(autoincrement())
+  repairId     Int
+  repair       Repair     @relation(fields: [repairId], references: [id], onDelete: Restrict)
+  productId    String
+  product      Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+  serialItemId Int
+  serialItem   SerialItem @relation(fields: [serialItemId], references: [id], onDelete: Restrict)
+  releasedAt   DateTime?  @db.Timestamptz(3)
+  creator      User?      @relation("RepairSerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy    String?
+  createdAt    DateTime   @default(now()) @db.Timestamptz(3)
+  modifier     User?      @relation("RepairSerialItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy   String?
+  modifiedAt   DateTime?  @db.Timestamptz(3)
+  isDeleted    Boolean    @default(false)
+
+  @@index([repairId])
+  @@index([serialItemId])
+  @@index([productId])
+}
+
+// What happened to a repair job (plan D20).
+enum RepairJobAction {
+  received // the RRN saved
+  confirmed // Confirm Repair
+  repairCreated // its Repair made
+  repairCompleted // the Repair completed
+  repairReopened // a completed Repair back in progress (with a reason)
+  cancelled // the job cancelled (with a reason)
+  reopened // a cancelled job back where it was (with a reason)
+}
+
+// The history of a repair job, appended and never edited: who did what, when, the job's status before and after, and
+// why. Reopen reads the status a job was cancelled at from here. Hand-written SQL: CHECK RepairJobEvent_reason_check.
+model RepairJobEvent {
+  id                   Int                       @id @default(autoincrement())
+  repairReceivedNoteId Int
+  repairReceivedNote   RepairReceivedNote        @relation(fields: [repairReceivedNoteId], references: [id], onDelete: Restrict)
+  repairId             Int? // when it is about the Repair
+  repair               Repair?                   @relation(fields: [repairId], references: [id], onDelete: Restrict)
+  action               RepairJobAction
+  fromStatus           RepairReceivedNoteStatus? // NULL when the RRN was saved
+  toStatus             RepairReceivedNoteStatus
+  reason               String?
+  creator              User?                     @relation("RepairJobEventCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy            String?
+  createdAt            DateTime                  @default(now()) @db.Timestamptz(3)
+  modifier             User?                     @relation("RepairJobEventModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy           String?
+  modifiedAt           DateTime?                 @db.Timestamptz(3)
+  isDeleted            Boolean                   @default(false)
+
+  @@index([repairReceivedNoteId, id])
+  @@index([repairId])
 }

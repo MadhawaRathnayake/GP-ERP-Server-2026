@@ -28,8 +28,25 @@ const dateTime = z
 export const repairReceivedNoteIdParams = z.object({ id: intId })
 
 export const repairReceivedNoteStatus = z
-  .enum(["received", "repairConfirmed", "cancelled"])
-  .describe("received → repairConfirmed (Confirm Repair); cancelled, with a reason, from either")
+  .enum(["received", "repairConfirmed", "repairCreated", "repairCompleted", "cancelled"])
+  .describe(
+    "The repair job's status: received → repairConfirmed (Confirm Repair) → repairCreated (its repair made) → " +
+      "repairCompleted (the repair completed); cancelled, with a reason, from any, and reopened back",
+  )
+
+/** One step of a repair job's history (oldest first). */
+export const repairJobEvent = z.object({
+  id: z.number().int(),
+  action: z
+    .enum(["received", "confirmed", "repairCreated", "repairCompleted", "repairReopened", "cancelled", "reopened"])
+    .describe("repairReopened: a completed repair back in progress; reopened: a cancelled job back where it was"),
+  repairId: z.number().int().nullable().describe("Set when it was about the repair"),
+  fromStatus: repairReceivedNoteStatus.nullable().describe("The job's status before; null when the note was saved"),
+  toStatus: repairReceivedNoteStatus,
+  reason: z.string().nullable().describe("Why: set on repairReopened, cancelled and reopened"),
+  creator: z.object({ id: z.string(), name: z.string() }).nullable(),
+  createdAt: z.date(),
+})
 
 const person = z.object({ id: z.string(), name: z.string() })
 
@@ -118,6 +135,11 @@ export const repairReceivedNote = repairReceivedNoteSummary.extend({
   items: z.array(repairReceivedNoteItem),
   confirmer: person.nullable(),
   canceller: person.nullable(),
+  repair: z
+    .object({ id: z.number().int(), repairNumber: z.string(), status: z.enum(["inProgress", "completed", "cancelled"]) })
+    .nullable()
+    .describe("Its repair, once made (at most one, ever)"),
+  events: z.array(repairJobEvent).describe("The job's history, oldest first"),
 })
 
 export const repairReceivedNotePage = pageResult(repairReceivedNoteSummary)
@@ -221,6 +243,8 @@ export const createRepairReceivedNoteBody = repairReceivedNoteFields
 export const updateRepairReceivedNoteBody = repairReceivedNoteFields.partial()
 
 export const cancelRepairReceivedNoteBody = z.object({ reason: text(500).describe("Why it is cancelled") })
+
+export const reopenRepairReceivedNoteBody = z.object({ reason: text(500).describe("Why it is reopened") })
 
 export type ListRepairReceivedNotesQuery = z.infer<typeof listRepairReceivedNotesQuery>
 export type RepairReceivedNoteItemInput = z.infer<typeof repairReceivedNoteItemInput>

@@ -171,7 +171,7 @@ Report each item as done or not done. A feature isn't finished until all of them
 - **Stock** (`modules/stock`, `docs/plans/warehouses.md` §3): a product has `stockAvailable` (can still be sold),
   `stockCommitted` (sold on a finalized invoice, not yet issued) and `stockInTransit` (sent on a stock transfer, not
   yet received); per warehouse `StockLevel.onHand` and `reserved` (on transfers, not yet sent). Only the stock module's
-  movement functions change them (`receive`, `commit`, `release`, `issue`, `returnIssued`, `adjust`, and for transfers
+  movement functions change them (`receive`, `commit`, `release`, `issue`, `returnIssued`, `adjust`, `unissue` (a completed repair reopened or cancelled), and for transfers
   `reserve`, `unreserve`, `reserveForInvoice`, `unreserveForInvoice`, `send`, `receiveTransfer`, `receiveForInvoice`),
   each writing a `StockMovement` with its `kind` and warehouse, and refusing (409 `NOT_ENOUGH_STOCK`) any figure below
   zero or free stock (on hand − reserved) below zero, so nothing takes reserved goods. Rule: available = Σ on hand −
@@ -210,7 +210,7 @@ stock, branches or numbering follows that plan.
 **They are planned in `docs/plans/after-sales.md`** (repairs and warranty replacements, both repos; read its §0
 first). Until that plan's steps change it, the rest of this section holds.
 
-Repair received notes exist (`modules/repair-received-notes`, steps 1 and 2: received, Confirm Repair, cancel; the `TECHNICIAN` dropdown; `RN` numbers), and so does finding the invoice an item was sold on (`GET /invoices/find`, `invoices.find.ts`; a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Repairs and Troubleshoots don't exist yet, and the quotation's `repairReceiveNoteId` stays free text until step 5 links repair invoices. `Quotation` already has columns for them:
+Repair received notes exist (`modules/repair-received-notes`, steps 1 and 2: received, Confirm Repair; the `TECHNICIAN` dropdown; `RN` numbers), and so do repairs (`modules/repairs`, step 3, server only: `RP` numbers, parts held and used through the stock module, serial units held with `RepairSerialItem`). The note is the head of its repair job (plan D20): cancel and reopen of the whole job are the note's routes, and every step is in `RepairJobEvent`. Finding the invoice an item was sold on: `GET /invoices/find`, `invoices.find.ts` (a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Troubleshoots don't exist yet, repairs aren't invoiced yet (step 5), and the quotation's `repairReceiveNoteId` stays free text until step 5 links repair invoices. `Quotation` already has columns for them:
 `repairReceiveNoteId` (service) and `troubleshootId` (warranty). (The old invoice and the old unit of service and warranty
 quotations are links since `20261112150000_reference_links`: `oldInvoiceId` / `oldSerialItemId` with the number copied
 into `oldInvoiceNumber` / `oldSerialNumber` by `quotations.references.ts`; imported quotations have the old-system

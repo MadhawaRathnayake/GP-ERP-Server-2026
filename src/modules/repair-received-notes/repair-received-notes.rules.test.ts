@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { createRepairReceivedNoteBody, updateRepairReceivedNoteBody } from "./repair-received-notes.schema.js"
-import { allows, customerProblems, requesterProblems, type CustomerFields } from "./repair-received-notes.rules.js"
+import { allows, customerProblems, reopenStatus, requesterProblems, type CustomerFields } from "./repair-received-notes.rules.js"
 
 const gp: CustomerFields = {
   isNonGp: false,
@@ -22,10 +22,36 @@ describe("allows", () => {
     expect(allows("confirm", "cancelled")).toBe(false)
   })
 
-  it("cancels until the repair is made, but not twice", () => {
-    expect(allows("cancel", "received")).toBe(true)
-    expect(allows("cancel", "repairConfirmed")).toBe(true)
+  it("makes the repair of a confirmed note only", () => {
+    expect(allows("createRepair", "repairConfirmed")).toBe(true)
+    expect(allows("createRepair", "received")).toBe(false)
+    expect(allows("createRepair", "repairCreated")).toBe(false)
+  })
+
+  it("cancels the job at any step, but not twice, and reopens only a cancelled one", () => {
+    for (const status of ["received", "repairConfirmed", "repairCreated", "repairCompleted"] as const) {
+      expect(allows("cancel", status)).toBe(true)
+      expect(allows("reopen", status)).toBe(false)
+    }
     expect(allows("cancel", "cancelled")).toBe(false)
+    expect(allows("reopen", "cancelled")).toBe(true)
+  })
+})
+
+describe("reopenStatus", () => {
+  it("goes back to the step the job was cancelled at", () => {
+    expect(reopenStatus("received", false)).toBe("received")
+    expect(reopenStatus("repairConfirmed", true)).toBe("repairConfirmed")
+    expect(reopenStatus("repairCreated", true)).toBe("repairCreated")
+  })
+
+  it("brings a completed repair back in progress", () => {
+    expect(reopenStatus("repairCompleted", true)).toBe("repairCreated")
+  })
+
+  it("works out a note cancelled before the history was kept from its confirmation", () => {
+    expect(reopenStatus(null, false)).toBe("received")
+    expect(reopenStatus(null, true)).toBe("repairConfirmed")
   })
 })
 

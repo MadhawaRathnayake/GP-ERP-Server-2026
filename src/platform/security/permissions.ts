@@ -145,7 +145,15 @@ export const PERMISSIONS = {
     CREATE: "Create repair received notes",
     EDIT: "Edit repair received notes while the item is received (not yet confirmed for repair)",
     CONFIRM: "Confirm repair on received items (Confirm Repair)",
-    CANCEL: "Cancel repair received notes before the repair is made, with a reason",
+    CANCEL: "Cancel a repair job (its repair received note and its repair), with a reason; held parts go back to stock",
+    REOPEN: "Reopen a cancelled repair job, with a reason: it goes back to the step it was cancelled at",
+  },
+  REPAIRS: {
+    VIEW: "View repairs",
+    CREATE: "Create the repair of a repair received note confirmed for repair (holds its spare parts)",
+    EDIT: "Edit repairs in progress: details, spare parts, service charge, scanning the parts' serial numbers",
+    COMPLETE: "Complete repairs (their spare parts leave stock)",
+    REOPEN: "Reopen completed repairs, with a reason (their spare parts come back, held for the repair)",
   },
   PURCHASE_OVERVIEW: {
     VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",

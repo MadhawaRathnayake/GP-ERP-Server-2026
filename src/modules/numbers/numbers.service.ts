@@ -16,6 +16,7 @@ export type DocumentType =
   | "GR" // goods received note
   | "ST" // stock transfer
   | "RN" // repair received note
+  | "RP" // repair
 
 const DRAFT_SUFFIX = "-draft"
 

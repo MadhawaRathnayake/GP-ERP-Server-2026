@@ -52,6 +52,7 @@ export const stockMovementKind = z.enum([
   "sent",
   "transferReceived",
   "receivedForInvoice",
+  "unissued",
 ])
 
 export const listStockMovementsQuery = pageQuery.extend({

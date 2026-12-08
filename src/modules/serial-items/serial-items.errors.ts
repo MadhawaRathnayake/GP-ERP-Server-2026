@@ -21,3 +21,11 @@ export class SerialItemsPickedError extends AppError {
     super(409, "SERIAL_ITEMS_PICKED", `Scanned on an invoice, take them off it first: ${list}`, { picks })
   }
 }
+
+/** Units scanned as spare parts on a repair are held for it (docs/plans/after-sales.md D21). */
+export class SerialItemsHeldForRepairError extends AppError {
+  constructor(holds: { serialNumber: string; repair: string }[]) {
+    const list = holds.map(({ serialNumber, repair }) => `${serialNumber} (for ${repair})`).join(", ")
+    super(409, "SERIAL_ITEMS_HELD_FOR_REPAIR", `Held for a repair, take them off it first: ${list}`, { holds })
+  }
+}

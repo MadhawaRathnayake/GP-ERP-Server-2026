@@ -61,6 +61,8 @@ export async function scanSerial(invoiceId: number, { code, warehouseId }: ScanS
       ).map((row) => row.id)
     }
     if (ids.length === 0) throw new SerialNotFoundError(code)
+    // A repair's scan locks its unit too, so the two can't both take one (each pick table only knows its own picks).
+    await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${ids.toSorted((a, b) => a - b)}::int[]) ORDER BY id FOR UPDATE`
 
     const units = await tx.serialItem.findMany({
       where: { id: { in: ids } },
@@ -73,6 +75,7 @@ export async function scanSerial(invoiceId: number, { code, warehouseId }: ScanS
         warehouse: { select: { name: true } },
         product: { select: { sku: true } },
         invoicePicks: { where: livePick, select: { invoiceId: true, invoice: { select: { draftNumber: true, invoiceNumber: true } } } },
+        repairPicks: { where: livePick, select: { repair: { select: { repairNumber: true } } } },
       },
       orderBy: { serialNumber: "asc" },
     })
@@ -86,6 +89,7 @@ export async function scanSerial(invoiceId: number, { code, warehouseId }: ScanS
       if (!line) problems.push(`${unit.serialNumber} is ${unit.product.sku}, which isn't on this invoice`)
       else if (pick?.invoiceId === invoiceId) problems.push(`${unit.serialNumber} is already scanned`)
       else if (pick) problems.push(`${unit.serialNumber} is on ${pick.invoice.invoiceNumber ?? pick.invoice.draftNumber}`)
+      else if (unit.repairPicks[0]) problems.push(`${unit.serialNumber} is held for repair ${unit.repairPicks[0].repair.repairNumber}`)
       else if (unit.status !== "inStock") problems.push(`${unit.serialNumber} is ${unit.status === "sold" ? "sold" : "no longer in stock"}`)
       else if (unit.warehouseId !== warehouseId) problems.push(`${unit.serialNumber} is in ${unit.warehouse?.name ?? "no warehouse"}, not ${warehouse.name}`)
       else if ((picked.get(line.productId) ?? 0) >= line.quantity) problems.push(`All ${line.quantity} of ${unit.product.sku} are scanned`)

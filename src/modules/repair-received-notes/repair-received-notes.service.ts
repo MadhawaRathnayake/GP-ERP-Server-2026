@@ -7,8 +7,10 @@ import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.serv
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { assertReferencesFit, referenceNumbers, unitSaleProblem } from "#modules/quotations/quotations.references.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
+import { holdParts, releaseParts, releasePicks, repairParts, returnParts } from "#modules/repairs/repairs.parts.js"
 import { ItemAlreadyInRepairError, RepairReceivedNoteStatusError } from "./repair-received-notes.errors.js"
-import { allows, customerProblems, OPEN_STATUSES, requesterProblems } from "./repair-received-notes.rules.js"
+import { jobHistory, recordJobEvent, statusCancelledAt } from "./repair-received-notes.history.js"
+import { allows, customerProblems, OPEN_STATUSES, reopenStatus, requesterProblems } from "./repair-received-notes.rules.js"
 import type {
   CreateRepairReceivedNoteBody,
   ListRepairReceivedNotesQuery,
@@ -16,11 +18,13 @@ import type {
   UpdateRepairReceivedNoteBody,
 } from "./repair-received-notes.schema.js"
 
-// Repair received notes (docs/plans/after-sales.md, step 1): an item a customer brings in for repair, the old RRN.
-// Saved as received; Confirm Repair makes it repairConfirmed; it can be cancelled, with a reason, until its repair is
-// made (step 3). Its status changes only here, in the transaction that causes it (plan D9). An item's serial that the
+// Repair received notes (docs/plans/after-sales.md, steps 1 and 3): an item a customer brings in for repair, the old RRN.
+// Saved as received; Confirm Repair makes it repairConfirmed; making its repair (modules/repairs) repairCreated, and
+// completing it repairCompleted. The note is the head of the repair job (plan D20): cancelling it cancels the whole job
+// (its repair too, giving the parts back), and reopening brings the job back where it was. Its status changes only in
+// the transaction that causes it (D9), and every step is written to the job's history. An item's serial that the
 // system knows links its unit, which fills the product and shows the invoice, customer and warranty it was sold with.
-// Locks, in this order: the note, then the units its items link.
+// Locks, in this order: the note, its repair, the products (stock), then units.
 
 const person = { select: { id: true, name: true } } as const
 const customerSummary = { select: { id: true, code: true, name: true } } as const
@@ -60,6 +64,8 @@ const detailInclude = {
   },
   confirmer: person,
   canceller: person,
+  repair: { select: { id: true, repairNumber: true, status: true } },
+  events: jobHistory,
 } satisfies Prisma.RepairReceivedNoteInclude
 
 export function listRepairReceivedNotes({ q, since, status, ...page }: ListRepairReceivedNotesQuery) {
@@ -131,6 +137,7 @@ export async function createRepairReceivedNote({ items, receivedAt, ...data }: C
       },
     })
     await tx.repairReceivedNoteItem.createMany({ data: lines.map((line) => ({ ...line, repairReceivedNoteId: note.id, createdBy: actor.id })) })
+    await recordJobEvent(tx, { repairReceivedNoteId: note.id, action: "received", fromStatus: null, toStatus: "received" }, actor)
     return note
   })
   return getRepairReceivedNote(id)
@@ -202,20 +209,73 @@ export async function confirmRepair(id: number, actor: Actor) {
       where: { id },
       data: { status: "repairConfirmed", confirmedBy: actor.id, confirmedAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
+    await recordJobEvent(tx, { repairReceivedNoteId: id, action: "confirmed", fromStatus: note.status, toStatus: "repairConfirmed" }, actor)
   })
   return getRepairReceivedNote(id)
 }
 
-/** Cancels a note whose repair isn't made yet, with a reason. */
-export async function cancelRepairReceivedNote(id: number, reason: string, actor: Actor) {
+/**
+ * Cancels the whole job, with a reason (plan D20): the note, and its repair if made. A completed repair's used parts come
+ * back on hand first; then every held part is given back and its scanned units are freed.
+ */
+export async function cancelJob(id: number, reason: string, actor: Actor) {
   await db.$transaction(async (tx) => {
     const note = await lockNote(tx, id)
     if (!allows("cancel", note.status)) throw new RepairReceivedNoteStatusError(note.repairReceivedNoteNumber, note.status, "cancelled")
+    const repair = await lockRepairOf(tx, id)
     const now = new Date()
+    if (repair && repair.status !== "cancelled") {
+      if (repair.status === "completed") await returnParts(tx, repair, "Repair cancelled", actor)
+      const parts = await repairParts(tx, repair.id)
+      await releaseParts(tx, repair, parts, "Repair cancelled", actor)
+      await releasePicks(tx, repair.id, actor)
+      await tx.repair.update({
+        where: { id: repair.id },
+        data: { status: "cancelled", completedBy: null, completedAt: null, modifiedBy: actor.id, modifiedAt: now },
+      })
+    }
     await tx.repairReceivedNote.update({
       where: { id },
       data: { status: "cancelled", cancelReason: reason, cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
+    await recordJobEvent(tx, { repairReceivedNoteId: id, repairId: repair?.id, action: "cancelled", fromStatus: note.status, toStatus: "cancelled", reason }, actor)
+  })
+  return getRepairReceivedNote(id)
+}
+
+/**
+ * Reopens a cancelled job, with a reason, back to the step it was cancelled at (reopenStatus): a repair comes back in
+ * progress with its parts held again (409 NOT_ENOUGH_STOCK naming the part when one was sold meanwhile); its units are
+ * scanned again. The item must still fit the note (its invoice, and not in for repair on another open note).
+ */
+export async function reopenJob(id: number, reason: string, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await lockNote(tx, id)
+    if (!allows("reopen", note.status)) throw new RepairReceivedNoteStatusError(note.repairReceivedNoteNumber, note.status, "reopened")
+    const repair = await lockRepairOf(tx, id)
+    // A job that had a repair always comes back with it in progress (one repair per note, ever).
+    const status = repair ? "repairCreated" : reopenStatus(await statusCancelledAt(tx, id), note.confirmedAt !== null)
+
+    const now = new Date()
+    if (repair) {
+      const parts = await repairParts(tx, repair.id)
+      await holdParts(tx, repair, parts, "Repair reopened", actor)
+      await tx.repair.update({ where: { id: repair.id }, data: { status: "inProgress", modifiedBy: actor.id, modifiedAt: now } })
+    }
+    // The item must still fit the note. Its units are locked after the products the parts locked, as everywhere.
+    const owner = { isNonGp: note.isNonGp, customerId: note.customerId, oldInvoiceId: note.oldInvoiceId }
+    await assertReferencesFit({ buyerId: owner.customerId ?? undefined, oldInvoiceId: owner.oldInvoiceId, oldSerialItemId: null }, tx)
+    const units = await tx.repairReceivedNoteItem.findMany({ where: { repairReceivedNoteId: id, isDeleted: false, serialItemId: { not: null } }, select: { serialItemId: true } })
+    const unitIds = units.map((item) => item.serialItemId!).toSorted((a, b) => a - b)
+    if (unitIds.length > 0) await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${unitIds}::int[]) ORDER BY id FOR UPDATE`
+    await assertUnitsFit(tx, unitIds, owner)
+    await assertNotInRepairElsewhere(tx, unitIds, id)
+
+    await tx.repairReceivedNote.update({
+      where: { id },
+      data: { status, cancelReason: null, cancelledBy: null, cancelledAt: null, modifiedBy: actor.id, modifiedAt: now },
+    })
+    await recordJobEvent(tx, { repairReceivedNoteId: id, repairId: repair?.id, action: "reopened", fromStatus: "cancelled", toStatus: status, reason }, actor)
   })
   return getRepairReceivedNote(id)
 }
@@ -240,6 +300,12 @@ async function assertTechnician(userId: string) {
   if (!(await isDropdownUser("TECHNICIAN", userId))) {
     throw new BadRequestError(`User ${userId} isn't a technician (Admin → Dropdowns, "Technician on repair received notes")`)
   }
+}
+
+/** The note's repair, locked (after the note), or null when it has none. */
+async function lockRepairOf(tx: Tx, repairReceivedNoteId: number) {
+  const [row] = await tx.$queryRaw<{ id: number }[]>`SELECT id FROM "Repair" WHERE "repairReceivedNoteId" = ${repairReceivedNoteId} FOR UPDATE`
+  return row ? tx.repair.findUniqueOrThrow({ where: { id: row.id }, select: { id: true, repairNumber: true, status: true } }) : null
 }
 
 /** Locks the note row and returns it. */
@@ -300,6 +366,20 @@ async function assertUnitsFit(tx: Tx, unitIds: number[], owner: Owner) {
   }
 }
 
+/** Refuses (409) a unit that is in for repair on another open note than `noteId` (null: a new note). */
+async function assertNotInRepairElsewhere(tx: Tx, unitIds: readonly number[], noteId: number | null) {
+  if (unitIds.length === 0) return
+  const inRepair = await tx.repairReceivedNoteItem.findFirst({
+    where: {
+      serialItemId: { in: [...unitIds] },
+      isDeleted: false,
+      repairReceivedNote: { status: { in: OPEN_STATUSES }, isDeleted: false, ...(noteId !== null && { id: { not: noteId } }) },
+    },
+    select: { serialNumber: true, repairReceivedNote: { select: { repairReceivedNoteNumber: true } } },
+  })
+  if (inRepair) throw new ItemAlreadyInRepairError(inRepair.serialNumber!, inRepair.repairReceivedNote.repairReceivedNoteNumber)
+}
+
 // What assertUnitsFit needs to know of a unit's sale.
 const saleSelect = {
   serialNumber: true,
@@ -322,15 +402,7 @@ async function itemLines(tx: Tx, items: readonly RepairReceivedNoteItemInput[], 
   await assertUnitsFit(tx, unitIds, owner)
   const unitRows = await tx.serialItem.findMany({ where: { id: { in: unitIds } }, select: { id: true, serialNumber: true, productId: true } })
 
-  const inRepair = await tx.repairReceivedNoteItem.findFirst({
-    where: {
-      serialItemId: { in: unitIds },
-      isDeleted: false,
-      repairReceivedNote: { status: { in: OPEN_STATUSES }, isDeleted: false, ...(noteId !== null && { id: { not: noteId } }) },
-    },
-    select: { serialNumber: true, repairReceivedNote: { select: { repairReceivedNoteNumber: true } } },
-  })
-  if (inRepair) throw new ItemAlreadyInRepairError(inRepair.serialNumber!, inRepair.repairReceivedNote.repairReceivedNoteNumber)
+  await assertNotInRepairElsewhere(tx, unitIds, noteId)
 
   const productIds = [...new Set([...items.map((item) => item.productId), ...unitRows.map((unit) => unit.productId)].filter((productId) => productId !== null))]
   const products = await tx.product.findMany({

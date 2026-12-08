@@ -85,21 +85,25 @@ type Tx = Prisma.TransactionClient
 export const receive = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "received", warehouseId, changes, source, actor)
 
-/** An invoice is finalized: its goods are sold, so no longer available, but still on the shelf until issued. */
+/** An invoice is finalized, or a part is added to a repair: no longer available, but still on the shelf until issued. */
 export const commit = (tx: Tx, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "committed", null, changes, source, actor)
 
-/** A finalized invoice is cancelled before its delivery note was issued: its goods are available again. */
+/** A finalized invoice is cancelled before its delivery note was issued, or a repair's part is taken off: available again. */
 export const release = (tx: Tx, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "released", null, changes, source, actor)
 
-/** A delivery note is issued: the committed goods leave the warehouse. */
+/** A delivery note is issued, or a repair completed: the committed goods leave the warehouse. */
 export const issue = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "issued", warehouseId, changes, source, actor)
 
 /** A finalized invoice is cancelled after its delivery note was issued: the goods come back into that warehouse. */
 export const returnIssued = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "returned", warehouseId, changes, source, actor)
+
+/** A completed repair is reopened or cancelled: the parts it used come back into that warehouse, still held for it. */
+export const unissue = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
+  move(tx, "unissued", warehouseId, changes, source, actor)
 
 /** A stock adjustment: a signed quantity added to on hand in the warehouse, and to available. */
 export const adjust = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
@@ -157,6 +161,7 @@ const effects: Record<StockMovementKind, Figures> = {
   sent: { ...none, onHand: -1, reserved: -1, inTransit: 1 },
   transferReceived: { ...none, available: 1, onHand: 1, inTransit: -1 },
   receivedForInvoice: { ...none, committed: 1, onHand: 1, inTransit: -1 },
+  unissued: { ...none, committed: 1, onHand: 1 },
 }
 
 /**

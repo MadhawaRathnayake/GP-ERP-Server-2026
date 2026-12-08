@@ -10,12 +10,13 @@ import {
   repairReceivedNoteIdsQuery,
   repairReceivedNotePage,
   repairReceivedNoteSummaryList,
+  reopenRepairReceivedNoteBody,
   serialLookupQuery,
   serialUnit,
   updateRepairReceivedNoteBody,
 } from "./repair-received-notes.schema.js"
 import {
-  cancelRepairReceivedNote,
+  cancelJob,
   confirmRepair,
   createRepairReceivedNote,
   getRepairReceivedNote,
@@ -23,6 +24,7 @@ import {
   listRepairReceivedNotesByIds,
   listTechnicians,
   lookUpSerial,
+  reopenJob,
   updateRepairReceivedNote,
 } from "./repair-received-notes.service.js"
 
@@ -82,7 +84,18 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { params: repairReceivedNoteIdParams, response: { 200: repairReceivedNote } },
       config: {
         permission: "REPAIR_RECEIVED_NOTES.VIEW",
-        cache: ["RepairReceivedNote", "RepairReceivedNoteItem", "Customer", "User", "Product", "SerialItem", "Invoice", "InvoiceItem"],
+        cache: [
+          "RepairReceivedNote",
+          "RepairReceivedNoteItem",
+          "Repair",
+          "RepairJobEvent",
+          "Customer",
+          "User",
+          "Product",
+          "SerialItem",
+          "Invoice",
+          "InvoiceItem",
+        ],
       },
     },
     (req) => getRepairReceivedNote(req.params.id),
@@ -141,11 +154,32 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: repairReceivedNoteIdParams,
         body: cancelRepairReceivedNoteBody,
         response: { 200: repairReceivedNote },
-        description: "Received or confirmed for repair only (409 `REPAIR_RECEIVED_NOTE_STATUS`), with a reason.",
+        description:
+          "Cancels the whole repair job, with a reason (409 `REPAIR_RECEIVED_NOTE_STATUS` when already cancelled): the note " +
+          "and its repair. A completed repair's used parts come back on hand, then every held part is available again and " +
+          "its scanned units are freed.",
       },
       config: { permission: "REPAIR_RECEIVED_NOTES.CANCEL" },
     },
-    (req) => cancelRepairReceivedNote(req.params.id, req.body.reason, actorOf(req)),
+    (req) => cancelJob(req.params.id, req.body.reason, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/reopen",
+    {
+      schema: {
+        params: repairReceivedNoteIdParams,
+        body: reopenRepairReceivedNoteBody,
+        response: { 200: repairReceivedNote },
+        description:
+          "Cancelled only (409 `REPAIR_RECEIVED_NOTE_STATUS`), with a reason: the job goes back to the step it was " +
+          "cancelled at; one with a repair comes back with the repair in progress, its parts held again (409 " +
+          "`NOT_ENOUGH_STOCK` when one was sold meanwhile) and its serial units to scan again. 409 `ITEM_ALREADY_IN_REPAIR` " +
+          "when the item was taken in on another note meanwhile.",
+      },
+      config: { permission: "REPAIR_RECEIVED_NOTES.REOPEN" },
+    },
+    (req) => reopenJob(req.params.id, req.body.reason, actorOf(req)),
   )
 }
 

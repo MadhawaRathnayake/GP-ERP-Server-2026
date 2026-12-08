@@ -1,13 +1,17 @@
 import type { RepairReceivedNoteStatus } from "#generated/prisma/client.js"
 
 // The rules of a repair received note (docs/plans/after-sales.md §3.1, §5.1), each in one place so the technical team's
-// review (step 16) can change it cheaply. Steps 3 and 5 add repairCreated, repairCompleted and issued.
+// review (step 16) can change it cheaply. The note is the head of its repair job (plan D20): its status is the job's.
+// Step 5 adds issued.
 
 /** What each action needs the note's status to be. */
 export const STATUSES_FOR = {
   edit: ["received"],
   confirm: ["received"],
-  cancel: ["received", "repairConfirmed"],
+  createRepair: ["repairConfirmed"],
+  // Until step 5, nothing after the repair is completed: the whole job can be cancelled at any step.
+  cancel: ["received", "repairConfirmed", "repairCreated", "repairCompleted"],
+  reopen: ["cancelled"],
 } as const satisfies Record<string, readonly RepairReceivedNoteStatus[]>
 
 export type RepairReceivedNoteAction = keyof typeof STATUSES_FOR
@@ -17,13 +21,26 @@ export const allows = (action: RepairReceivedNoteAction, status: RepairReceivedN
   (STATUSES_FOR[action] as readonly RepairReceivedNoteStatus[]).includes(status)
 
 /** The item is still with the technical team: in a list's window however old, and can't be taken in again meanwhile. */
-export const OPEN_STATUSES: RepairReceivedNoteStatus[] = ["received", "repairConfirmed"]
+export const OPEN_STATUSES: RepairReceivedNoteStatus[] = ["received", "repairConfirmed", "repairCreated", "repairCompleted"]
 
 /** A status in plain words, for messages. */
 export const STATUS_WORDS: Record<RepairReceivedNoteStatus, string> = {
   received: "received",
   repairConfirmed: "confirmed for repair",
+  repairCreated: "being repaired",
+  repairCompleted: "repaired",
   cancelled: "cancelled",
+}
+
+/**
+ * Where reopening a cancelled job takes it (plan D20): back to the status it was cancelled at, except that a job whose
+ * repair was completed comes back with the repair in progress (cancelling put its parts back in stock, so they are held
+ * and scanned again, and it is completed again). `cancelledAt` is null for a note cancelled before the job's history
+ * was kept (it never had a repair): then it goes back to confirmed if it was confirmed, else to received.
+ */
+export function reopenStatus(cancelledAt: RepairReceivedNoteStatus | null, wasConfirmed: boolean): RepairReceivedNoteStatus {
+  if (cancelledAt === null) return wasConfirmed ? "repairConfirmed" : "received"
+  return cancelledAt === "repairCompleted" ? "repairCreated" : cancelledAt
 }
 
 /** Who the item belongs to, and the invoice it was sold on. */
