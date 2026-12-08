@@ -147,6 +147,7 @@ model User {
   createdUserDropdowns             UserDropdown[]                  @relation("UserDropdownCreatedBy")
   modifiedUserDropdowns            UserDropdown[]                  @relation("UserDropdownModifiedBy")
   salesManagerInvoices             Invoice[]                       @relation("InvoiceSalesManager")
+  confirmedInvoices                Invoice[]                       @relation("InvoiceConfirmedBy")
   finalizedInvoices                Invoice[]                       @relation("InvoiceFinalizedBy")
   cancelledInvoices                Invoice[]                       @relation("InvoiceCancelledBy")
   createdInvoices                  Invoice[]                       @relation("InvoiceCreatedBy")
@@ -989,9 +990,13 @@ model QuotationItem {
 
 // draft (editable, no stock moved) → finalized (numbered, stock taken out of stockInHand). Cancelling a draft stores
 // cancelled, a finalized one cancelledAfterFinalized, so the status shows how far it got. Cancelling gives the stock
-// back (finalized only) and the quotation its status before the invoice.
+// back (finalized only) and the quotation its status before the invoice. A repair invoice is confirmed between draft and
+// finalized: paymentConfirmed or creditConfirmed (back to draft by undoing it); others never are (CHECK
+// Invoice_confirmation_check).
 enum InvoiceStatus {
   draft
+  paymentConfirmed
+  creditConfirmed
   finalized
   cancelled // cancelled while draft
   cancelledAfterFinalized // cancelled while finalized
@@ -1013,7 +1018,12 @@ enum InvoicePaymentMethod {
 // "Invoice_payment_details_check" and "Invoice_number_check", and the partial unique index
 // "Invoice_quotationId_live_key" (one invoice that isn't cancelled per quotation); "Invoice_salesOrderId_live_key"
 // (20261123090000_sales_orders: the same per order).
-// NOT BUILT YET: as on Quotation, repairReceiveNoteId and troubleshootId are plain text with no foreign key.
+// A repair invoice (repairId, after-sales plan D22) is a service invoice made from a completed Repair: its lines are the
+// repair's parts, plus the service charge; no quotation and no sales order. Hand-written SQL
+// (20261208090100_repair_invoices): "Invoice_repairId_live_key" (one invoice that isn't cancelled per repair),
+// "Invoice_sales_order_check" (a sales invoice has its order) and "Invoice_repair_check".
+// NOT BUILT YET: as on Quotation, repairReceiveNoteId (old text, on imported invoices) and troubleshootId are plain text
+// with no foreign key.
 model Invoice {
   id                    Int                   @id @default(autoincrement())
   draftNumber           String                @unique // IN26DEC01000003-draft on create (modules/numbers); old 26NOV_GP01_3-draft
@@ -1022,8 +1032,10 @@ model Invoice {
   quotationId           Int?
   quotation             Quotation?            @relation(fields: [quotationId], references: [id], onDelete: Restrict)
   quotationStatusBefore QuotationStatus? // the quotation's status before it was invoiced; given back on cancel
-  salesOrderId          Int // the quotation's order, or a new one for a direct invoice
-  salesOrder            SalesOrder            @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  salesOrderId          Int? // the quotation's order, or a new one for a direct invoice; none on a repair invoice
+  salesOrder            SalesOrder?           @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  repairId              Int? // a repair invoice: the completed Repair it bills (modules/repair-invoices)
+  repair                Repair?               @relation(fields: [repairId], references: [id], onDelete: Restrict)
   customerId            String
   customer              Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesManagerId        String
@@ -1050,6 +1062,9 @@ model Invoice {
   taxTotal              Decimal               @default(0) @db.Decimal(14, 2)
   grandTotal            Decimal               @default(0) @db.Decimal(14, 2)
   notes                 String? // internal, not printed
+  confirmer             User?                 @relation("InvoiceConfirmedBy", fields: [confirmedBy], references: [id], onDelete: Restrict)
+  confirmedBy           String? // repair invoices: who confirmed payment or credit; kept when cancelled, cleared when undone
+  confirmedAt           DateTime?             @db.Timestamptz(3)
   finalizer             User?                 @relation("InvoiceFinalizedBy", fields: [finalizedBy], references: [id], onDelete: Restrict)
   finalizedBy           String?
   finalizedAt           DateTime?             @db.Timestamptz(3) // the invoice date printed on a finalized invoice
@@ -1081,6 +1096,7 @@ model Invoice {
 
   @@index([quotationId])
   @@index([salesOrderId])
+  @@index([repairId])
   @@index([customerId])
   @@index([salesManagerId])
   @@index([status, id]) // the list: filtered by status, newest first
@@ -1764,13 +1780,14 @@ model StockTransferSerialItem {
 // ─── After sales (docs/plans/after-sales.md) ───
 
 // The status of the whole repair job (plan D20): received → repairConfirmed (Confirm Repair) → repairCreated (its
-// Repair made) → repairCompleted (the Repair completed); cancelled (with a reason) from any of them, and reopened back.
-// Step 5 adds issued (Postgres can't drop enum values, so they come when used).
+// Repair made) → repairCompleted (the Repair completed) → issued (its repair invoice finalized; back to repairCompleted
+// when that invoice is cancelled); cancelled (with a reason) from any of them but issued, and reopened back.
 enum RepairReceivedNoteStatus {
   received
   repairConfirmed
   repairCreated
   repairCompleted
+  issued
   cancelled
 }
 
@@ -1863,17 +1880,19 @@ model RepairReceivedNoteItem {
 }
 
 // inProgress (parts held, serial units scanned) → completed (Complete: parts used) → back with Reopen; cancelled with
-// its job (the RRN's cancel). Step 5 adds issued.
+// its job (the RRN's cancel). completed → issued when its repair invoice is finalized, back when that is cancelled.
 enum RepairStatus {
   inProgress
   completed
+  issued
   cancelled
 }
 
 // A repair (the old GPR) of a confirmed repair received note: at most one per note, ever (plan D20). Spare parts are
 // held (committed) while it is in progress and leave stock when it is completed (D19). serviceCharge is what the
-// technician charges, without VAT (how it is invoiced: step 5); required to complete. Status changes only on the
-// server. Hand-written SQL (20261207130000_repairs): CHECKs Repair_service_charge_check, Repair_complete_check.
+// technician charges, without VAT; required to complete, and copied to its repair invoice (D22), which can change it.
+// Status changes only on the server. Hand-written SQL (20261207130000_repairs): CHECKs Repair_service_charge_check,
+// Repair_complete_check (recreated in 20261208090100_repair_invoices for issued).
 model Repair {
   id                   Int                @id @default(autoincrement())
   repairNumber         String             @unique // RP26DEC01000001 (modules/numbers)
@@ -1892,6 +1911,7 @@ model Repair {
   parts                RepairPart[]
   picks                RepairSerialItem[]
   events               RepairJobEvent[]
+  invoices             Invoice[] // its repair invoices: at most one isn't cancelled
   branchId             Int // the branch of the user who made it; never changes
   branch               Branch             @relation("RepairBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator              User?              @relation("RepairCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1969,6 +1989,12 @@ enum RepairJobAction {
   repairReopened // a completed Repair back in progress (with a reason)
   cancelled // the job cancelled (with a reason)
   reopened // a cancelled job back where it was (with a reason)
+  invoiceCreated // a draft repair invoice made (the status doesn't change)
+  issued // the repair invoice finalized
+  invoiceCancelled // the repair invoice cancelled (with a reason); a finalized one takes the job back to repairCompleted
+  paymentConfirmed // the repair invoice's payment confirmed
+  creditConfirmed // the repair invoice's credit confirmed
+  confirmationUndone // the repair invoice back to draft
 }
 
 // The history of a repair job, appended and never edited: who did what, when, the job's status before and after, and

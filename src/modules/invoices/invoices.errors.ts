@@ -64,6 +64,13 @@ export class SerialNotAvailableError extends AppError {
   }
 }
 
+/** A repair invoice is made, changed, finalized and cancelled through its own routes (POST /repair-invoices/…). */
+export class RepairInvoiceError extends AppError {
+  constructor(id: number) {
+    super(409, "REPAIR_INVOICE", `Invoice ${id} is a repair invoice: open it from Repair invoices`)
+  }
+}
+
 /** An invoice imported from the old system can't be cancelled here: its stock and units are as the old system left them. */
 export class InvoiceImportedError extends AppError {
   constructor(id: number) {

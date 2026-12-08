@@ -28,13 +28,17 @@ describe("allows", () => {
     expect(allows("createRepair", "repairCreated")).toBe(false)
   })
 
-  it("cancels the job at any step, but not twice, and reopens only a cancelled one", () => {
+  it("cancels the job at any step before it is issued, but not twice, and reopens only a cancelled one", () => {
     for (const status of ["received", "repairConfirmed", "repairCreated", "repairCompleted"] as const) {
       expect(allows("cancel", status)).toBe(true)
       expect(allows("reopen", status)).toBe(false)
     }
     expect(allows("cancel", "cancelled")).toBe(false)
     expect(allows("reopen", "cancelled")).toBe(true)
+  })
+
+  it("changes nothing on an issued job: its invoice is cancelled first", () => {
+    for (const action of ["edit", "confirm", "createRepair", "cancel", "reopen"] as const) expect(allows(action, "issued")).toBe(false)
   })
 })
 

@@ -2,14 +2,14 @@ import type { RepairReceivedNoteStatus } from "#generated/prisma/client.js"
 
 // The rules of a repair received note (docs/plans/after-sales.md §3.1, §5.1), each in one place so the technical team's
 // review (step 16) can change it cheaply. The note is the head of its repair job (plan D20): its status is the job's.
-// Step 5 adds issued.
 
 /** What each action needs the note's status to be. */
 export const STATUSES_FOR = {
   edit: ["received"],
   confirm: ["received"],
   createRepair: ["repairConfirmed"],
-  // Until step 5, nothing after the repair is completed: the whole job can be cancelled at any step.
+  // Any step before it is issued; an issued job's invoice is cancelled first (and a job with a draft invoice is refused
+  // in the service: modules/repair-invoices).
   cancel: ["received", "repairConfirmed", "repairCreated", "repairCompleted"],
   reopen: ["cancelled"],
 } as const satisfies Record<string, readonly RepairReceivedNoteStatus[]>
@@ -29,6 +29,7 @@ export const STATUS_WORDS: Record<RepairReceivedNoteStatus, string> = {
   repairConfirmed: "confirmed for repair",
   repairCreated: "being repaired",
   repairCompleted: "repaired",
+  issued: "issued",
   cancelled: "cancelled",
 }
 

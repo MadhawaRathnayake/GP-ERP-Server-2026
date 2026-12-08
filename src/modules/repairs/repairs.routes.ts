@@ -76,6 +76,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "Product",
           "Warehouse",
           "SerialItem",
+          "Invoice",
         ],
       },
     },
@@ -169,7 +170,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: reopenRepairBody,
         response: { 200: repair },
         description:
-          "Completed only (409 `REPAIR_STATUS`), with a reason: back in progress. Its used parts come back on hand, held " +
+          "Completed only (409 `REPAIR_STATUS`; 409 `REPAIR_INVOICED` while it has an invoice that isn't cancelled), with a reason: back in progress. Its used parts come back on hand, held " +
           "for it, and its units back in stock, still scanned for it. The note becomes repairCreated.",
       },
       config: { permission: "REPAIRS.REOPEN" },

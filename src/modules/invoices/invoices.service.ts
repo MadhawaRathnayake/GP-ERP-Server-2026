@@ -18,6 +18,7 @@ import {
   InvoiceImportedError,
   InvoiceNotDraftError,
   QuotationNotConfirmedError,
+  RepairInvoiceError,
 } from "./invoices.errors.js"
 import { addMonths, contentProblems, paymentProblems, quantitiesByProduct, stockShortages, type StockNeed } from "./invoices.rules.js"
 import { invoiceStockOnTransfers } from "#modules/stock-transfers/stock-transfers.service.js"
@@ -33,8 +34,10 @@ import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, Upd
 // delivery note (modules/delivery-notes), whose issuing takes the goods out of the warehouse; cancelling cancels the note.
 //
 // Serial-tracked lines need a scanned unit for every unit before finalizing (invoices.serials.ts); finalizing sells
-// them and starts each line's warranty. NOT BUILT YET: the troubleshoot/repair status updates. Hook them into
-// finalizeInvoice and cancelInvoice when those modules exist.
+// them and starts each line's warranty. A repair invoice (repairId) is an invoice too, but it moves no stock and its
+// job's statuses move with it, so it has its own list and actions (modules/repair-invoices): these refuse it (409
+// REPAIR_INVOICE) and leave it out. NOT BUILT YET: the troubleshoot status updates. Hook them into finalizeInvoice and
+// cancelInvoice when that module exists.
 
 const summaryInclude = {
   quotation: { select: { id: true, quotationNumber: true } },
@@ -129,6 +132,7 @@ export function listInvoices({ q, since, status, type, customerId, quotationId, 
     ...(type && { type }),
     ...(customerId && { customerId }),
     ...(quotationId && { quotationId }),
+    repairId: null, // repair invoices have their own list (GET /repair-invoices)
     isDeleted: false,
   }
   return paginate(
@@ -140,12 +144,12 @@ export function listInvoices({ q, since, status, type, customerId, quotationId, 
 
 /** List rows of just these invoices, e.g. the ones a live `invoice` event named. */
 export function listInvoicesByIds(ids: number[]) {
-  return db.invoice.findMany({ where: { id: { in: ids }, isDeleted: false }, include: summaryInclude, orderBy: { id: "desc" } })
+  return db.invoice.findMany({ where: { id: { in: ids }, repairId: null, isDeleted: false }, include: summaryInclude, orderBy: { id: "desc" } })
 }
 
 export async function getInvoice(id: number) {
   const invoice = await db.invoice.findUnique({ where: { id }, include: detailInclude })
-  if (!invoice) throw new NotFoundError("Invoice", String(id))
+  if (!invoice || invoice.repairId !== null) throw new NotFoundError("Invoice", String(id))
   return invoice
 }
 
@@ -250,9 +254,10 @@ export async function updateInvoice(id: number, { items, ...data }: UpdateInvoic
     await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
     const before = await tx.invoice.findUnique({
       where: { id },
-      select: { status: true, type: true, serviceCharge: true, paymentMethod: true, paymentDetails: true },
+      select: { status: true, type: true, repairId: true, serviceCharge: true, paymentMethod: true, paymentDetails: true },
     })
     if (!before) throw new NotFoundError("Invoice", String(id))
+    if (before.repairId !== null) throw new RepairInvoiceError(id)
     if (before.status !== "draft") throw new InvoiceNotDraftError(id)
     const serviceCharge = data.serviceCharge === undefined ? before.serviceCharge : data.serviceCharge
     assertRules(
@@ -293,6 +298,7 @@ export async function finalizeInvoice(id: number, actor: Actor) {
       select: {
         status: true,
         type: true,
+        repairId: true,
         branchId: true,
         items: {
           where: { isDeleted: false },
@@ -301,6 +307,7 @@ export async function finalizeInvoice(id: number, actor: Actor) {
       },
     })
     if (!invoice) throw new NotFoundError("Invoice", String(id))
+    if (invoice.repairId !== null) throw new RepairInvoiceError(id)
     if (invoice.status !== "draft") throw new InvoiceNotDraftError(id)
 
     // In the invoice's branch, so the number matches the document whoever finalizes it.
@@ -358,6 +365,7 @@ export async function cancelInvoice(id: number, actor: Actor) {
         status: true,
         invoiceNumber: true,
         isImported: true,
+        repairId: true,
         quotationId: true,
         quotationStatusBefore: true,
         items: { where: { isDeleted: false }, select: { productId: true, quantity: true } },
@@ -365,6 +373,7 @@ export async function cancelInvoice(id: number, actor: Actor) {
       },
     })
     if (!invoice) throw new NotFoundError("Invoice", String(id))
+    if (invoice.repairId !== null) throw new RepairInvoiceError(id)
     if (cancelledStatuses.includes(invoice.status)) throw new InvoiceCancelledError(id)
     if (invoice.isImported) throw new InvoiceImportedError(id)
 
@@ -502,7 +511,7 @@ async function lockProducts(tx: Prisma.TransactionClient, needs: readonly StockN
   await tx.$queryRaw`SELECT id FROM "Product" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`
 }
 
-async function assertActiveCustomer(id: string) {
+export async function assertActiveCustomer(id: string) {
   const customer = await db.customer.findUnique({ where: { id }, select: { isDeleted: true } })
   if (!customer || customer.isDeleted) throw new BadRequestError(`Customer ${id} doesn't exist or is deleted`)
 }

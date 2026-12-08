@@ -15,3 +15,10 @@ export class RepairExistsError extends AppError {
     super(409, "REPAIR_EXISTS", `${repairReceivedNoteNumber} already has repair ${repairNumber}`, { repairNumber })
   }
 }
+
+/** A repair with an invoice that isn't cancelled can't be reopened, nor its job cancelled: the invoice is cancelled first. */
+export class RepairInvoicedError extends AppError {
+  constructor(repairNumber: string, invoiceNumber: string) {
+    super(409, "REPAIR_INVOICED", `${repairNumber} has invoice ${invoiceNumber}: cancel the invoice first`, { invoiceNumber })
+  }
+}

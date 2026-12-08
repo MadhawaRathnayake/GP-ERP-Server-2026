@@ -4,7 +4,7 @@ import { NotFoundError } from "#http/errors.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { SerialItemsNotAvailableError } from "#modules/serial-items/serial-items.errors.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
-import { InvoiceNotDraftError, SerialNotAvailableError, SerialNotFoundError, SerialsMissingError } from "./invoices.errors.js"
+import { InvoiceNotDraftError, RepairInvoiceError, SerialNotAvailableError, SerialNotFoundError, SerialsMissingError } from "./invoices.errors.js"
 import type { ScanSerialBody } from "./invoices.schema.js"
 
 // Serial numbers on invoices (docs/plans/serial-numbers.md §3.5). Finance makes the draft; the warehouse scans a unit
@@ -211,10 +211,13 @@ async function lockDraft(tx: Tx, invoiceId: number) {
     where: { id: invoiceId },
     select: {
       status: true,
+      repairId: true,
       items: { where: { isDeleted: false }, select: { productId: true, quantity: true, product: { select: { sku: true, trackingType: true } } } },
     },
   })
   if (!invoice) throw new NotFoundError("Invoice", String(invoiceId))
+  // A repair's serial parts are scanned on the repair, and its invoice moves no stock.
+  if (invoice.repairId !== null) throw new RepairInvoiceError(invoiceId)
   if (invoice.status !== "draft") throw new InvoiceNotDraftError(invoiceId)
   return invoice.items
 }

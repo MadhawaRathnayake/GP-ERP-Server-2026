@@ -52,6 +52,26 @@ GP ERP holds the company's money and stock. Every design and every change follow
 **Agents:** do the right thing for performance and accuracy, not what pleases the person asking. Disagree when a
 request or idea is wrong, and say why.
 
+## Never delete data (mandatory, above every other rule)
+
+The company's data was lost once by an agent's delete. It must never happen again.
+
+1. **Never delete, remove, truncate, drop, overwrite or reset data, anywhere**: the database (`DELETE`, `TRUNCATE`,
+   `DROP`, `deleteMany`, `delete`, an `UPDATE` that blanks or replaces values, `prisma migrate reset`, `db push
+   --force-reset`, dropping or recreating a database or schema), backups (`C:\mongo-backups` and any other), files
+   the user made, uploads, Redis, browser storage, Contentful, Postman or any other service. Not for test data, not to
+   "clean up", not to re-run an import, not to make a script or a test pass, not even when it looks harmless.
+2. **Only the user deletes.** If a task seems to need a delete, stop and tell the user exactly what would be removed and
+   why. Do nothing until the user, in their own message, explicitly approves that one delete. An approval covers only
+   that delete, never the next one.
+3. **Repairs and imports only add.** A restore or import inserts what is missing and leaves every existing row as it is.
+   A script that would delete or replace rows to start over is not written or run.
+4. **Read before you write.** Before any command that writes to the database, check what it touches (`SELECT` first),
+   and say what it will change. Prefer read-only queries; use a transaction for writes so a failure leaves nothing half
+   done.
+5. Code that deletes as a feature (a user deleting a draft through the app, soft deletes) is fine to write; running it
+   against real data yourself is not.
+
 ## Rules for AI agents (mandatory)
 
 1. **Git is read-only.** Allowed: commands that only read: `git status`, `git log`, `git diff`, `git show`,
@@ -62,7 +82,10 @@ request or idea is wrong, and say why.
    a task seems to need it. Leave changes uncommitted; the user commits. (Enforced for Claude Code by
    `.claude/hooks/git-read-only.mjs`.)
 2. **Code quality first. Do only the necessary changes.** Match the surrounding code's style, naming and comment
-   density. No drive-by refactors, renames or reformatting.
+   density. No drive-by refactors, renames or reformatting. A comment must help the next reader (a developer or an
+   agent) change the code correctly: the *why* that the code can't show. No counts or lists that go stale ("12 so
+   far"), no history of the change, no restating what the code says. If unsure, leave it out. (Existing comments are
+   to be reviewed by the owner; don't clean them up unasked.)
 3. **Ask before broad changes:** a new dependency, a new top-level folder, a change to `platform/`, or a change across
    many modules. Explain the plan first. Exception: adding a feature's own permission codes to
    `src/platform/security/permissions.ts` is a normal part of every new feature (see "Access" below), not a platform
@@ -210,7 +233,7 @@ stock, branches or numbering follows that plan.
 **They are planned in `docs/plans/after-sales.md`** (repairs and warranty replacements, both repos; read its §0
 first). Until that plan's steps change it, the rest of this section holds.
 
-Repair received notes exist (`modules/repair-received-notes`, steps 1 and 2: received, Confirm Repair; the `TECHNICIAN` dropdown; `RN` numbers), and so do repairs (`modules/repairs`, step 3, server only: `RP` numbers, parts held and used through the stock module, serial units held with `RepairSerialItem`). The note is the head of its repair job (plan D20): cancel and reopen of the whole job are the note's routes, and every step is in `RepairJobEvent`. Finding the invoice an item was sold on: `GET /invoices/find`, `invoices.find.ts` (a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Troubleshoots don't exist yet, repairs aren't invoiced yet (step 5), and the quotation's `repairReceiveNoteId` stays free text until step 5 links repair invoices. `Quotation` already has columns for them:
+Repair received notes exist (`modules/repair-received-notes`, steps 1 and 2: received, Confirm Repair; the `TECHNICIAN` dropdown; `RN` numbers), and so do repairs (`modules/repairs`, step 3, server only: `RP` numbers, parts held and used through the stock module, serial units held with `RepairSerialItem`). The note is the head of its repair job (plan D20): cancel and reopen of the whole job are the note's routes, and every step is in `RepairJobEvent`. Finding the invoice an item was sold on: `GET /invoices/find`, `invoices.find.ts` (a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Repairs are invoiced by `modules/repair-invoices` (step 5, D22): an `Invoice` of type `service` with `repairId` (no quotation, no sales order), its own routes, keys `REPAIR_INVOICES.*` and live event `repairInvoice`; it moves no stock, and finalizing it makes the job `issued`. The generic invoice routes leave repair invoices out or refuse them (`409 REPAIR_INVOICE`). Troubleshoots don't exist yet. The quotation's and invoice's `repairReceiveNoteId` stays free text (old service documents); new repair income is the repair invoice. `Quotation` already has columns for them:
 `repairReceiveNoteId` (service) and `troubleshootId` (warranty). (The old invoice and the old unit of service and warranty
 quotations are links since `20261112150000_reference_links`: `oldInvoiceId` / `oldSerialItemId` with the number copied
 into `oldInvoiceNumber` / `oldSerialNumber` by `quotations.references.ts`; imported quotations have the old-system
@@ -219,7 +242,7 @@ these as real relations, and don't invent tables for them. When you build one of
 that table's id type, add the foreign key (hand-written migration), check the id in `quotations.service.ts`, and give
 the select its options in the client's `pages/Quotations/lines.ts` (`referenceOptions`, used by the quotation and
 invoice forms). `productModel` (warranty) is plain text by design, not a reference. `Invoice` copies the same columns
-from its quotation. Invoices also wait for troubleshoot/repair status updates; see the note at the top of `invoices.service.ts`.
+from its quotation. Invoices also wait for troubleshoot status updates; see the note at the top of `invoices.service.ts`.
 Serial numbers are being built from `docs/plans/serial-numbers.md` (steps 1–4 done: one stock figure, stock
 adjustments, `modules/serial-items`, `modules/accessories`, GRN deliveries, invoice serials (`invoices.serials.ts`) and
 warranty). Delivery notes exist (`src/modules/delivery-notes/`) up to issuing: draft on finalize, item

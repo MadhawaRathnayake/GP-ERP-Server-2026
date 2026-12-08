@@ -8,6 +8,7 @@ import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { assertReferencesFit, referenceNumbers, unitSaleProblem } from "#modules/quotations/quotations.references.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import { holdParts, releaseParts, releasePicks, repairParts, returnParts } from "#modules/repairs/repairs.parts.js"
+import { assertNotInvoiced } from "#modules/repairs/repairs.service.js"
 import { ItemAlreadyInRepairError, RepairReceivedNoteStatusError } from "./repair-received-notes.errors.js"
 import { jobHistory, recordJobEvent, statusCancelledAt } from "./repair-received-notes.history.js"
 import { allows, customerProblems, OPEN_STATUSES, reopenStatus, requesterProblems } from "./repair-received-notes.rules.js"
@@ -216,13 +217,15 @@ export async function confirmRepair(id: number, actor: Actor) {
 
 /**
  * Cancels the whole job, with a reason (plan D20): the note, and its repair if made. A completed repair's used parts come
- * back on hand first; then every held part is given back and its scanned units are freed.
+ * back on hand first; then every held part is given back and its scanned units are freed. A job whose repair has an
+ * invoice that isn't cancelled is refused (409 REPAIR_INVOICED): the invoice is cancelled first.
  */
 export async function cancelJob(id: number, reason: string, actor: Actor) {
   await db.$transaction(async (tx) => {
     const note = await lockNote(tx, id)
     if (!allows("cancel", note.status)) throw new RepairReceivedNoteStatusError(note.repairReceivedNoteNumber, note.status, "cancelled")
     const repair = await lockRepairOf(tx, id)
+    if (repair) await assertNotInvoiced(tx, repair)
     const now = new Date()
     if (repair && repair.status !== "cancelled") {
       if (repair.status === "completed") await returnParts(tx, repair, "Repair cancelled", actor)

@@ -1,4 +1,4 @@
-// `npm run import:old-invoices -- <dir> [--dry-run | --apply]`
+// `npm run import:old-invoices -- <dir> [--dry-run | --apply] [--restore-lines]`
 // One-off move of the old system's invoices, after `import:old-data` (products, customers) and `import:old-quotations`.
 // <dir> holds `bsondump` output (one document per line) of the old collections invoices, users, repairreceivednotes and
 // troubleshootings, and the optional user-map.json (see import-old-quotations.ts).
@@ -382,7 +382,47 @@ async function insertInChunks<T>(label: string, rows: T[], insert: (data: T[]) =
   if (rows.length) process.stdout.write("\n")
 }
 
-if (mode !== "report") {
+// --restore-lines (with --dry-run or --apply): Invoice already has these invoices but their lines are gone. Only adds
+// InvoiceItem rows, to each old invoice (imported, or an old draft kept open) that has none and whose stored grand total is the one worked out here;
+// every other invoice is listed and left as it is. Never deletes or changes a row.
+if (mode !== "report" && args.includes("--restore-lines")) {
+  try {
+    await db.$transaction(
+      async (tx) => {
+        const existing = await tx.invoice.findMany({
+          select: { id: true, invoiceNumber: true, draftNumber: true, grandTotal: true, createdBy: true, createdAt: true, _count: { select: { items: true } } },
+        })
+        const byNumber = new Map(existing.map((i) => [i.invoiceNumber ?? i.draftNumber, i]))
+        const items: Prisma.InvoiceItemCreateManyInput[] = []
+        const skipped: string[] = []
+        let restored = 0
+        for (const c of converted) {
+          if (c.items.length === 0) continue
+          const number = c.invoice.invoiceNumber ?? c.invoice.draftNumber
+          const here = byNumber.get(number)
+          if (!here) skipped.push(`${number}: not in Invoice`)
+          else if (here._count.items > 0) skipped.push(`${number}: already has lines`)
+          else if (!here.grandTotal.equals(c.invoice.grandTotal as Prisma.Decimal))
+            skipped.push(`${number}: stored total ${here.grandTotal.toFixed(2)}, lines give ${(c.invoice.grandTotal as Prisma.Decimal).toFixed(2)}`)
+          else {
+            restored++
+            for (const item of c.items) items.push({ ...item, invoiceId: here.id, createdBy: here.createdBy, createdAt: here.createdAt })
+          }
+        }
+        await insertInChunks("InvoiceItem", items, (data) => tx.invoiceItem.createMany({ data }))
+        console.log(`Restored ${items.length} lines on ${restored} invoices. Left as they are: ${skipped.length}`)
+        writeFileSync(path.join(dir, "report-restore-lines.txt"), skipped.join("\r\n"))
+        console.log(`Those left: ${path.join(dir, "report-restore-lines.txt")}`)
+        if (mode === "dry-run") throw new RolledBack()
+      },
+      { maxWait: 60_000, timeout: 30 * 60_000 },
+    )
+    console.log("Committed.")
+  } catch (err) {
+    if (!(err instanceof RolledBack)) throw err
+    console.log("Dry run: everything was written and then rolled back. Run with --apply to keep it.")
+  }
+} else if (mode !== "report") {
   try {
     await db.$transaction(
       async (tx) => {

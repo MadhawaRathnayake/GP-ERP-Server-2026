@@ -12,7 +12,7 @@ import { allows as noteAllows } from "#modules/repair-received-notes/repair-rece
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { NotEnoughStockError, type StockShortfall } from "#modules/stock/stock.errors.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
-import { RepairExistsError, RepairStatusError } from "./repairs.errors.js"
+import { RepairExistsError, RepairInvoicedError, RepairStatusError } from "./repairs.errors.js"
 import {
   holdParts,
   livePick,
@@ -24,6 +24,7 @@ import {
   scanPart,
   useParts,
 } from "./repairs.parts.js"
+import { LIVE_STATUSES as LIVE_INVOICE_STATUSES } from "#modules/repair-invoices/repair-invoices.rules.js"
 import { allows, OPEN_STATUSES, partChanges, picksToRelease, type PartLine } from "./repairs.rules.js"
 import type { CreateRepairBody, ListRepairsQuery, UpdateRepairBody } from "./repairs.schema.js"
 
@@ -76,6 +77,11 @@ const detailInclude = {
   },
   picks: { where: livePick, orderBy: { id: "asc" }, select: { productId: true, serialItem: { select: { id: true, serialNumber: true } } } },
   completer: person,
+  invoices: {
+    where: { isDeleted: false },
+    orderBy: { id: "desc" },
+    select: { id: true, draftNumber: true, invoiceNumber: true, status: true, grandTotal: true },
+  },
 } satisfies Prisma.RepairInclude
 
 export function listRepairs({ q, since, status, ...page }: ListRepairsQuery) {
@@ -240,6 +246,7 @@ export async function reopenRepair(id: number, reason: string, actor: Actor) {
   await db.$transaction(async (tx) => {
     const { note, repair } = await lockJob(tx, id)
     if (!allows("reopen", repair.status)) throw new RepairStatusError(repair.repairNumber, repair.status, "reopened")
+    await assertNotInvoiced(tx, repair)
     await returnParts(tx, repair, "Repair reopened", actor)
     await tx.repair.update({
       where: { id },
@@ -253,6 +260,18 @@ export async function reopenRepair(id: number, reason: string, actor: Actor) {
     )
   })
   return getRepair(id)
+}
+
+/**
+ * 409 REPAIR_INVOICED when the repair has an invoice that isn't cancelled (at most one, Invoice_repairId_live_key): it
+ * bills the repair as it is, so the invoice is cancelled first (plan D20, D22).
+ */
+export async function assertNotInvoiced(tx: Tx, repair: { id: number; repairNumber: string }) {
+  const invoice = await tx.invoice.findFirst({
+    where: { repairId: repair.id, status: { in: [...LIVE_INVOICE_STATUSES] } },
+    select: { draftNumber: true, invoiceNumber: true },
+  })
+  if (invoice) throw new RepairInvoicedError(repair.repairNumber, invoice.invoiceNumber ?? invoice.draftNumber)
 }
 
 // ─── Helpers ───

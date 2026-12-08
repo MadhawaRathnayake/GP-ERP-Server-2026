@@ -22,6 +22,9 @@ export const dbEvents = new EventEmitter<{
   notification: [channel: string, payload: string]
   reconnect: []
 }>()
+// Each live module adds one "notification" listener at startup (12 so far), past Node's default warning at 10. A
+// higher bound keeps the warning for a real leak (listeners added per request).
+dbEvents.setMaxListeners(50)
 
 // Every channel to LISTEN on, now and after each reconnect.
 const channels = new Set([DB_CHANGE_CHANNEL])

@@ -28,22 +28,41 @@ const dateTime = z
 export const repairReceivedNoteIdParams = z.object({ id: intId })
 
 export const repairReceivedNoteStatus = z
-  .enum(["received", "repairConfirmed", "repairCreated", "repairCompleted", "cancelled"])
+  .enum(["received", "repairConfirmed", "repairCreated", "repairCompleted", "issued", "cancelled"])
   .describe(
     "The repair job's status: received → repairConfirmed (Confirm Repair) → repairCreated (its repair made) → " +
-      "repairCompleted (the repair completed); cancelled, with a reason, from any, and reopened back",
+      "repairCompleted (the repair completed) → issued (its repair invoice finalized; back to repairCompleted when " +
+      "that is cancelled); cancelled, with a reason, from any but issued, and reopened back",
   )
 
 /** One step of a repair job's history (oldest first). */
 export const repairJobEvent = z.object({
   id: z.number().int(),
   action: z
-    .enum(["received", "confirmed", "repairCreated", "repairCompleted", "repairReopened", "cancelled", "reopened"])
-    .describe("repairReopened: a completed repair back in progress; reopened: a cancelled job back where it was"),
+    .enum([
+      "received",
+      "confirmed",
+      "repairCreated",
+      "repairCompleted",
+      "repairReopened",
+      "cancelled",
+      "reopened",
+      "invoiceCreated",
+      "issued",
+      "invoiceCancelled",
+      "paymentConfirmed",
+      "creditConfirmed",
+      "confirmationUndone",
+    ])
+    .describe(
+      "repairReopened: a completed repair back in progress; reopened: a cancelled job back where it was; " +
+        "invoiceCreated / paymentConfirmed / creditConfirmed / confirmationUndone / issued / invoiceCancelled: its " +
+        "repair invoice made, confirmed, back to draft, finalized, cancelled",
+    ),
   repairId: z.number().int().nullable().describe("Set when it was about the repair"),
   fromStatus: repairReceivedNoteStatus.nullable().describe("The job's status before; null when the note was saved"),
   toStatus: repairReceivedNoteStatus,
-  reason: z.string().nullable().describe("Why: set on repairReopened, cancelled and reopened"),
+  reason: z.string().nullable().describe("Why: set on repairReopened, cancelled, reopened and invoiceCancelled"),
   creator: z.object({ id: z.string(), name: z.string() }).nullable(),
   createdAt: z.date(),
 })
@@ -136,7 +155,7 @@ export const repairReceivedNote = repairReceivedNoteSummary.extend({
   confirmer: person.nullable(),
   canceller: person.nullable(),
   repair: z
-    .object({ id: z.number().int(), repairNumber: z.string(), status: z.enum(["inProgress", "completed", "cancelled"]) })
+    .object({ id: z.number().int(), repairNumber: z.string(), status: z.enum(["inProgress", "completed", "issued", "cancelled"]) })
     .nullable()
     .describe("Its repair, once made (at most one, ever)"),
   events: z.array(repairJobEvent).describe("The job's history, oldest first"),

@@ -17,13 +17,14 @@ export type RepairAction = keyof typeof STATUSES_FOR
 /** Whether `action` is allowed on a repair in `status`. */
 export const allows = (action: RepairAction, status: RepairStatus) => (STATUSES_FOR[action] as readonly RepairStatus[]).includes(status)
 
-/** Still being worked on or waiting for its invoice: in a list's window however old. Step 5 adds issued, which isn't. */
+/** Still being worked on or waiting for its invoice: in a list's window however old (issued isn't). */
 export const OPEN_STATUSES: RepairStatus[] = ["inProgress", "completed"]
 
 /** A status in plain words, for messages. */
 export const STATUS_WORDS: Record<RepairStatus, string> = {
   inProgress: "in progress",
   completed: "completed",
+  issued: "issued",
   cancelled: "cancelled",
 }
 

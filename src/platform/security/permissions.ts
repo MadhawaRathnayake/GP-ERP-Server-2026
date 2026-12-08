@@ -155,6 +155,16 @@ export const PERMISSIONS = {
     COMPLETE: "Complete repairs (their spare parts leave stock)",
     REOPEN: "Reopen completed repairs, with a reason (their spare parts come back, held for the repair)",
   },
+  REPAIR_INVOICES: {
+    VIEW: "View repair invoices (the invoices of completed repairs)",
+    CREATE: "Create the invoice of a completed repair (a draft: its spare parts and service charge)",
+    EDIT: "Edit draft repair invoices: customer, payment, part prices, service charge",
+    CONFIRM_PAYMENT: "Confirm a draft repair invoice's payment",
+    CONFIRM_CREDIT: "Confirm credit on a draft repair invoice whose payment method is Credit",
+    UNDO_CONFIRMATION: "Undo a repair invoice's payment or credit confirmation (back to draft)",
+    FINALIZE: "Finalize repair invoices once payment or credit is confirmed (the repair is issued)",
+    CANCEL: "Cancel repair invoices, with a reason (a finalized one takes the repair back to completed)",
+  },
   PURCHASE_OVERVIEW: {
     VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",
   },

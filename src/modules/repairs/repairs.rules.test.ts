@@ -18,6 +18,10 @@ describe("allows", () => {
     expect(allows("reopen", "inProgress")).toBe(false)
     expect(allows("reopen", "cancelled")).toBe(false)
   })
+
+  it("changes nothing on an issued repair: its invoice is cancelled first", () => {
+    for (const action of ["edit", "scan", "complete", "reopen"] as const) expect(allows(action, "issued")).toBe(false)
+  })
 })
 
 describe("partChanges", () => {

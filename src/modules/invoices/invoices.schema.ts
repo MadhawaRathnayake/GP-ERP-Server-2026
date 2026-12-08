@@ -26,8 +26,11 @@ const intId = z.coerce.number().int().positive().max(2147483647)
 export const invoiceIdParams = z.object({ id: intId })
 
 export const invoiceStatus = z
-  .enum(["draft", "finalized", "cancelled", "cancelledAfterFinalized"])
-  .describe("draft → finalized (numbered, stock moved). Cancelling a draft → cancelled, a finalized one → cancelledAfterFinalized")
+  .enum(["draft", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterFinalized"])
+  .describe(
+    "draft → finalized (numbered; stock moved, except on a repair invoice). A repair invoice is paymentConfirmed or " +
+      "creditConfirmed in between. Cancelling one not finalized → cancelled, a finalized one → cancelledAfterFinalized",
+  )
 
 export const paymentMethod = z.enum(["cash", "credit", "cheque", "bankTransfer"])
 
@@ -118,7 +121,7 @@ export const invoiceSummary = z.object({
 })
 
 // What the printed invoice shows about the customer.
-const documentCustomer = party.extend({
+export const documentCustomer = party.extend({
   code: z.string(),
   email: z.string().nullable(),
   phones: z.array(z.string()),
@@ -331,7 +334,7 @@ export const foundInvoice = z.object({
 })
 
 export const foundInvoices = z.object({
-  invoices: z.array(foundInvoice).describe("Finalized invoices only, newest first"),
+  invoices: z.array(foundInvoice).describe("Finalized invoices of a sale only (not repair invoices), newest first"),
   total: z.number().int().describe("How many match; more than `invoices` holds when above `limit`"),
 })
 

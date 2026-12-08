@@ -8,7 +8,7 @@ import type { FindInvoicesQuery } from "./invoices.schema.js"
 
 // Finding the invoice an item was sold on, from whatever the customer remembers: a serial, any document number of the
 // sale, their name or phone, the product, the day or the amount. Every detail given must match. Only finalized
-// invoices, newest first. Used by the screens that take an item back (repair received notes; later troubleshoots).
+// invoices of a sale (a repair invoice sold nothing: it has no sales order), newest first. Used by the screens that take an item back (repair received notes; later troubleshoots).
 //
 // Like the sales overview's search (sales-orders.query.ts), each detail is a few small SELECTs joined with UNION, so each
 // can use its own index (trigram indexes for ILIKE, 20261207090000_find_invoice_indexes).
@@ -60,7 +60,7 @@ export async function findInvoices(query: FindInvoicesQuery) {
     // In the search's order, which findMany doesn't keep.
     invoices: ids.flatMap((id) => {
       const invoice = byId.get(id)
-      return invoice ? [toFoundInvoice(invoice, units, matchedIds)] : []
+      return invoice?.salesOrder ? [toFoundInvoice({ ...invoice, salesOrder: invoice.salesOrder }, units, matchedIds)] : []
     }),
     total: found[0]!.total,
   }
@@ -74,12 +74,13 @@ const invoiceInclude = {
   items: { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, include: { product: { select: { sku: true, title: true } } } },
 } satisfies Prisma.InvoiceInclude
 
-type FoundRow = Prisma.InvoiceGetPayload<{ include: typeof invoiceInclude }>
+// A sale's invoice: the search leaves out the ones without a sales order (repair invoices).
+type FoundRow = Prisma.InvoiceGetPayload<{ include: typeof invoiceInclude }> & { salesOrder: { id: number; orderNumber: string } }
 type SoldUnit = { id: number; invoiceId: number | null; productId: string; serialNumber: string }
 
 /** The WHERE conditions on `i` (the invoice), one per detail given. */
 function conditions({ customer, product, from, to, amount }: FindInvoicesQuery, numberPatterns: string[], timezone: string) {
-  const where = [Prisma.sql`i."status" = 'finalized'`, Prisma.sql`NOT i."isDeleted"`]
+  const where = [Prisma.sql`i."status" = 'finalized'`, Prisma.sql`i."salesOrderId" IS NOT NULL`, Prisma.sql`NOT i."isDeleted"`]
   for (const pattern of numberPatterns) where.push(Prisma.sql`i."id" IN (${invoicesWithNumber(pattern)})`)
   if (customer) where.push(Prisma.sql`i."customerId" IN (${customersMatching(customer)})`)
   if (product) {

@@ -51,7 +51,8 @@ export interface DocumentReferences extends Required<ReferenceIds> {
 
 /**
  * Refuses links that contradict each other (400), so nobody can save a document about an item that wasn't sold:
- * - the invoice is a finalized one (a cancelled invoice sold nothing: its goods went back in stock), of the buyer if given;
+ * - the invoice is a finalized one (a cancelled invoice sold nothing: its goods went back in stock), not a repair invoice
+ *   (which bills a repair), of the buyer if given;
  * - the unit is sold, on a finalized invoice, on the linked invoice when there is one, to the buyer if given.
  * Called with the values the document will have (on an edit, the saved ones for what isn't sent).
  */
@@ -62,11 +63,12 @@ export async function assertReferencesFit(
   if (oldInvoiceId !== null) {
     const invoice = await reader.invoice.findUnique({
       where: { id: oldInvoiceId },
-      select: { invoiceNumber: true, status: true, isDeleted: true, customerId: true },
+      select: { invoiceNumber: true, status: true, isDeleted: true, customerId: true, repairId: true },
     })
     if (!invoice || invoice.isDeleted || invoice.status !== "finalized") {
       throw new BadRequestError(`Invoice ${invoice?.invoiceNumber ?? oldInvoiceId} isn't a finalized invoice: a cancelled or draft invoice sold nothing`)
     }
+    if (invoice.repairId !== null) throw new BadRequestError(`Invoice ${invoice.invoiceNumber} is a repair invoice: link the invoice the item was sold on`)
     if (buyerId !== undefined && invoice.customerId !== buyerId) throw new BadRequestError(`Invoice ${invoice.invoiceNumber} was sold to another customer`)
   }
   if (oldSerialItemId !== null) {

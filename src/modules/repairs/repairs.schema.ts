@@ -1,6 +1,7 @@
 import { z } from "zod"
 import { money } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
+import { invoiceStatus } from "#modules/invoices/invoices.schema.js"
 import { dateOnly, documentListLimit, onlySearchesAbove100, searchText } from "#modules/quotations/quotations.schema.js"
 import { repairJobEvent, repairReceivedNoteStatus } from "#modules/repair-received-notes/repair-received-notes.schema.js"
 import { serialNumberText } from "#modules/serial-items/serial-items.schema.js"
@@ -20,8 +21,11 @@ export const repairIdParams = z.object({ id: intId })
 export const repairSerialParams = z.object({ id: intId, serialItemId: intId })
 
 export const repairStatus = z
-  .enum(["inProgress", "completed", "cancelled"])
-  .describe("inProgress → completed (Complete) → inProgress (Reopen); cancelled with its job (POST /repair-received-notes/:id/cancel)")
+  .enum(["inProgress", "completed", "issued", "cancelled"])
+  .describe(
+    "inProgress → completed (Complete) → inProgress (Reopen); completed → issued when its repair invoice is finalized, " +
+      "back when that is cancelled; cancelled with its job (POST /repair-received-notes/:id/cancel)",
+  )
 
 const person = z.object({ id: z.string(), name: z.string() })
 
@@ -85,6 +89,9 @@ export const repair = repairSummary.extend({
   }),
   parts: z.array(repairPart),
   completer: person.nullable(),
+  invoices: z
+    .array(z.object({ id: z.number().int(), draftNumber: z.string(), invoiceNumber: z.string().nullable(), status: invoiceStatus, grandTotal: money }))
+    .describe("Its repair invoices (GET /repair-invoices/:id), newest first; at most one isn't cancelled"),
   events: z.array(repairJobEvent).describe("The whole job's history, oldest first"),
 })
 

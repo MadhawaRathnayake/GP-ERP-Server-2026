@@ -72,7 +72,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         querystring: findInvoicesQuery,
         response: { 200: foundInvoices },
         description:
-          "Finalized invoices matching every detail given, newest first, each with its lines and the units sold on it. " +
+          "Finalized invoices of a sale (not repair invoices) matching every detail given, newest first, each with its lines and the units sold on it. " +
           `Needs one of ${FIND_INVOICE_PERMISSIONS.join(", ")}.`,
       },
     },
