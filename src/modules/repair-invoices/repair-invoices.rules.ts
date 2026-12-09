@@ -42,6 +42,26 @@ export function partPrices(
   return { prices: parts.map((part) => find(sent, part.productId) ?? find(current, part.productId) ?? part.price) }
 }
 
+/**
+ * Whether saving changes the invoice's prices, a guard (REPAIR_INVOICES.CHANGE_PRICES, D27): a part priced other than it
+ * would be without `sent` (its current price, else the product's), or a charge other than `keptCharge` (the invoice's,
+ * else the repair's). Sending the prices it already has changes nothing.
+ */
+export function changesPrices(
+  parts: readonly { productId: string; price: Prisma.Decimal }[],
+  sent: readonly PartPrice[],
+  current: readonly PartPrice[],
+  charge: Prisma.Decimal | undefined,
+  keptCharge: Prisma.Decimal,
+) {
+  if (charge !== undefined && !charge.equals(keptCharge)) return true
+  const kept = partPrices(parts, [], current)
+  const priced = partPrices(parts, sent, current)
+  // A price for a product that isn't a part is refused by the caller (partPrices' problem), not here.
+  if ("problem" in kept || "problem" in priced) return false
+  return priced.prices.some((price, index) => !price.equals(kept.prices[index]!))
+}
+
 /** Not cancelled and not finalized: a repair has at most one invoice that isn't cancelled (Invoice_repairId_live_key). */
 export const OPEN_STATUSES = ["draft", "paymentConfirmed", "creditConfirmed"] as const satisfies readonly InvoiceStatus[]
 export const LIVE_STATUSES = [...OPEN_STATUSES, "finalized"] as const satisfies readonly InvoiceStatus[]

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
+import { Prisma } from "#generated/prisma/client.js"
 import { createRepairBody, updateRepairBody } from "./repairs.schema.js"
-import { allows, missingSerials, partChanges, picksToRelease } from "./repairs.rules.js"
+import { allows, makesFree, missingSerials, partChanges, picksToRelease } from "./repairs.rules.js"
 
 const part = (productId: string, quantity: number, warehouseId = 2) => ({ productId, warehouseId, quantity })
 
@@ -21,6 +22,26 @@ describe("allows", () => {
 
   it("changes nothing on an issued repair: its invoice is cancelled first", () => {
     for (const action of ["edit", "scan", "complete", "reopen"] as const) expect(allows(action, "issued")).toBe(false)
+  })
+})
+
+describe("makesFree (REPAIRS.NO_CHARGE, D27)", () => {
+  const d = (value: number) => new Prisma.Decimal(value)
+
+  it("is a 0 charge saved on a non-GP repair", () => {
+    expect(makesFree(true, null, d(0))).toBe(true)
+    expect(makesFree(true, d(1500), d(0))).toBe(true)
+  })
+
+  it("isn't a charge above 0, a charge left out or cleared, or a GP repair", () => {
+    expect(makesFree(true, null, d(1500))).toBe(false)
+    expect(makesFree(true, d(1500), undefined)).toBe(false)
+    expect(makesFree(true, d(1500), null)).toBe(false)
+    expect(makesFree(false, d(1500), d(0))).toBe(false)
+  })
+
+  it("isn't keeping a charge that is already 0", () => {
+    expect(makesFree(true, d(0), d(0))).toBe(false)
   })
 })
 

@@ -81,16 +81,17 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: createWarrantyInvoiceBody,
         response: { 201: warrantyInvoice },
         description:
-          "A draft invoice for an emailed troubleshoot (409 `TROUBLESHOOT_STATUS` otherwise; 409 `WARRANTY_INVOICE_EXISTS` " +
+          "A draft invoice for a troubleshoot confirmed for replacement, emailed or not (409 `TROUBLESHOOT_STATUS` otherwise; 409 `WARRANTY_INVOICE_EXISTS` " +
           "when it has one that isn't cancelled). Its lines are the replacement products at 0.00, each with the warranty " +
           "the unit gets (400 with the reason when a choice can't be had: the rest needs a faulty unit's warranty that " +
           "hasn't ended, full a product with a warranty, other and none a reason; 409 `INSUFFICIENT_STOCK`). The fee is " +
-          "the claim's unless `fee` is sent, with VAT unless `addVat` is false. The customer is a GP claim's own; a non-GP " +
+          "the claim's unless `fee` is sent, with VAT unless `addVat` is false; another fee or no VAT needs " +
+          "`WARRANTY_INVOICES.CHANGE_FEE` (403). The customer is a GP claim's own; a non-GP " +
           "claim needs `customerId`. Also saves the claim's two ticks.",
       },
       config: { permission: "WARRANTY_INVOICES.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createWarrantyInvoice(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createWarrantyInvoice(req.body, actorOf(req), req.user.permissions)),
   )
 
   app.patch(
@@ -103,11 +104,12 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description:
           "Drafts only (409 `WARRANTY_INVOICE_STATUS`; a confirmed one is undone first). Sending `lines` replaces every " +
           "line (scanned units beyond the new lines are taken off); sending `fee` or `addVat` prices the fee again with " +
-          "the current VAT rate.",
+          "the current VAT rate. Changing the fee or its VAT needs `WARRANTY_INVOICES.CHANGE_FEE` (403); sending the " +
+          "ones it has isn't a change.",
       },
       config: { permission: "WARRANTY_INVOICES.EDIT" },
     },
-    (req) => updateWarrantyInvoice(req.params.id, req.body, actorOf(req)),
+    (req) => updateWarrantyInvoice(req.params.id, req.body, actorOf(req), req.user.permissions),
   )
 
   app.post(
@@ -182,13 +184,13 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description:
           "With a reason, kept in the claim's history (409 `WARRANTY_INVOICE_STATUS` when already cancelled). A draft or " +
           "confirmed one becomes cancelled (its scanned units are released). A finalized one becomes " +
-          "cancelledAfterFinalized (Reverse issue): its stock and units come back (into the warehouse its delivery note " +
+          "cancelledAfterFinalized (Reverse issue, also needs `WARRANTY_INVOICES.REVERSE_ISSUE`: 403): its stock and units come back (into the warehouse its delivery note " +
           "issued them from, if it was issued), its delivery note is cancelled, the faulty unit is no longer replaced, " +
-          "and the claim goes back to emailSent.",
+          "and the claim goes back to emailSent, or replacementConfirmed if it was never emailed.",
       },
       config: { permission: "WARRANTY_INVOICES.CANCEL" },
     },
-    (req) => cancelWarrantyInvoice(req.params.id, req.body.reason, actorOf(req)),
+    (req) => cancelWarrantyInvoice(req.params.id, req.body.reason, actorOf(req), req.user.permissions),
   )
 
   app.post(

@@ -20,6 +20,7 @@ import {
 let app: App
 let user: TestUser // every repair and repair received note permission, and a technician
 let viewer: TestUser // can only view repairs; not a technician
+let clerk: TestUser // edits repairs and cancels jobs, without the guards NO_CHARGE and CANCEL_COMPLETED (D27)
 let mainId: number
 let partId: string // counted, 5 in Main
 let serialPartId: string // serial-tracked, 2 units in Main
@@ -37,14 +38,17 @@ beforeAll(async () => {
     "REPAIR_RECEIVED_NOTES.CREATE",
     "REPAIR_RECEIVED_NOTES.CONFIRM",
     "REPAIR_RECEIVED_NOTES.CANCEL",
+    "REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED",
     "REPAIR_RECEIVED_NOTES.REOPEN",
     "REPAIRS.VIEW",
     "REPAIRS.CREATE",
     "REPAIRS.EDIT",
+    "REPAIRS.NO_CHARGE",
     "REPAIRS.COMPLETE",
     "REPAIRS.REOPEN",
   ])
   viewer = await signIn(app, ["REPAIRS.VIEW"])
+  clerk = await signIn(app, ["REPAIRS.VIEW", "REPAIRS.EDIT", "REPAIR_RECEIVED_NOTES.VIEW", "REPAIR_RECEIVED_NOTES.CANCEL"])
   restoreTechnicians = await keepUserDropdown("TECHNICIAN")
   await pickDropdownUsers("TECHNICIAN", [user.id])
   mainId = await mainWarehouseId()
@@ -94,6 +98,12 @@ async function stockOf(productId: string) {
   const product = await db.product.findUniqueOrThrow({ where: { id: productId }, select: { stockAvailable: true, stockCommitted: true } })
   const level = await db.stockLevel.findUnique({ where: { productId_warehouseId: { productId, warehouseId: mainId } } })
   return { available: product.stockAvailable, committed: product.stockCommitted, onHand: level?.onHand ?? 0 }
+}
+
+/** A guard's refusal: 403 naming the key. */
+const refusedFor = (res: { statusCode: number; json: () => { error: { details: unknown } } }, permission: string) => {
+  expect(res.statusCode).toBe(403)
+  expect(res.json().error.details).toEqual({ permission })
 }
 
 const unitStatus = async (id: number) => db.serialItem.findUniqueOrThrow({ where: { id }, select: { status: true, warehouseId: true } })
@@ -147,7 +157,10 @@ describe("a repair job's life", () => {
 
   it("completes only with a service charge and every serial unit scanned", async () => {
     expect((await call("POST", `/repairs/${repairId}/complete`)).statusCode).toBe(400)
-    await call("PATCH", `/repairs/${repairId}`, { serviceCharge: 1500 })
+    // The note is non-GP: no charge needs NO_CHARGE (D27); a charge above 0 doesn't.
+    refusedFor(await call("PATCH", `/repairs/${repairId}`, { serviceCharge: 0 }, clerk), "REPAIRS.NO_CHARGE")
+    expect((await call("PATCH", `/repairs/${repairId}`, { serviceCharge: 0 })).json().serviceCharge).toBe(0)
+    expect((await call("PATCH", `/repairs/${repairId}`, { serviceCharge: 1500 }, clerk)).json().serviceCharge).toBe(1500)
     expect((await call("POST", `/repairs/${repairId}/complete`)).json().error.code).toBe("SERIALS_MISSING")
   })
 
@@ -189,6 +202,7 @@ describe("a repair job's life", () => {
 
   it("cancels the whole job from a completed repair: every part back in stock, the unit freed", async () => {
     await call("POST", `/repairs/${repairId}/complete`)
+    refusedFor(await call("POST", `/repair-received-notes/${noteId}/cancel`, { reason: "x" }, clerk), "REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED")
     const res = await call("POST", `/repair-received-notes/${noteId}/cancel`, { reason: "Customer doesn't want it" })
     expect(res.json()).toMatchObject({ status: "cancelled", repair: { status: "cancelled" } })
     expect(await stockOf(partId)).toEqual({ available: 5, committed: 0, onHand: 5 })

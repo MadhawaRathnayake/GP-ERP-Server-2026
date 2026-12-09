@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { allows, customerProblems, OPEN_STATUSES, type CustomerFields } from "./troubleshoots.rules.js"
+import { allows, awaitingInvoice, customerProblems, OPEN_STATUSES, statusAfterEmail, type CustomerFields } from "./troubleshoots.rules.js"
 
 const gp: CustomerFields = {
   isNonGp: false,
@@ -30,6 +30,13 @@ describe("allows", () => {
     ["sendEmail", "inProgress", false],
     ["sendEmail", "replacementConfirmed", true],
     ["sendEmail", "emailSent", true],
+    ["sendEmail", "invoiced", true],
+    ["sendEmail", "issued", true],
+    ["sendEmail", "cancelled", false],
+    ["createInvoice", "inProgress", false],
+    ["createInvoice", "replacementConfirmed", true],
+    ["createInvoice", "emailSent", true],
+    ["createInvoice", "invoiced", false],
     ["setFee", "emailSent", true],
     ["setFee", "issued", false],
     ["cancel", "emailSent", true],
@@ -44,6 +51,28 @@ describe("allows", () => {
   it("keeps issued and cancelled claims closed", () => {
     expect(OPEN_STATUSES).not.toContain("issued")
     expect(OPEN_STATUSES).not.toContain("cancelled")
+  })
+})
+
+// The owner's decision (after-sales plan D28, 2026-12-09): the email is optional, sent any time from Confirm
+// Replacement on, and the claim's place in its life doesn't go back because of it.
+describe("statusAfterEmail (D28)", () => {
+  it("marks a claim waiting for its invoice as emailed", () => {
+    expect(statusAfterEmail("replacementConfirmed")).toBe("emailSent")
+  })
+
+  it.each(["emailSent", "invoiced", "issued"] as const)("leaves a claim %s as it is", (status) => {
+    expect(statusAfterEmail(status)).toBe(status)
+  })
+})
+
+describe("awaitingInvoice (D28)", () => {
+  it("takes an emailed claim back to emailSent", () => {
+    expect(awaitingInvoice(new Date("2026-12-09T10:00:00Z"))).toBe("emailSent")
+  })
+
+  it("takes a claim never emailed back to replacementConfirmed", () => {
+    expect(awaitingInvoice(null)).toBe("replacementConfirmed")
   })
 })
 

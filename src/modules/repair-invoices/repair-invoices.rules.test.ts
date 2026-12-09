@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { Prisma } from "#generated/prisma/client.js"
 import { lineAmounts, quotationTotals, serviceTotals } from "#modules/quotations/quotations.amounts.js"
-import { ALLOWED_FROM, confirmationProblem, partPrices, repairInvoiceTotals } from "./repair-invoices.rules.js"
+import { ALLOWED_FROM, changesPrices, confirmationProblem, partPrices, repairInvoiceTotals } from "./repair-invoices.rules.js"
 import { createRepairInvoiceBody, updateRepairInvoiceBody } from "./repair-invoices.schema.js"
 
 const d = (value: number | string) => new Prisma.Decimal(value)
@@ -68,6 +68,36 @@ describe("partPrices", () => {
     expect(partPrices(parts, [{ productId: "PROD000009", unitPrice: d(5) }])).toEqual({
       problem: "Product PROD000009 isn't one of the repair's spare parts",
     })
+  })
+})
+
+describe("changesPrices (REPAIR_INVOICES.CHANGE_PRICES, D27)", () => {
+  const parts = [
+    { productId: "PROD000001", price: d(100) },
+    { productId: "PROD000002", price: d(250) },
+  ]
+  const current = [
+    { productId: "PROD000001", unitPrice: d(90) },
+    { productId: "PROD000002", unitPrice: d(250) },
+  ]
+
+  it("is no change when nothing is sent, or the prices and charge it keeps are sent", () => {
+    expect(changesPrices(parts, [], [], undefined, d(1500))).toBe(false)
+    expect(changesPrices(parts, [{ productId: "PROD000001", unitPrice: d(100) }], [], d(1500), d(1500))).toBe(false)
+    expect(changesPrices(parts, [{ productId: "PROD000001", unitPrice: d(90) }], current, d("1500.00"), d(1500))).toBe(false)
+  })
+
+  it("is a change when a part gets another price than it keeps (the product's on create, its own on edit)", () => {
+    expect(changesPrices(parts, [{ productId: "PROD000002", unitPrice: d(0) }], [], undefined, d(1500))).toBe(true)
+    expect(changesPrices(parts, [{ productId: "PROD000001", unitPrice: d(100) }], current, undefined, d(1500))).toBe(true)
+  })
+
+  it("is a change when the service charge isn't the one it keeps", () => {
+    expect(changesPrices(parts, [], [], d(0), d(1500))).toBe(true)
+  })
+
+  it("leaves a price for a product that isn't a part to partPrices' refusal", () => {
+    expect(changesPrices(parts, [{ productId: "PROD000009", unitPrice: d(5) }], [], undefined, d(1500))).toBe(false)
   })
 })
 

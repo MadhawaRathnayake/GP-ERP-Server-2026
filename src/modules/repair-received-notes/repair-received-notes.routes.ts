@@ -157,11 +157,12 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description:
           "Cancels the whole repair job, with a reason (409 `REPAIR_RECEIVED_NOTE_STATUS` when already cancelled or issued; " +
           "409 `REPAIR_INVOICED` while its repair has an invoice that isn't cancelled): the note and its repair. A completed " +
-          "repair's used parts come back on hand, then every held part is available again and its scanned units are freed.",
+          "repair's used parts come back on hand (that needs `REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED` too: 403), then every " +
+          "held part is available again and its scanned units are freed.",
       },
       config: { permission: "REPAIR_RECEIVED_NOTES.CANCEL" },
     },
-    (req) => cancelJob(req.params.id, req.body.reason, actorOf(req)),
+    (req) => cancelJob(req.params.id, req.body.reason, actorOf(req), req.user.permissions),
   )
 
   app.post(

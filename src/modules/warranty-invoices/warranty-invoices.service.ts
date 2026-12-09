@@ -1,8 +1,9 @@
 import { Prisma, type InvoiceStatus, type TroubleshootStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
+import type { PermissionKey } from "#security/permissions.js"
 import { InsufficientStockError } from "#modules/invoices/invoices.errors.js"
 import { paymentProblems, quantitiesByProduct, stockShortages } from "#modules/invoices/invoices.rules.js"
 import { releasePicksBeyondLines, releaseSerial, scanSerial } from "#modules/invoices/invoices.serials.js"
@@ -15,9 +16,18 @@ import { ConfirmationMismatchError } from "#modules/repair-invoices/repair-invoi
 import { confirmationProblem } from "#modules/repair-invoices/repair-invoices.rules.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { TroubleshootStatusError } from "#modules/troubleshoots/troubleshoots.errors.js"
-import { allows } from "#modules/troubleshoots/troubleshoots.rules.js"
+import { allows, awaitingInvoice } from "#modules/troubleshoots/troubleshoots.rules.js"
 import { WarrantyChoiceError, WarrantyInvoiceExistsError, WarrantyInvoiceStatusError } from "./warranty-invoices.errors.js"
-import { ALLOWED_FROM, canFinalize, LIVE_STATUSES, lineWarranty, OPEN_STATUSES, warrantyEnd, warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
+import {
+  ALLOWED_FROM,
+  canFinalize,
+  changesFee,
+  LIVE_STATUSES,
+  lineWarranty,
+  OPEN_STATUSES,
+  warrantyEnd,
+  warrantyInvoiceTotals,
+} from "./warranty-invoices.rules.js"
 import type { CreateWarrantyInvoiceBody, ListWarrantyInvoicesQuery, ReplacementLineInput, UpdateWarrantyInvoiceBody } from "./warranty-invoices.schema.js"
 
 // Warranty invoices (docs/plans/after-sales.md step 9, D5, D6, D24, D26): every warranty claim is issued on one, even a
@@ -28,7 +38,8 @@ import type { CreateWarrantyInvoiceBody, ListWarrantyInvoicesQuery, ReplacementL
 // credit is confirmed. Finalizing sells the units on it, commits their stock and makes its delivery note, as a sales
 // invoice does (invoices.service.ts, finalizeStock), and the claim becomes invoiced; issuing that note
 // (modules/delivery-notes) issues the claim (issueWarrantyClaim) and marks the faulty unit replaced. Cancelling a
-// finalized one (Reverse issue) gives the stock and units back (cancelStock) and the claim goes back to emailSent.
+// finalized one (Reverse issue) gives the stock and units back (cancelStock) and the claim goes back to waiting for its
+// invoice (awaitingInvoice).
 // Every step is in the claim's history, in one transaction (D9). Locks, in this order: the claim, the invoice, then the
 // products and units.
 
@@ -161,18 +172,20 @@ export async function getWarrantyInvoice(id: number) {
 }
 
 /**
- * A draft invoice for an emailed claim without one (409 TROUBLESHOOT_STATUS, WARRANTY_INVOICE_EXISTS). The customer is
+ * A draft invoice for a claim confirmed for replacement, emailed or not (D28), without one (409 TROUBLESHOOT_STATUS, WARRANTY_INVOICE_EXISTS). The customer is
  * the claim's (a non-GP claim has none: required); the fee is the claim's unless sent. Refused (409) when a product
  * hasn't enough available; finalizing checks again.
  */
 export async function createWarrantyInvoice(
   { troubleshootId, customerId, fee, addVat, lines, dueDate, faultyUnitReceived, letterReceived, ...data }: CreateWarrantyInvoiceBody,
   actor: Actor,
+  granted: readonly PermissionKey[],
 ) {
   const settings = await getSettings()
   const { id } = await db.$transaction(async (tx) => {
     const claim = await lockClaim(tx, troubleshootId)
     if (!allows("createInvoice", claim.status)) throw new TroubleshootStatusError(claim.troubleshootNumber, claim.status, "invoiced")
+    assertFeeAllowed(changesFee(fee, claim.fee, addVat, true), granted)
     const existing = await liveInvoiceOf(tx, troubleshootId)
     if (existing) throw new WarrantyInvoiceExistsError(claim.troubleshootNumber, existing.invoiceNumber ?? existing.draftNumber)
     const billed = await customerFor(claim, customerId)
@@ -217,11 +230,15 @@ export async function updateWarrantyInvoice(
   id: number,
   { lines, fee, addVat, customerId, faultyUnitReceived, letterReceived, ...data }: UpdateWarrantyInvoiceBody,
   actor: Actor,
+  granted: readonly PermissionKey[],
 ) {
   const settings = await getSettings()
   await db.$transaction(async (tx) => {
     const { claim, invoice } = await lockInvoice(tx, id)
     assertStatus(invoice, "edit", "edited (undo its confirmation first)")
+    // A fee priced with a 0 rate had no VAT added; without a fee, VAT would be added to one added now.
+    const hadVat = !invoice.serviceTaxRate?.isZero()
+    assertFeeAllowed(changesFee(fee, invoice.serviceCharge, addVat, hadVat), granted)
     assertPayment(data.paymentMethod === undefined ? invoice.paymentMethod : data.paymentMethod, data.paymentDetails === undefined ? invoice.paymentDetails : data.paymentDetails)
     const billed = customerId === undefined ? {} : { customerId: await customerFor(claim, customerId) }
 
@@ -237,8 +254,7 @@ export async function updateWarrantyInvoice(
         await releasePicksBeyondLines(tx, id, replaced, actor)
         built = replaced
       }
-      // Left out, the VAT choice stays: none when the fee had a 0 rate, else added (also for a fee added now).
-      const vat = addVat ?? !invoice.serviceTaxRate?.isZero()
+      const vat = addVat ?? hadVat
       pricing = feePricing(built, fee === undefined ? invoice.serviceCharge : fee, vat, settings.vatRate)
     }
     await tx.invoice.update({ where: { id }, data: { ...data, ...billed, ...pricing, ...modified } })
@@ -296,7 +312,7 @@ export async function finalizeWarrantyInvoice(id: number, actor: Actor) {
       const words = invoice.grandTotal.isZero() ? "finalized" : "finalized before its payment or credit is confirmed"
       throw new WarrantyInvoiceStatusError(invoice.invoiceNumber ?? invoice.draftNumber, invoice.status, words)
     }
-    if (claim.status !== "emailSent") throw new TroubleshootStatusError(claim.troubleshootNumber, claim.status, "invoiced")
+    if (!allows("createInvoice", claim.status)) throw new TroubleshootStatusError(claim.troubleshootNumber, claim.status, "invoiced")
 
     const items = await tx.invoiceItem.findMany({
       where: { invoiceId: id, isDeleted: false },
@@ -331,13 +347,20 @@ export async function finalizeWarrantyInvoice(id: number, actor: Actor) {
  * Cancels a draft or confirmed invoice (→ cancelled; its scanned units are released) or a finalized one (→
  * cancelledAfterFinalized: Reverse issue), with a reason kept in the claim's history. A finalized one's stock and units
  * come back as a sales invoice's do (cancelStock), its delivery note is cancelled, the faulty unit is no longer
- * replaced, and the claim goes back to emailSent, so it can be invoiced again or cancelled.
+ * replaced, and the claim goes back to waiting for its invoice (emailSent, or replacementConfirmed if it was never
+ * emailed: D28), so it can be invoiced again or cancelled. Reverse issue is a guard (WARRANTY_INVOICES.REVERSE_ISSUE, D27).
  */
-export async function cancelWarrantyInvoice(id: number, reason: string, actor: Actor) {
+export async function cancelWarrantyInvoice(id: number, reason: string, actor: Actor, granted: readonly PermissionKey[]) {
   await db.$transaction(async (tx) => {
     const { claim, invoice } = await lockInvoice(tx, id)
     assertStatus(invoice, "cancel", "cancelled")
     const wasFinalized = invoice.status === "finalized"
+    if (wasFinalized && !granted.includes("WARRANTY_INVOICES.REVERSE_ISSUE")) {
+      throw new ForbiddenError(
+        "WARRANTY_INVOICES.REVERSE_ISSUE",
+        "You may not reverse the issue of a replacement (cancel a finalized warranty invoice): ask someone who may",
+      )
+    }
 
     const items = await tx.invoiceItem.findMany({ where: { invoiceId: id, isDeleted: false }, select: { productId: true, quantity: true } })
     const deliveryNote = await tx.deliveryNote.findUnique({ where: { invoiceId: id }, select: { status: true, warehouseId: true } })
@@ -349,7 +372,7 @@ export async function cancelWarrantyInvoice(id: number, reason: string, actor: A
       where: { id },
       data: { status: wasFinalized ? "cancelledAfterFinalized" : "cancelled", cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now },
     })
-    await recordClaim(tx, claim, "invoiceCancelled", wasFinalized ? "emailSent" : claim.status, actor, reason)
+    await recordClaim(tx, claim, "invoiceCancelled", wasFinalized ? awaitingInvoice(claim.emailSentAt) : claim.status, actor, reason)
   })
   return getWarrantyInvoice(id)
 }
@@ -389,6 +412,7 @@ const claimRow = {
   id: true,
   troubleshootNumber: true,
   status: true,
+  emailSentAt: true,
   isNonGp: true,
   customerId: true,
   fee: true,
@@ -444,6 +468,13 @@ function liveInvoiceOf(tx: Tx, troubleshootId: number) {
 }
 
 /** 409 WARRANTY_INVOICE_STATUS unless the invoice is in a status the action is allowed from (ALLOWED_FROM). */
+/** 403 when the change alters the fee and the user may not (WARRANTY_INVOICES.CHANGE_FEE). */
+function assertFeeAllowed(changing: boolean, granted: readonly PermissionKey[]) {
+  if (changing && !granted.includes("WARRANTY_INVOICES.CHANGE_FEE")) {
+    throw new ForbiddenError("WARRANTY_INVOICES.CHANGE_FEE", "You may not change the fee or its VAT: the invoice keeps the troubleshoot's fee. Ask someone who may")
+  }
+}
+
 function assertStatus(invoice: { status: InvoiceStatus; draftNumber: string; invoiceNumber: string | null }, action: keyof typeof ALLOWED_FROM, words: string) {
   if (!(ALLOWED_FROM[action] as readonly InvoiceStatus[]).includes(invoice.status)) {
     throw new WarrantyInvoiceStatusError(invoice.invoiceNumber ?? invoice.draftNumber, invoice.status, words)

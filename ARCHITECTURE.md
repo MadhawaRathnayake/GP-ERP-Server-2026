@@ -77,6 +77,7 @@ These are called by other modules (rule 6). The ones taking a `tx` run inside th
 | `addUnits(tx, …)`, `removeUnits(tx, …)`, `countUnitsInStock(tx, …)`: serial-tracked units | `serial-items` | products (stock adjustments), goods-received-notes (serials) |
 | `referenceNumbers()`: the old invoice and unit a service or warranty document is about | `quotations` (`quotations.references.ts`) | quotations, invoices |
 | `lineAmounts()`, `quotationTotals()`, `roundMoney()`, `serviceTotals()`: line and document amounts | `quotations` (`quotations.amounts.ts`) | invoices, purchase-orders |
+| `revenue(filter, client?)`: income by kind and month, from finalized invoices' stored amounts; `checkInvoiceAmounts()`: invoices whose amounts don't add up | `revenue` (no routes yet) | reports (after-sales plan step 13, part B) |
 | `listProductAccessories()`, `setProductAccessories()` | `accessories` | products (`/products/:id/accessories`) |
 | `assertNoGoodsReceived(tx, …)` | `goods-received-notes` | internal-requisitions, purchase-orders (cancel) |
 | `dropdownUsers()`, `isDropdownUser()`: the users a dropdown offers | `dropdowns` | quotations, invoices, delivery-notes |

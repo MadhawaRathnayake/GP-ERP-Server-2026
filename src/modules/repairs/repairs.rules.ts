@@ -1,4 +1,4 @@
-import type { RepairStatus } from "#generated/prisma/client.js"
+import type { Prisma, RepairStatus } from "#generated/prisma/client.js"
 import type { StockChange } from "#modules/stock/stock.service.js"
 
 // The rules of a repair (docs/plans/after-sales.md §3.1, D19–D21), each in one place so the technical team's review
@@ -27,6 +27,13 @@ export const STATUS_WORDS: Record<RepairStatus, string> = {
   issued: "issued",
   cancelled: "cancelled",
 }
+
+/**
+ * Whether saving `charge` makes a non-GP repair free: a guard (REPAIRS.NO_CHARGE, D27). Leaving a charge that is
+ * already 0 as it is isn't making it free.
+ */
+export const makesFree = (isNonGp: boolean, current: Prisma.Decimal | null, charge: Prisma.Decimal | null | undefined) =>
+  isNonGp && !!charge?.isZero() && !current?.isZero()
 
 /** A spare part line: a product, from a warehouse, how many. */
 export interface PartLine {

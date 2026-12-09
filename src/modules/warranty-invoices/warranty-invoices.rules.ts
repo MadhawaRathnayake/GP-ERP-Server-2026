@@ -82,6 +82,18 @@ export const ALLOWED_FROM = {
 } as const satisfies Record<string, readonly InvoiceStatus[]>
 
 /**
+ * Whether saving changes the fee, a guard (WARRANTY_INVOICES.CHANGE_FEE, D27): a fee other than `keptFee` (the
+ * invoice's, else the claim's; so also removing or adding one), or, on a fee, VAT added or not other than `keptVat`.
+ * `undefined` means not sent.
+ */
+export function changesFee(fee: Prisma.Decimal | null | undefined, keptFee: Prisma.Decimal | null, addVat: boolean | undefined, keptVat: boolean) {
+  const after = fee === undefined ? keptFee : fee
+  const sameFee = after === null || keptFee === null ? after === keptFee : after.equals(keptFee)
+  if (!sameFee) return true
+  return after !== null && addVat !== undefined && addVat !== keptVat
+}
+
+/**
  * Whether it may be finalized from `status`: one with nothing to pay (0.00) straight from its draft, one with a fee
  * once its payment or credit is confirmed (D26, owner 2026-12-09).
  */

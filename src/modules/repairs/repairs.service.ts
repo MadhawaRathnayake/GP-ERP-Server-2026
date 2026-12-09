@@ -1,8 +1,9 @@
 import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
+import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
@@ -25,7 +26,7 @@ import {
   useParts,
 } from "./repairs.parts.js"
 import { LIVE_STATUSES as LIVE_INVOICE_STATUSES } from "#modules/repair-invoices/repair-invoices.rules.js"
-import { allows, OPEN_STATUSES, partChanges, picksToRelease, type PartLine } from "./repairs.rules.js"
+import { allows, makesFree, OPEN_STATUSES, partChanges, picksToRelease, type PartLine } from "./repairs.rules.js"
 import type { CreateRepairBody, ListRepairsQuery, UpdateRepairBody } from "./repairs.schema.js"
 
 // Repairs (docs/plans/after-sales.md step 3, D19–D21): the old GPR, made from a repair received note confirmed for
@@ -142,13 +143,18 @@ export async function getRepair(id: number) {
 export const listTechnicians = () => dropdownUsers("TECHNICIAN")
 
 /** Made from a note confirmed for repair; its parts are held. The note becomes repairCreated. */
-export async function createRepair({ repairReceivedNoteId, parts, reportDate, ...data }: CreateRepairBody, actor: Actor) {
+export async function createRepair(
+  { repairReceivedNoteId, parts, reportDate, ...data }: CreateRepairBody,
+  actor: Actor,
+  granted: readonly PermissionKey[],
+) {
   const { timezone } = await getSettings()
   const { id } = await db.$transaction(async (tx) => {
     const note = await lockNote(tx, repairReceivedNoteId)
     const existing = await tx.repair.findUnique({ where: { repairReceivedNoteId }, select: { repairNumber: true } })
     if (existing) throw new RepairExistsError(note.repairReceivedNoteNumber, existing.repairNumber)
     if (!noteAllows("createRepair", note.status)) throw new RepairReceivedNoteStatusError(note.repairReceivedNoteNumber, note.status, "repaired")
+    assertChargeAllowed(makesFree(note.isNonGp, null, data.serviceCharge), granted)
     await assertTechnician(data.technicianId)
     await assertPartsAvailable(tx, parts, [])
 
@@ -175,10 +181,11 @@ export async function createRepair({ repairReceivedNoteId, parts, reportDate, ..
  * In progress only. `parts` replaces every part: added or increased ones are held, the rest given back, and units
  * scanned for a part that no longer fits them are taken off (picksToRelease).
  */
-export async function updateRepair(id: number, { parts, ...data }: UpdateRepairBody, actor: Actor) {
+export async function updateRepair(id: number, { parts, ...data }: UpdateRepairBody, actor: Actor, granted: readonly PermissionKey[]) {
   await db.$transaction(async (tx) => {
-    const { repair } = await lockJob(tx, id)
+    const { note, repair } = await lockJob(tx, id)
     if (!allows("edit", repair.status)) throw new RepairStatusError(repair.repairNumber, repair.status, "edited")
+    assertChargeAllowed(makesFree(note.isNonGp, repair.serviceCharge, data.serviceCharge), granted)
     if (data.technicianId !== undefined && data.technicianId !== repair.technicianId) await assertTechnician(data.technicianId)
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
 
@@ -284,10 +291,20 @@ async function assertTechnician(userId: string) {
   }
 }
 
+/** 403 when the change makes a non-GP repair free and the user may not (REPAIRS.NO_CHARGE). */
+function assertChargeAllowed(makingFree: boolean, granted: readonly PermissionKey[]) {
+  if (makingFree && !granted.includes("REPAIRS.NO_CHARGE")) {
+    throw new ForbiddenError("REPAIRS.NO_CHARGE", "You may not repair a non-GP item for no charge: enter the service charge, or ask someone who may")
+  }
+}
+
 /** Locks the note row and returns it. */
 async function lockNote(tx: Tx, id: number) {
   await tx.$executeRaw`SELECT 1 FROM "RepairReceivedNote" WHERE id = ${id} FOR UPDATE`
-  const note = await tx.repairReceivedNote.findUnique({ where: { id }, select: { id: true, repairReceivedNoteNumber: true, status: true, isDeleted: true } })
+  const note = await tx.repairReceivedNote.findUnique({
+    where: { id },
+    select: { id: true, repairReceivedNoteNumber: true, status: true, isNonGp: true, isDeleted: true },
+  })
   if (!note || note.isDeleted) throw new NotFoundError("Repair received note", String(id))
   return note
 }

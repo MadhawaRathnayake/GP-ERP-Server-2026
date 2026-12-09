@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { Prisma } from "#generated/prisma/client.js"
 import { lineAmounts, serviceTotals } from "#modules/quotations/quotations.amounts.js"
-import { canFinalize, lineWarranty, warrantyEnd, warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
+import { canFinalize, changesFee, lineWarranty, warrantyEnd, warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
 import { createWarrantyInvoiceBody, updateWarrantyInvoiceBody } from "./warranty-invoices.schema.js"
 
 const d = (value: number | string) => new Prisma.Decimal(value)
@@ -93,6 +93,29 @@ describe("warrantyEnd", () => {
 
   it("none has no end", () => {
     expect(warrantyEnd({ warrantyChoice: "none", warrantyMonths: 0 }, day("2032-03-12"), issued)).toBeNull()
+  })
+})
+
+describe("changesFee (WARRANTY_INVOICES.CHANGE_FEE, D27)", () => {
+  it("is no change when the fee and VAT it keeps are sent, or nothing is", () => {
+    expect(changesFee(undefined, d(2500), undefined, true)).toBe(false)
+    expect(changesFee(d("2500.00"), d(2500), true, true)).toBe(false)
+    expect(changesFee(null, null, undefined, true)).toBe(false)
+  })
+
+  it("is a change when the fee is another amount, removed, or added", () => {
+    expect(changesFee(d(1000), d(2500), undefined, true)).toBe(true)
+    expect(changesFee(null, d(2500), undefined, true)).toBe(true)
+    expect(changesFee(d(1000), null, undefined, true)).toBe(true)
+  })
+
+  it("is a change when VAT is left off or put back on a fee", () => {
+    expect(changesFee(undefined, d(2500), false, true)).toBe(true)
+    expect(changesFee(undefined, d(2500), true, false)).toBe(true)
+  })
+
+  it("isn't a VAT choice on no fee", () => {
+    expect(changesFee(undefined, null, false, true)).toBe(false)
   })
 })
 

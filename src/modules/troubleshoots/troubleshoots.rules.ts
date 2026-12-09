@@ -5,17 +5,18 @@ import type { TroubleshootStatus } from "#generated/prisma/client.js"
 
 /** What each action needs the troubleshoot's status to be. */
 export const STATUSES_FOR = {
-  // Until the customer is emailed: the report and the letter may still be corrected.
+  // Until the customer is emailed: the report and the letter may still be corrected. Also refused while it has a
+  // warranty invoice that isn't cancelled: the invoice was made from it.
   edit: ["inProgress", "replacementConfirmed"],
   confirmReplacement: ["inProgress"],
-  // emailSent: sent again (e.g. to another address).
-  sendEmail: ["replacementConfirmed", "emailSent"],
+  // Any time from Confirm Replacement on (D28), once: sending it again needs TROUBLESHOOTS.RESEND_EMAIL.
+  sendEmail: ["replacementConfirmed", "emailSent", "invoiced", "issued"],
   // Also refused while it has a warranty invoice that isn't cancelled: the fee is then the invoice's.
   setFee: ["inProgress", "replacementConfirmed", "emailSent"],
   // Also refused while it has a warranty invoice that isn't cancelled: cancel that first.
   cancel: ["inProgress", "replacementConfirmed", "emailSent"],
-  // Its warranty invoice (modules/warranty-invoices, D5).
-  createInvoice: ["emailSent"],
+  // Its warranty invoice (modules/warranty-invoices, D5), emailed or not (D28). Also what finalizing it needs.
+  createInvoice: ["replacementConfirmed", "emailSent"],
   // Nothing has happened yet; after that, it is cancelled so the history stays.
   delete: ["inProgress"],
 } as const satisfies Record<string, readonly TroubleshootStatus[]>
@@ -25,6 +26,12 @@ export type TroubleshootAction = keyof typeof STATUSES_FOR
 /** Whether `action` is allowed on a troubleshoot in `status`. */
 export const allows = (action: TroubleshootAction, status: TroubleshootStatus) =>
   (STATUSES_FOR[action] as readonly TroubleshootStatus[]).includes(status)
+
+/** The status sending the replacement email gives a claim (D28): emailSent while it waits for its invoice, else its own. */
+export const statusAfterEmail = (status: TroubleshootStatus): TroubleshootStatus => (status === "replacementConfirmed" ? "emailSent" : status)
+
+/** Where a claim waits for its invoice, emailed or not (D28): Reverse issue takes it back there. */
+export const awaitingInvoice = (emailSentAt: Date | null): TroubleshootStatus => (emailSentAt === null ? "replacementConfirmed" : "emailSent")
 
 /** The claim is still open: in a list's window however old, and its unit can't be claimed again meanwhile. */
 export const OPEN_STATUSES: TroubleshootStatus[] = ["inProgress", "replacementConfirmed", "emailSent", "invoiced"]

@@ -11,6 +11,7 @@ import { cleanupTestUsers, keepUserDropdown, mainWarehouseId, pickDropdownUsers,
 let app: App
 let user: TestUser // every repair job and repair invoice permission, and a technician
 let viewer: TestUser // can only view repair invoices
+let clerk: TestUser // edits draft repair invoices, without the guard CHANGE_PRICES (D27)
 let mainId: number
 let customerId: string
 let partId: string // counted, 5 in Main, price 1234.57, 6 months' warranty
@@ -34,6 +35,7 @@ beforeAll(async () => {
     "REPAIR_INVOICES.VIEW",
     "REPAIR_INVOICES.CREATE",
     "REPAIR_INVOICES.EDIT",
+    "REPAIR_INVOICES.CHANGE_PRICES",
     "REPAIR_INVOICES.CONFIRM_PAYMENT",
     "REPAIR_INVOICES.CONFIRM_CREDIT",
     "REPAIR_INVOICES.UNDO_CONFIRMATION",
@@ -43,6 +45,7 @@ beforeAll(async () => {
     "INVOICES.FINALIZE",
   ])
   viewer = await signIn(app, ["REPAIR_INVOICES.VIEW"])
+  clerk = await signIn(app, ["REPAIR_INVOICES.VIEW", "REPAIR_INVOICES.EDIT"])
   restoreTechnicians = await keepUserDropdown("TECHNICIAN")
   await pickDropdownUsers("TECHNICIAN", [user.id])
   mainId = await mainWarehouseId()
@@ -153,6 +156,16 @@ describe("a repair invoice's life", () => {
     expect((await call("GET", `/invoices/${invoiceId}`)).json().error.code).toBe("REPAIR_INVOICE")
     expect((await call("GET", `/invoices/by-ids?ids=${invoiceId}`)).json()).toEqual([])
     expect((await call("POST", `/invoices/${invoiceId}/finalize`)).json().error.code).toBe("REPAIR_INVOICE")
+  })
+
+  it("changes prices only with CHANGE_PRICES (D27); sending the prices it has is no change", async () => {
+    for (const body of [{ prices: [{ productId: partId, unitPrice: 0 }] }, { serviceCharge: 1000 }]) {
+      const res = await call("PATCH", `/repair-invoices/${invoiceId}`, body, clerk)
+      expect(res.statusCode).toBe(403)
+      expect(res.json().error.details).toEqual({ permission: "REPAIR_INVOICES.CHANGE_PRICES" })
+    }
+    const same = await call("PATCH", `/repair-invoices/${invoiceId}`, { prices: [{ productId: partId, unitPrice: 1234.57 }], serviceCharge: 2500.5 }, clerk)
+    expect(same.json()).toMatchObject({ serviceCharge: 2500.5, grandTotal: 5864.18 })
   })
 
   it("reprices a draft: a part's price sent, the others kept, the charge changed", async () => {

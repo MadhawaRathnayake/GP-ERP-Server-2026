@@ -130,7 +130,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: {
         params: troubleshootIdParams,
         response: { 200: emailDraft },
-        description: "The replacement email as it would be sent now, for the Send Email page (confirmed or emailed only).",
+        description: "The replacement email as it would be sent now, for the Send Email page (from Confirm Replacement on).",
       },
       config: { permission: "TROUBLESHOOTS.SEND_EMAIL" },
     },
@@ -145,13 +145,14 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: sendEmailBody,
         response: { 200: troubleshoot },
         description:
-          "Sends the replacement email with the customer acceptance letter and the After Sales signature, then marks it " +
-          "emailSent (confirmed or emailed only: it can be sent again). 503 `EMAIL_NOT_SET_UP` without SMTP settings; " +
+          "Sends the replacement email with the customer acceptance letter and the After Sales signature, any time from " +
+          "Confirm Replacement on; a claim waiting for its invoice becomes emailSent, a later one keeps its status. Sent " +
+          "once: again only with `TROUBLESHOOTS.RESEND_EMAIL` (403). 503 `EMAIL_NOT_SET_UP` without SMTP settings; " +
           "502 `EMAIL_NOT_SENT` when the mail server refuses it. Either way nothing changes.",
       },
       config: { permission: "TROUBLESHOOTS.SEND_EMAIL" },
     },
-    (req) => sendEmail(req.params.id, req.body, actorOf(req)),
+    (req) => sendEmail(req.params.id, req.body, actorOf(req), req.user.permissions),
   )
 
   app.put(

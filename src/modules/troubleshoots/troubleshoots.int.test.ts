@@ -14,8 +14,9 @@ vi.mock("./troubleshoots.email.js", async (importOriginal) => ({
 }))
 
 let app: App
-let user: TestUser // every troubleshoot permission
+let user: TestUser // every troubleshoot permission but RESEND_EMAIL
 let viewer: TestUser // can only view
+let resender: TestUser // may send the email again
 let branchId: number
 let productId: string // serial-tracked
 let customerId: string
@@ -41,6 +42,7 @@ beforeAll(async () => {
     "TROUBLESHOOTS.DELETE",
   ])
   viewer = await signIn(app, ["TROUBLESHOOTS.VIEW"])
+  resender = await signIn(app, ["TROUBLESHOOTS.VIEW", "TROUBLESHOOTS.SEND_EMAIL", "TROUBLESHOOTS.RESEND_EMAIL"])
   branchId = await mainBranchId()
 
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
@@ -166,12 +168,18 @@ describe("a troubleshoot's life", () => {
     expect((await call("GET", `/${id}`)).json()).toMatchObject({ status: "replacementConfirmed", emailSentAt: null })
   })
 
-  it("sends the email, and can send it again", async () => {
+  it("sends the email once; sending it again needs RESEND_EMAIL (D28)", async () => {
     sent.mockResolvedValue(undefined)
     const res = await call("POST", `/${id}/send-email`, email)
     expect(res.json()).toMatchObject({ status: "emailSent", emailTo: "customer@example.com", emailCc: ["accounts@example.com"], emailSender: { id: user.id } })
     expect(sent).toHaveBeenLastCalledWith({ isNonGp: false, ...email })
-    expect((await call("POST", `/${id}/send-email`, { ...email, to: "other@example.com" })).json()).toMatchObject({ status: "emailSent", emailTo: "other@example.com" })
+    const sends = sent.mock.calls.length
+    const again = await call("POST", `/${id}/send-email`, { ...email, to: "other@example.com" })
+    expect(again.statusCode).toBe(403)
+    expect(again.json().error.details).toEqual({ permission: "TROUBLESHOOTS.RESEND_EMAIL" })
+    expect(sent).toHaveBeenCalledTimes(sends)
+    const resent = await call("POST", `/${id}/send-email`, { ...email, to: "other@example.com" }, resender)
+    expect(resent.json()).toMatchObject({ status: "emailSent", emailTo: "other@example.com" })
     expect((await call("GET", `/${id}/email`)).json()).toMatchObject({ subject: "Approval" })
     expect((await call("PATCH", `/${id}`, { city: "Kandy" })).json().error.code).toBe("TROUBLESHOOT_STATUS")
   })

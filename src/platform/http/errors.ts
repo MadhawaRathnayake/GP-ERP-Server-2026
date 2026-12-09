@@ -26,8 +26,9 @@ export class UnauthorizedError extends AppError {
 }
 
 export class ForbiddenError extends AppError {
-  constructor(permission: string) {
-    super(403, "FORBIDDEN", `Missing permission: ${permission}`, { permission })
+  /** `message` says in plain words what a service's guard refused (docs/plans/after-sales.md D27). */
+  constructor(permission: string, message = `Missing permission: ${permission}`) {
+    super(403, "FORBIDDEN", message, { permission })
   }
 }
 

@@ -1,8 +1,9 @@
 import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
+import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { assertReferencesFit, referenceNumbers, unitSaleProblem } from "#modules/quotations/quotations.references.js"
@@ -218,14 +219,21 @@ export async function confirmRepair(id: number, actor: Actor) {
 /**
  * Cancels the whole job, with a reason (plan D20): the note, and its repair if made. A completed repair's used parts come
  * back on hand first; then every held part is given back and its scanned units are freed. A job whose repair has an
- * invoice that isn't cancelled is refused (409 REPAIR_INVOICED): the invoice is cancelled first.
+ * invoice that isn't cancelled is refused (409 REPAIR_INVOICED): the invoice is cancelled first. Cancelling one whose
+ * repair is completed (its parts already left stock) is a guard (REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED, D27).
  */
-export async function cancelJob(id: number, reason: string, actor: Actor) {
+export async function cancelJob(id: number, reason: string, actor: Actor, granted: readonly PermissionKey[]) {
   await db.$transaction(async (tx) => {
     const note = await lockNote(tx, id)
     if (!allows("cancel", note.status)) throw new RepairReceivedNoteStatusError(note.repairReceivedNoteNumber, note.status, "cancelled")
     const repair = await lockRepairOf(tx, id)
     if (repair) await assertNotInvoiced(tx, repair)
+    if (repair?.status === "completed" && !granted.includes("REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED")) {
+      throw new ForbiddenError(
+        "REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED",
+        "You may not cancel a job whose repair is completed (its spare parts have left stock): ask someone who may",
+      )
+    }
     const now = new Date()
     if (repair && repair.status !== "cancelled") {
       if (repair.status === "completed") await returnParts(tx, repair, "Repair cancelled", actor)

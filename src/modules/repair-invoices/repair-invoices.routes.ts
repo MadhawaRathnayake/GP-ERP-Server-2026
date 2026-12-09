@@ -71,11 +71,12 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "A draft invoice for a completed repair (409 `REPAIR_STATUS` otherwise; 409 `REPAIR_INVOICE_EXISTS` when it has " +
           "one that isn't cancelled). One line per spare part, priced from the product unless `prices` says otherwise, " +
           "no discounts, plus the repair's service charge unless `serviceCharge` is sent, each with VAT. The customer is " +
-          "the note's unless `customerId` is sent (required for a non-GP item: 400). Moves no stock.",
+          "the note's unless `customerId` is sent (required for a non-GP item: 400). Other prices or another charge need " +
+          "`REPAIR_INVOICES.CHANGE_PRICES` (403). Moves no stock.",
       },
       config: { permission: "REPAIR_INVOICES.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createRepairInvoice(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createRepairInvoice(req.body, actorOf(req), req.user.permissions)),
   )
 
   app.patch(
@@ -87,11 +88,12 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         response: { 200: repairInvoice },
         description:
           "Drafts only (409 `REPAIR_INVOICE_STATUS`; a confirmed one is undone first). Sending `prices` or `serviceCharge` prices every line again (current cost " +
-          "and VAT rate); a part whose price isn't sent keeps its own.",
+          "and VAT rate); a part whose price isn't sent keeps its own. Changing a price or the charge needs " +
+          "`REPAIR_INVOICES.CHANGE_PRICES` (403); sending the ones it has isn't a change.",
       },
       config: { permission: "REPAIR_INVOICES.EDIT" },
     },
-    (req) => updateRepairInvoice(req.params.id, req.body, actorOf(req)),
+    (req) => updateRepairInvoice(req.params.id, req.body, actorOf(req), req.user.permissions),
   )
 
   app.post(

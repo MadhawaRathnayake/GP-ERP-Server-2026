@@ -1,8 +1,9 @@
 import { Prisma, type InvoiceStatus, type RepairReceivedNoteStatus, type RepairStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
+import type { PermissionKey } from "#security/permissions.js"
 import { addMonths, paymentProblems } from "#modules/invoices/invoices.rules.js"
 import { assertActiveCustomer } from "#modules/invoices/invoices.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
@@ -13,7 +14,16 @@ import { RepairStatusError } from "#modules/repairs/repairs.errors.js"
 import { livePick } from "#modules/repairs/repairs.parts.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { ConfirmationMismatchError, RepairInvoiceExistsError, RepairInvoiceStatusError } from "./repair-invoices.errors.js"
-import { ALLOWED_FROM, confirmationProblem, LIVE_STATUSES, OPEN_STATUSES, partPrices, repairInvoiceTotals, type PartPrice } from "./repair-invoices.rules.js"
+import {
+  ALLOWED_FROM,
+  changesPrices,
+  confirmationProblem,
+  LIVE_STATUSES,
+  OPEN_STATUSES,
+  partPrices,
+  repairInvoiceTotals,
+  type PartPrice,
+} from "./repair-invoices.rules.js"
 import type { CreateRepairInvoiceBody, ListRepairInvoicesQuery, UpdateRepairInvoiceBody } from "./repair-invoices.schema.js"
 
 // Repair invoices (docs/plans/after-sales.md step 5, D22): the invoice of a completed repair, an `Invoice` of type
@@ -140,7 +150,11 @@ export async function getRepairInvoice(id: number) {
  * A draft invoice for a completed repair without one (409 REPAIR_STATUS, REPAIR_INVOICE_EXISTS). The customer is the
  * note's when not sent (a non-GP note has none: 400); the parts and the charge are priced as D22 says.
  */
-export async function createRepairInvoice({ repairId, customerId, prices, serviceCharge, dueDate, ...data }: CreateRepairInvoiceBody, actor: Actor) {
+export async function createRepairInvoice(
+  { repairId, customerId, prices, serviceCharge, dueDate, ...data }: CreateRepairInvoiceBody,
+  actor: Actor,
+  granted: readonly PermissionKey[],
+) {
   const settings = await getSettings()
   const { id } = await db.$transaction(async (tx) => {
     const { note, repair } = await lockJob(tx, repairId)
@@ -152,7 +166,7 @@ export async function createRepairInvoice({ repairId, customerId, prices, servic
     await assertActiveCustomer(billed)
 
     const taxRate = new Prisma.Decimal(settings.vatRate)
-    const lines = await buildLines(tx, repairId, prices, [], taxRate)
+    const lines = await buildLines(tx, repairId, prices, [], taxRate, { charge: serviceCharge, keptCharge: repair.serviceCharge!, granted })
     const charge = serviceCharge ?? repair.serviceCharge!
     const invoice = await tx.invoice.create({
       data: {
@@ -181,7 +195,12 @@ export async function createRepairInvoice({ repairId, customerId, prices, servic
  * Drafts only. Sending `prices` or `serviceCharge` prices every line again with the current product cost and VAT rate;
  * a part whose price isn't sent keeps its own.
  */
-export async function updateRepairInvoice(id: number, { prices, serviceCharge, ...data }: UpdateRepairInvoiceBody, actor: Actor) {
+export async function updateRepairInvoice(
+  id: number,
+  { prices, serviceCharge, ...data }: UpdateRepairInvoiceBody,
+  actor: Actor,
+  granted: readonly PermissionKey[],
+) {
   const { vatRate } = await getSettings()
   if (data.customerId !== undefined) await assertActiveCustomer(data.customerId)
 
@@ -195,7 +214,7 @@ export async function updateRepairInvoice(id: number, { prices, serviceCharge, .
     if (prices !== undefined || serviceCharge !== undefined) {
       const taxRate = new Prisma.Decimal(vatRate)
       const current = await tx.invoiceItem.findMany({ where: { invoiceId: id, isDeleted: false }, select: { productId: true, unitPrice: true } })
-      const lines = await buildLines(tx, invoice.repairId, prices ?? [], current, taxRate)
+      const lines = await buildLines(tx, invoice.repairId, prices ?? [], current, taxRate, { charge: serviceCharge, keptCharge: invoice.serviceCharge!, granted })
       const charge = serviceCharge ?? invoice.serviceCharge!
       await tx.invoiceItem.updateMany({ where: { invoiceId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
       await tx.invoiceItem.createMany({ data: lines.map((line) => ({ ...line, invoiceId: id, createdBy: actor.id })) })
@@ -344,16 +363,31 @@ function assertPayment(method: Parameters<typeof paymentProblems>[1], details: s
 
 /**
  * One line per spare part of the repair, in its order: the quantity used, the price (partPrices), the product's title,
- * cost and warranty, the VAT rate, no discount, and its amounts as a sales line has them.
+ * cost and warranty, the VAT rate, no discount, and its amounts as a sales line has them. 403 when they or the service
+ * charge change the prices and the user may not (changesPrices).
  */
-async function buildLines(tx: Tx, repairId: number, sent: readonly PartPrice[], current: readonly PartPrice[], taxRate: Prisma.Decimal) {
+async function buildLines(
+  tx: Tx,
+  repairId: number,
+  sent: readonly PartPrice[],
+  current: readonly PartPrice[],
+  taxRate: Prisma.Decimal,
+  guard: { charge: Prisma.Decimal | undefined; keptCharge: Prisma.Decimal; granted: readonly PermissionKey[] },
+) {
   const parts = await tx.repairPart.findMany({
     where: { repairId, isDeleted: false },
     orderBy: { lineNo: "asc" },
     select: { productId: true, quantity: true, product: { select: { title: true, price: true, cost: true, warrantyMonths: true } } },
   })
-  const priced = partPrices(parts.map((part) => ({ productId: part.productId, price: part.product.price })), sent, current)
+  const productPrices = parts.map((part) => ({ productId: part.productId, price: part.product.price }))
+  const priced = partPrices(productPrices, sent, current)
   if ("problem" in priced) throw new BadRequestError(priced.problem, { fields: { prices: priced.problem } })
+  if (changesPrices(productPrices, sent, current, guard.charge, guard.keptCharge) && !guard.granted.includes("REPAIR_INVOICES.CHANGE_PRICES")) {
+    throw new ForbiddenError(
+      "REPAIR_INVOICES.CHANGE_PRICES",
+      "You may not change the prices: the parts keep their price and the repair its service charge. Ask someone who may",
+    )
+  }
 
   return parts.map((part, index) => {
     const linePricing = {

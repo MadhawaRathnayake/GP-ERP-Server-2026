@@ -1,8 +1,9 @@
 import type { Prisma, TroubleshootStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
+import type { PermissionKey } from "#security/permissions.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { assertReferencesFit, referenceNumbers } from "#modules/quotations/quotations.references.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
@@ -19,7 +20,7 @@ import {
   sendReplacementEmail,
 } from "./troubleshoots.email.js"
 import { ClaimInvoicedError, TroubleshootStatusError, UnitAlreadyClaimedError, UnitReplacedError } from "./troubleshoots.errors.js"
-import { allows, customerProblems, OPEN_STATUSES } from "./troubleshoots.rules.js"
+import { allows, customerProblems, OPEN_STATUSES, statusAfterEmail } from "./troubleshoots.rules.js"
 import {
   batteryCellVoltages,
   type CreateTroubleshootBody,
@@ -30,8 +31,8 @@ import {
 
 // Troubleshoots (docs/plans/after-sales.md §3.2, step 7): a warranty claim for a faulty inverter, the old
 // Troubleshooting (TRSF). Saved in progress; Confirm Replacement (the manufacturer approved) makes it
-// replacementConfirmed; sending the customer the replacement email (D23) emailSent; its warranty invoice
-// (modules/warranty-invoices, D5) makes it invoiced when finalized and issued when its delivery note is. Cancel, with a
+// replacementConfirmed; sending the customer the replacement email (D23, optional and once, D28) emailSent; its warranty
+// invoice (modules/warranty-invoices, D5) makes it invoiced when finalized and issued when its delivery note is. Cancel, with a
 // reason, any time before it is invoiced, once it has no warranty invoice that isn't cancelled. A GP unit's serial that the system knows links its unit, which must
 // have been sold to the customer on the linked invoice. Every step is written to its history. Locks: the troubleshoot,
 // then units.
@@ -130,13 +131,14 @@ export async function createTroubleshoot({ reportedAt, serialNumber, productId, 
 }
 
 /**
- * Until the customer is emailed. The customer rules are checked against the troubleshoot as it will be, and the faulty
+ * Until the customer is emailed, and not while it has a warranty invoice that isn't cancelled. The customer rules are checked against the troubleshoot as it will be, and the faulty
  * unit again whenever it or its owner changes.
  */
 export async function updateTroubleshoot(id: number, { reportedAt, serialNumber, productId, model, ...data }: UpdateTroubleshootBody, actor: Actor) {
   await db.$transaction(async (tx) => {
     const before = await lockTroubleshoot(tx, id)
     if (!allows("edit", before.status)) throw new TroubleshootStatusError(before.troubleshootNumber, before.status, "edited")
+    await assertNoLiveInvoice(tx, before, "cancel the invoice first")
     const merged = {
       isNonGp: data.isNonGp ?? before.isNonGp,
       customerId: data.customerId !== undefined ? data.customerId : before.customerId,
@@ -228,21 +230,26 @@ export async function getEmailDraft(id: number) {
 }
 
 /**
- * Sends the replacement email (D23) as the user last changed it, then marks the troubleshoot emailSent. The email goes
- * inside the transaction, so a failed send saves nothing (502 EMAIL_NOT_SENT; 503 EMAIL_NOT_SET_UP without SMTP). It
- * may be sent again: the last one is kept on the troubleshoot, each one in its history.
+ * Sends the replacement email (D23) as the user last changed it; a claim waiting for its invoice becomes emailSent
+ * (statusAfterEmail). The email goes inside the transaction, so a failed send saves nothing (502 EMAIL_NOT_SENT; 503
+ * EMAIL_NOT_SET_UP without SMTP). Sent once; again only with TROUBLESHOOTS.RESEND_EMAIL (D28). The last one is kept on
+ * the troubleshoot, each one in its history.
  */
-export async function sendEmail(id: number, { to, cc, subject, body }: SendEmailBody, actor: Actor) {
+export async function sendEmail(id: number, { to, cc, subject, body }: SendEmailBody, actor: Actor, granted: readonly PermissionKey[]) {
   await db.$transaction(
     async (tx) => {
       const troubleshoot = await lockTroubleshoot(tx, id)
       if (!allows("sendEmail", troubleshoot.status)) throw new TroubleshootStatusError(troubleshoot.troubleshootNumber, troubleshoot.status, "emailed")
+      if (troubleshoot.emailSentAt !== null && !granted.includes("TROUBLESHOOTS.RESEND_EMAIL")) {
+        throw new ForbiddenError("TROUBLESHOOTS.RESEND_EMAIL", "The replacement email was already sent: sending it again needs someone who may resend it")
+      }
+      const status = statusAfterEmail(troubleshoot.status)
       await sendReplacementEmail({ isNonGp: troubleshoot.isNonGp, to, cc, subject, body })
       const now = new Date()
       await tx.troubleshoot.update({
         where: { id },
         data: {
-          status: "emailSent",
+          status,
           emailSentBy: actor.id,
           emailSentAt: now,
           emailTo: to,
@@ -253,7 +260,7 @@ export async function sendEmail(id: number, { to, cc, subject, body }: SendEmail
           modifiedAt: now,
         },
       })
-      await recordEvent(tx, { troubleshootId: id, action: "emailSent", fromStatus: troubleshoot.status, toStatus: "emailSent", detail: to }, actor)
+      await recordEvent(tx, { troubleshootId: id, action: "emailSent", fromStatus: troubleshoot.status, toStatus: status, detail: to }, actor)
     },
     // The mail server's timeouts (troubleshoots.email.ts) fit in this.
     { timeout: 45_000 },

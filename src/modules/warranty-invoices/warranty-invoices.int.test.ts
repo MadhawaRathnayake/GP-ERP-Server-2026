@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import {
@@ -17,9 +17,16 @@ import {
 // changes the ITEM_VERIFIER and ITEM_ISSUER dropdowns; afterAll puts them back. One GP claim for a faulty inverter
 // (docs/plans/after-sales.md D5, D24, D26): a free warranty invoice with the rest of the warranty, its scan, finalize,
 // its delivery note issued (the claim issued, the faulty unit replaced), Reverse issue; then a fee invoice, confirmed.
+// The claim is never emailed until after the issue (D28). No email leaves: the SMTP call is mocked.
+
+vi.mock("#modules/troubleshoots/troubleshoots.email.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#modules/troubleshoots/troubleshoots.email.js")>()),
+  sendReplacementEmail: vi.fn().mockResolvedValue(undefined),
+}))
 
 let app: App
 let user: TestUser // every warranty invoice and troubleshoot permission, and the delivery note's verifier
+let clerk: TestUser // makes and cancels warranty invoices, without the guards CHANGE_FEE and REVERSE_ISSUE (D27)
 let issuer: TestUser // the delivery note's issuer (Main needs two people)
 let viewer: TestUser // can only view warranty invoices
 let branchId: number
@@ -41,6 +48,8 @@ beforeAll(async () => {
   user = await signIn(app, [
     "TROUBLESHOOTS.VIEW",
     "TROUBLESHOOTS.CREATE",
+    "TROUBLESHOOTS.EDIT",
+    "TROUBLESHOOTS.SEND_EMAIL",
     "TROUBLESHOOTS.SET_FEE",
     "TROUBLESHOOTS.CANCEL",
     "WARRANTY_INVOICES.VIEW",
@@ -52,12 +61,15 @@ beforeAll(async () => {
     "WARRANTY_INVOICES.UNDO_CONFIRMATION",
     "WARRANTY_INVOICES.FINALIZE",
     "WARRANTY_INVOICES.CANCEL",
+    "WARRANTY_INVOICES.CHANGE_FEE",
+    "WARRANTY_INVOICES.REVERSE_ISSUE",
     "INVOICES.VIEW",
     "INVOICES.FINALIZE",
     "INVOICES.ADD_SERIALS",
     "DELIVERY_NOTES.VIEW",
     "DELIVERY_NOTES.SET_VERIFIER",
   ])
+  clerk = await signIn(app, ["WARRANTY_INVOICES.VIEW", "WARRANTY_INVOICES.CREATE", "WARRANTY_INVOICES.EDIT", "WARRANTY_INVOICES.CANCEL"])
   issuer = await signIn(app, ["DELIVERY_NOTES.SET_ISSUER"])
   viewer = await signIn(app, ["WARRANTY_INVOICES.VIEW"])
   restoreVerifiers = await keepUserDropdown("ITEM_VERIFIER")
@@ -147,6 +159,12 @@ afterAll(async () => {
   await app.close()
 })
 
+/** A guard's refusal: 403 naming the key. */
+const refusedFor = (res: { statusCode: number; json: () => { error: { details: unknown } } }, permission: string) => {
+  expect(res.statusCode).toBe(403)
+  expect(res.json().error.details).toEqual({ permission })
+}
+
 function call(method: "GET" | "POST" | "PATCH" | "PUT", url: string, payload?: object, who = user) {
   return app.inject({ method, url: `/api/v1${url}`, headers: { cookie: who.cookie }, ...(payload && { payload }) })
 }
@@ -164,14 +182,10 @@ const unitStatus = async (id: number) => (await db.serialItem.findUniqueOrThrow(
 const rest = () => ({ productId, quantity: 1, warranty: { choice: "rest" } })
 
 describe("a warranty claim's invoice", () => {
-  it("is made only once the customer has been emailed", async () => {
+  it("is made once the replacement is confirmed, emailed or not (D28)", async () => {
     expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, lines: [rest()] })).json().error.code).toBe("TROUBLESHOOT_STATUS")
-    // Confirm Replacement and Send Email, as their routes leave it (the email itself is tested in troubleshoots.int.test.ts).
-    const now = new Date()
-    await db.troubleshoot.update({
-      where: { id: claimId },
-      data: { status: "emailSent", confirmedAt: now, emailSentAt: now, emailTo: "customer@example.com", emailSubject: "Replacement", emailBody: "Body" },
-    })
+    // Confirm Replacement, as its route leaves it (tested in troubleshoots.int.test.ts); no email is sent.
+    await db.troubleshoot.update({ where: { id: claimId }, data: { status: "replacementConfirmed", confirmedAt: new Date() } })
   })
 
   it("asks for a reason for no warranty, and refuses another customer for a GP claim", async () => {
@@ -205,8 +219,9 @@ describe("a warranty claim's invoice", () => {
     expect(row).toEqual({ type: "warranty", salesOrderId: null })
   })
 
-  it("is one per claim, and holds the claim's fee and cancel", async () => {
+  it("is one per claim, and holds the claim's fee, edit and cancel", async () => {
     expect((await call("POST", "/warranty-invoices", { troubleshootId: claimId, lines: [rest()] })).json().error.code).toBe("WARRANTY_INVOICE_EXISTS")
+    expect((await call("PATCH", `/troubleshoots/${claimId}`, { city: "Kandy" })).json().error.code).toBe("CLAIM_INVOICED")
     expect((await call("PUT", `/troubleshoots/${claimId}/fee`, { fee: 500 })).json().error.code).toBe("CLAIM_INVOICED")
     expect((await call("POST", `/troubleshoots/${claimId}/cancel`, { reason: "x" })).json().error.code).toBe("CLAIM_INVOICED")
   })
@@ -247,7 +262,14 @@ describe("a warranty claim's invoice", () => {
     expect(await stock()).toEqual({ available: 0, committed: 0, onHand: 0 })
   })
 
-  it("Reverse issue: cancelled with a reason, the unit back in Main, the claim emailed again", async () => {
+  it("can still email the customer once issued, which leaves the claim issued (D28)", async () => {
+    const email = { to: "customer@example.com", cc: [], subject: "Replacement", body: "Body" }
+    expect((await call("POST", `/troubleshoots/${claimId}/send-email`, email)).json()).toMatchObject({ status: "issued", emailTo: "customer@example.com" })
+  })
+
+  it("Reverse issue: needs REVERSE_ISSUE and a reason; the unit back in Main, the claim emailed (waiting for its invoice)", async () => {
+    refusedFor(await call("POST", `/warranty-invoices/${invoiceId}/cancel`, { reason: "Wrong unit handed over" }, clerk), "WARRANTY_INVOICES.REVERSE_ISSUE")
+    expect(await claimStatus()).toBe("issued")
     expect((await call("POST", `/warranty-invoices/${invoiceId}/cancel`, {})).statusCode).toBe(400)
     const res = await call("POST", `/warranty-invoices/${invoiceId}/cancel`, { reason: "Wrong unit handed over" })
     expect(res.json()).toMatchObject({ status: "cancelledAfterFinalized", deliveryNote: { status: "cancelled" } })
@@ -259,11 +281,16 @@ describe("a warranty claim's invoice", () => {
 
   it("with a fee: VAT added by default or left off, confirmed with a payment method before it is finalized", async () => {
     const full = { productId, quantity: 1, warranty: { choice: "full" } }
+    // The claim has no fee: giving the invoice one is changing it (CHANGE_FEE, D27).
+    refusedFor(await call("POST", "/warranty-invoices", { troubleshootId: claimId, fee: 1000, lines: [full] }, clerk), "WARRANTY_INVOICES.CHANGE_FEE")
     const res = await call("POST", "/warranty-invoices", { troubleshootId: claimId, fee: 1000, lines: [full] })
     expect(res.json()).toMatchObject({ serviceCharge: 1000, serviceTaxRate: 18, taxTotal: 180, grandTotal: 1180 })
     expect(res.json().items[0]).toMatchObject({ warrantyChoice: "full", warrantyMonths: 120 })
     const id = res.json().id
+    refusedFor(await call("PATCH", `/warranty-invoices/${id}`, { addVat: false }, clerk), "WARRANTY_INVOICES.CHANGE_FEE")
     expect((await call("PATCH", `/warranty-invoices/${id}`, { addVat: false })).json()).toMatchObject({ serviceTaxRate: 0, grandTotal: 1000 })
+    // Sending the fee and VAT it already has changes nothing, so the clerk may.
+    expect((await call("PATCH", `/warranty-invoices/${id}`, { fee: 1000, addVat: false, notes: "Same fee" }, clerk)).statusCode).toBe(200)
     expect((await call("POST", `/warranty-invoices/${id}/finalize`)).json().error.code).toBe("WARRANTY_INVOICE_STATUS")
     expect((await call("POST", `/warranty-invoices/${id}/confirm-payment`)).json().error.code).toBe("CONFIRMATION_MISMATCH")
     await call("PATCH", `/warranty-invoices/${id}`, { paymentMethod: "cash" })
@@ -274,7 +301,7 @@ describe("a warranty claim's invoice", () => {
 
   it("keeps every step in the claim's history and lists its invoices", async () => {
     const actions = (await db.troubleshootEvent.findMany({ where: { troubleshootId: claimId }, orderBy: { id: "asc" }, select: { action: true } })).map((e) => e.action)
-    expect(actions.slice(-7)).toEqual(["invoiceCreated", "invoiced", "issued", "invoiceCancelled", "invoiceCreated", "paymentConfirmed", "invoiceCancelled"])
+    expect(actions.slice(-8)).toEqual(["invoiceCreated", "invoiced", "issued", "emailSent", "invoiceCancelled", "invoiceCreated", "paymentConfirmed", "invoiceCancelled"])
     const claim = (await call("GET", `/troubleshoots/${claimId}`)).json()
     expect(claim.invoices.map((invoice: { status: string }) => invoice.status)).toEqual(["cancelled", "cancelledAfterFinalized"])
     const list = (await call("GET", `/warranty-invoices?q=${encodeURIComponent(`TEST-${stamp}`)}`, undefined, viewer)).json()
