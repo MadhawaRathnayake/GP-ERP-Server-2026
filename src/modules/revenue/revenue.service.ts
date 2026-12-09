@@ -13,32 +13,41 @@ export interface RevenueFilter {
 }
 
 /**
- * The income of the invoices finalized from `from` to `to` (revenue.rules.ts says what each kind is). An invoice counts
- * in the month it was finalized, as its printed date; one cancelled after that (cancelledAfterFinalized) doesn't count
- * at all. Drafts and deleted invoices never count. The database sums the stored amounts as they are: nothing is
- * recalculated or rounded. `client` is a transaction's, for a caller (or a test) that reads inside one.
+ * The income from `from` to `to` (revenue.rules.ts says what each kind is). An invoice counts in the month it was
+ * finalized, as its printed date. One cancelled after that still counts there, and its same stored amounts count as a
+ * minus in the month it was cancelled, so a month's figures never change once it is over. Both days are in the company's
+ * timezone. Drafts, invoices cancelled before finalizing and deleted invoices never count. The database sums the stored
+ * amounts as they are: nothing is recalculated or rounded. `client` is a transaction's, for a caller (or a test) that
+ * reads inside one.
  */
 export async function revenue({ from, to, branchId }: RevenueFilter, client: Reader = db) {
   const { timezone } = await getSettings()
   const branch = branchId === undefined ? Prisma.empty : Prisma.sql`AND i."branchId" = ${branchId}`
+  const start = Prisma.sql`(${from}::date::timestamp AT TIME ZONE ${timezone})`
+  const end = Prisma.sql`((${to}::date + 1)::timestamp AT TIME ZONE ${timezone})`
   const rows = await client.$queryRaw<RevenueRow[]>`
-    SELECT to_char(i."finalizedAt" AT TIME ZONE ${timezone}, 'YYYY-MM') AS month, i.type::text AS type,
+    WITH counted AS (
+      SELECT 'invoiced' AS side, i."finalizedAt" AS at, i.* FROM "Invoice" i
+      WHERE i.status IN ('finalized', 'cancelledAfterFinalized') AND NOT i."isDeleted"
+        AND i."finalizedAt" >= ${start} AND i."finalizedAt" < ${end} ${branch}
+      UNION ALL
+      SELECT 'cancelled' AS side, i."cancelledAt" AS at, i.* FROM "Invoice" i
+      WHERE i.status = 'cancelledAfterFinalized' AND NOT i."isDeleted"
+        AND i."cancelledAt" >= ${start} AND i."cancelledAt" < ${end} ${branch}
+    )
+    SELECT to_char(i.at AT TIME ZONE ${timezone}, 'YYYY-MM') AS month, i.side, i.type::text AS type,
            COUNT(*)::int AS invoices,
            SUM(i.subtotal - i."discountTotal") AS net, SUM(i."taxTotal") AS vat, SUM(i."grandTotal") AS gross,
            COUNT(p.net)::int AS "partsInvoices",
            COALESCE(SUM(p.net), 0) AS "partsNet", COALESCE(SUM(p.vat), 0) AS "partsVat", COALESCE(SUM(p.gross), 0) AS "partsGross"
-    FROM "Invoice" i
+    FROM counted i
     LEFT JOIN LATERAL (
       SELECT SUM(l.subtotal - l."discountAmount") AS net, SUM(l."taxAmount") AS vat, SUM(l."lineTotal") AS gross
       FROM "InvoiceItem" l
       WHERE i.type = 'service' AND l."invoiceId" = i.id AND NOT l."isDeleted"
       HAVING COUNT(*) > 0
     ) p ON true
-    WHERE i.status = 'finalized' AND NOT i."isDeleted"
-      AND i."finalizedAt" >= (${from}::date::timestamp AT TIME ZONE ${timezone})
-      AND i."finalizedAt" < ((${to}::date + 1)::timestamp AT TIME ZONE ${timezone})
-      ${branch}
-    GROUP BY 1, 2`
+    GROUP BY 1, 2, 3`
   return splitRevenue(rows)
 }
 

@@ -1,7 +1,9 @@
 import { Prisma, type SalesDocumentType } from "#generated/prisma/client.js"
 
 // What counts as income, and of which kind (after-sales plan D2, D10). Every report and overview takes its figures
-// from here, so no two of them can disagree. Plain functions with no database access, so revenue.rules.test.ts can
+// from here, so no two of them can disagree. A month's figures never change once it is over: an invoice counts in the
+// month it was finalized, and if it is cancelled later its same stored amounts count as a minus in the month it was
+// cancelled (credit-note style), so `net` is `invoiced` − `cancelled`. Plain functions with no database access, so revenue.rules.test.ts can
 // check them directly; revenue.service.ts sums the stored columns and hands the sums to splitRevenue.
 
 const ZERO = new Prisma.Decimal(0)
@@ -28,9 +30,20 @@ export interface Revenue {
   total: Amounts
 }
 
-/** One month's finalized invoices of one type, as the database summed their stored columns. */
+/** A month's income, the invoices cancelled in it (their amounts as they were invoiced), and the one less the other. */
+export interface RevenueFigures {
+  invoiced: Revenue
+  cancelled: Revenue
+  net: Revenue
+}
+
+/**
+ * One month's invoices of one type, as the database summed their stored columns: those finalized in the month
+ * (`invoiced`), or those cancelled in it after they were finalized (`cancelled`).
+ */
 export interface RevenueRow {
   month: string // YYYY-MM in the company's timezone
+  side: "invoiced" | "cancelled"
   type: SalesDocumentType
   invoices: number
   net: Prisma.Decimal // subtotal − discount
@@ -52,6 +65,8 @@ export class RevenueMismatchError extends Error {
 const none = (): Amounts => ({ invoices: 0, net: ZERO, vat: ZERO, gross: ZERO })
 const emptyRevenue = (): Revenue => ({ sales: none(), repairParts: none(), repairCharges: none(), warrantyFees: none(), total: none() })
 const add = (a: Amounts, b: Amounts): Amounts => ({ invoices: a.invoices + b.invoices, net: a.net.add(b.net), vat: a.vat.add(b.vat), gross: a.gross.add(b.gross) })
+const sub = (a: Amounts, b: Amounts): Amounts => ({ invoices: a.invoices - b.invoices, net: a.net.sub(b.net), vat: a.vat.sub(b.vat), gross: a.gross.sub(b.gross) })
+const emptyFigures = (): RevenueFigures => ({ invoiced: emptyRevenue(), cancelled: emptyRevenue(), net: emptyRevenue() })
 
 function assertAddsUp(row: RevenueRow, part: string, { net, vat, gross }: Amounts) {
   if (!net.add(vat).equals(gross)) {
@@ -80,20 +95,33 @@ function rowRevenue(row: RevenueRow): Revenue {
   return revenue
 }
 
-function addRevenue(a: Revenue, b: Revenue): Revenue {
+function combine(a: Revenue, b: Revenue, op: (x: Amounts, y: Amounts) => Amounts): Revenue {
   return {
-    sales: add(a.sales, b.sales),
-    repairParts: add(a.repairParts, b.repairParts),
-    repairCharges: add(a.repairCharges, b.repairCharges),
-    warrantyFees: add(a.warrantyFees, b.warrantyFees),
-    total: add(a.total, b.total),
+    sales: op(a.sales, b.sales),
+    repairParts: op(a.repairParts, b.repairParts),
+    repairCharges: op(a.repairCharges, b.repairCharges),
+    warrantyFees: op(a.warrantyFees, b.warrantyFees),
+    total: op(a.total, b.total),
   }
 }
 
-/** Each month's income by kind, oldest first, and the whole period's. A month with no finalized invoice isn't listed. */
-export function splitRevenue(rows: readonly RevenueRow[]): { months: (Revenue & { month: string })[]; total: Revenue } {
-  const byMonth = new Map<string, Revenue>()
-  for (const row of rows) byMonth.set(row.month, addRevenue(byMonth.get(row.month) ?? emptyRevenue(), rowRevenue(row)))
-  const months = [...byMonth.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, revenue]) => ({ month, ...revenue }))
-  return { months, total: months.reduce<Revenue>((sum, month) => addRevenue(sum, month), emptyRevenue()) }
+function addFigures(a: RevenueFigures, b: RevenueFigures): RevenueFigures {
+  const invoiced = combine(a.invoiced, b.invoiced, add)
+  const cancelled = combine(a.cancelled, b.cancelled, add)
+  return { invoiced, cancelled, net: combine(invoiced, cancelled, sub) }
+}
+
+/**
+ * Each month's figures by kind, oldest first, and the whole period's. A month with nothing invoiced or cancelled isn't
+ * listed. A month's `net` may be below 0 when more was cancelled in it than invoiced.
+ */
+export function splitRevenue(rows: readonly RevenueRow[]): { months: (RevenueFigures & { month: string })[]; total: RevenueFigures } {
+  const byMonth = new Map<string, RevenueFigures>()
+  for (const row of rows) {
+    const figures = emptyFigures()
+    figures[row.side] = rowRevenue(row)
+    byMonth.set(row.month, addFigures(byMonth.get(row.month) ?? emptyFigures(), figures))
+  }
+  const months = [...byMonth.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([month, figures]) => ({ month, ...figures }))
+  return { months, total: months.reduce<RevenueFigures>((sum, month) => addFigures(sum, month), emptyFigures()) }
 }

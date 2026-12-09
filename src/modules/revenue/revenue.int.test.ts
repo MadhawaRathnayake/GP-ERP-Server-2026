@@ -4,7 +4,7 @@ import { db } from "#core/db.js"
 import { Prisma, type InvoiceStatus, type SalesDocumentType } from "#generated/prisma/client.js"
 import { getSettings } from "#modules/settings/settings.service.js"
 import { mainBranchId, startApp } from "#test/helpers.js"
-import { RevenueMismatchError, type Amounts, type Revenue } from "./revenue.rules.js"
+import { RevenueMismatchError, type Amounts, type Revenue, type RevenueFigures } from "./revenue.rules.js"
 import { checkInvoiceAmounts, revenue } from "./revenue.service.js"
 
 // Two parts. "Known invoices": invoices made inside a transaction that is always rolled back, in 2099 where no real
@@ -70,6 +70,7 @@ interface InvoiceSpec {
   type?: SalesDocumentType
   status?: InvoiceStatus
   finalizedAt?: string
+  cancelledAt?: string // cancelledAfterFinalized only; its finalized day when left out
   branchId?: number
   isDeleted?: boolean
   charge?: { amount: string; rate: string }
@@ -114,6 +115,7 @@ async function invoice(tx: Prisma.TransactionClient, spec: InvoiceSpec) {
       branchId,
       dueDate: new Date("2099-12-31"),
       finalizedAt: finalized ? new Date(spec.finalizedAt ?? "2099-03-15T06:00:00Z") : null,
+      cancelledAt: status === "cancelledAfterFinalized" ? new Date(spec.cancelledAt ?? spec.finalizedAt ?? "2099-03-15T06:00:00Z") : null,
       serviceCharge: spec.charge ? d(spec.charge.amount) : null,
       serviceTaxRate: spec.charge ? d(spec.charge.rate) : null,
       subtotal: d(spec.header?.subtotal ?? subtotal.toFixed(2)),
@@ -160,7 +162,8 @@ describe("revenue: known invoices", () => {
       // Warranty: a 0.00 replacement line with a fee, and an old one counted whole.
       await invoice(tx, { type: "warranty", charge: { amount: "1000.00", rate: "0" }, lines: [{ subtotal: "0.00", tax: "0.00" }] })
       await invoice(tx, { type: "warranty", lines: [{ subtotal: "250.00", tax: "45.00" }] })
-      // None of these count: not finalized, cancelled after it, or deleted.
+      // None of these count: not finalized, or deleted. The one cancelled after finalizing counts, and as a minus in the
+      // same month, so it leaves the month's net as it was.
       await invoice(tx, { status: "draft", lines: [{ subtotal: "777.00", tax: "0.00" }] })
       await invoice(tx, { status: "draft", type: "service", charge: { amount: "500.00", rate: "18" } })
       await invoice(tx, { status: "cancelled", lines: [{ subtotal: "888.00", tax: "0.00" }] })
@@ -168,11 +171,13 @@ describe("revenue: known invoices", () => {
       await invoice(tx, { isDeleted: true, lines: [{ subtotal: "555.00", tax: "0.00" }] })
 
       const { total, months } = await revenue(year, tx)
-      expect(text(total.sales)).toEqual({ invoices: 2, net: "90000.30", vat: "16200.06", gross: "106200.36" })
-      expect(text(total.repairParts)).toEqual({ invoices: 1, net: "2499.99", vat: "450.00", gross: "2949.99" })
-      expect(text(total.repairCharges)).toEqual({ invoices: 2, net: "12974.58", vat: "2335.42", gross: "15310.00" })
-      expect(text(total.warrantyFees)).toEqual({ invoices: 2, net: "1250.00", vat: "45.00", gross: "1295.00" })
-      expect(text(total.total)).toEqual({ invoices: 6, net: "106724.87", vat: "19030.48", gross: "125755.35" })
+      expect(text(total.net.sales)).toEqual({ invoices: 2, net: "90000.30", vat: "16200.06", gross: "106200.36" })
+      expect(text(total.net.repairParts)).toEqual({ invoices: 1, net: "2499.99", vat: "450.00", gross: "2949.99" })
+      expect(text(total.net.repairCharges)).toEqual({ invoices: 2, net: "12974.58", vat: "2335.42", gross: "15310.00" })
+      expect(text(total.net.warrantyFees)).toEqual({ invoices: 2, net: "1250.00", vat: "45.00", gross: "1295.00" })
+      expect(text(total.net.total)).toEqual({ invoices: 6, net: "106724.87", vat: "19030.48", gross: "125755.35" })
+      expect(text(total.invoiced.total)).toEqual({ invoices: 7, net: "107723.87", vat: "19030.48", gross: "126754.35" })
+      expect(text(total.cancelled.total)).toEqual({ invoices: 1, net: "999.00", vat: "0.00", gross: "999.00" })
       expect(months.map((m) => m.month)).toEqual(["2099-03"])
     })
   })
@@ -191,10 +196,10 @@ describe("revenue: known invoices", () => {
       await invoice(tx, { finalizedAt: end.toISOString(), lines: [{ subtotal: "80.00", tax: "0.00" }] })
 
       const { months } = await revenue(year, tx)
-      expect(months.map((m) => [m.month, m.total.gross.toFixed(2)])).toEqual([["2099-01", "10.00"], ["2099-02", "140.00"]])
+      expect(months.map((m) => [m.month, m.net.total.gross.toFixed(2)])).toEqual([["2099-01", "10.00"], ["2099-02", "140.00"]])
       // One day, both ends included.
-      expect(text((await revenue({ from: "2099-02-01", to: "2099-02-01" }, tx)).total.total)).toEqual({ invoices: 2, net: "60.00", vat: "0.00", gross: "60.00" })
-      expect(text((await revenue({ from: "2099-01-31", to: "2099-01-31" }, tx)).total.total)).toEqual({ invoices: 1, net: "10.00", vat: "0.00", gross: "10.00" })
+      expect(text((await revenue({ from: "2099-02-01", to: "2099-02-01" }, tx)).total.net.total)).toEqual({ invoices: 2, net: "60.00", vat: "0.00", gross: "60.00" })
+      expect(text((await revenue({ from: "2099-01-31", to: "2099-01-31" }, tx)).total.net.total)).toEqual({ invoices: 1, net: "10.00", vat: "0.00", gross: "10.00" })
     })
   })
 
@@ -209,16 +214,16 @@ describe("revenue: known invoices", () => {
       const all = await revenue(year, tx)
       const main = await revenue({ ...year, branchId: base.branchId }, tx)
       const theOther = await revenue({ ...year, branchId: other.id }, tx)
-      expect(text(main.total.total)).toEqual({ invoices: 1, net: "100.00", vat: "18.00", gross: "118.00" })
-      expect(text(theOther.total.total)).toEqual({ invoices: 1, net: "300.00", vat: "54.00", gross: "354.00" })
-      expect(main.total.total.gross.add(theOther.total.total.gross).equals(all.total.total.gross)).toBe(true)
+      expect(text(main.total.net.total)).toEqual({ invoices: 1, net: "100.00", vat: "18.00", gross: "118.00" })
+      expect(text(theOther.total.net.total)).toEqual({ invoices: 1, net: "300.00", vat: "54.00", gross: "354.00" })
+      expect(main.total.net.total.gross.add(theOther.total.net.total.gross).equals(all.total.net.total.gross)).toBe(true)
     })
   })
 
   it("a period without invoices is all zero", async () => {
     const { months, total } = await revenue(year)
     expect(months).toEqual([])
-    expect(text(total.total)).toEqual(zero)
+    expect(text(total.net.total)).toEqual(zero)
   })
 
   it("refuses to report when a finalized invoice's stored amounts don't add up", async () => {
@@ -265,10 +270,134 @@ describe("checkInvoiceAmounts: known invoices", () => {
   })
 })
 
+describe("revenue: cancelled invoices", () => {
+  it("a month's figures stay as they were when one of its invoices is cancelled in a later month", async () => {
+    await rolledBack(async (tx) => {
+      const november = { from: "2099-11-01", to: "2099-11-30" }
+      const december = { from: "2099-12-01", to: "2099-12-31" }
+      await invoice(tx, { finalizedAt: "2099-11-10T06:00:00Z", lines: [{ subtotal: "500.00", tax: "90.00" }] })
+      const cancelledLater = await invoice(tx, { finalizedAt: "2099-11-20T06:00:00Z", lines: [{ subtotal: "1000.00", discount: "100.00", tax: "162.00" }] })
+      await invoice(tx, { type: "service", finalizedAt: "2099-11-21T06:00:00Z", charge: { amount: "4500.00", rate: "18" }, lines: [{ subtotal: "1500.00", tax: "270.00" }] })
+      await invoice(tx, { finalizedAt: "2099-12-05T06:00:00Z", lines: [{ subtotal: "200.00", tax: "36.00" }] })
+      const novemberBefore = await revenue(november, tx)
+      const decemberBefore = await revenue(december, tx)
+
+      // Cancelled in December, as the services store it: only the status and who and when change.
+      await tx.invoice.update({ where: { id: cancelledLater }, data: { status: "cancelledAfterFinalized", cancelledAt: new Date("2099-12-15T06:00:00Z") } })
+
+      const novemberAfter = await revenue(november, tx)
+      expect(novemberAfter).toEqual(novemberBefore)
+      const decemberAfter = await revenue(december, tx)
+      expect(decemberAfter.total.invoiced).toEqual(decemberBefore.total.invoiced)
+      expect(text(decemberAfter.total.cancelled.sales)).toEqual({ invoices: 1, net: "900.00", vat: "162.00", gross: "1062.00" })
+      expect(text(decemberAfter.total.cancelled.repairCharges)).toEqual(zero)
+      expect(text(decemberAfter.total.net.total)).toEqual({ invoices: 0, net: "-700.00", vat: "-126.00", gross: "-826.00" })
+      // Over both months the cancelled invoice comes to nothing; the others count once.
+      const both = await revenue({ from: november.from, to: december.to }, tx)
+      expect(text(both.total.net.sales)).toEqual({ invoices: 2, net: "700.00", vat: "126.00", gross: "826.00" })
+      expect(text(both.total.net.repairParts)).toEqual({ invoices: 1, net: "1500.00", vat: "270.00", gross: "1770.00" })
+      expect(text(both.total.net.repairCharges)).toEqual({ invoices: 1, net: "4500.00", vat: "810.00", gross: "5310.00" })
+    })
+  })
+
+  it("each kind of income cancelled in a later month comes back to zero over both months", async () => {
+    await rolledBack(async (tx) => {
+      const later = "2099-05-02T06:00:00Z"
+      await invoice(tx, { status: "cancelledAfterFinalized", cancelledAt: later, lines: [{ subtotal: "12345.67", tax: "2222.22" }] })
+      await invoice(tx, { type: "service", status: "cancelledAfterFinalized", cancelledAt: later, charge: { amount: "8474.58", rate: "18" }, lines: [{ subtotal: "999.99", tax: "180.00" }] })
+      await invoice(tx, { type: "warranty", status: "cancelledAfterFinalized", cancelledAt: later, charge: { amount: "1000.00", rate: "18" }, lines: [{ subtotal: "0.00", tax: "0.00" }] })
+      const { months, total } = await revenue(year, tx)
+      expect(months.map((m) => m.month)).toEqual(["2099-03", "2099-05"])
+      for (const kind of ["sales", "repairParts", "repairCharges", "warrantyFees", "total"] as const) {
+        expect(text(months[0]!.invoiced[kind])).toEqual(text(months[1]!.cancelled[kind]))
+        expect(text(total.net[kind])).toEqual(zero)
+      }
+      expect(text(total.invoiced.repairCharges)).toEqual({ invoices: 1, net: "8474.58", vat: "1525.42", gross: "10000.00" })
+    })
+  })
+
+  it("puts the minus in the cancelling branch's figures and on the cancelling day in the company's timezone", async () => {
+    const { timezone } = await getSettings()
+    await rolledBack(async (tx) => {
+      const { start } = only(await tx.$queryRaw<{ start: Date }[]>`SELECT ('2099-07-01'::date::timestamp AT TIME ZONE ${timezone}) AS start`)
+      await invoice(tx, { status: "cancelledAfterFinalized", finalizedAt: "2099-06-10T06:00:00Z", cancelledAt: new Date(start.getTime() - 1).toISOString(), lines: [{ subtotal: "10.00", tax: "0.00" }] })
+      await invoice(tx, { status: "cancelledAfterFinalized", finalizedAt: "2099-06-10T06:00:00Z", cancelledAt: start.toISOString(), lines: [{ subtotal: "20.00", tax: "0.00" }] })
+      const { months } = await revenue({ ...year, branchId: base.branchId }, tx)
+      expect(months.map((m) => [m.month, m.invoiced.total.gross.toFixed(2), m.cancelled.total.gross.toFixed(2)])).toEqual([
+        ["2099-06", "30.00", "10.00"],
+        ["2099-07", "0.00", "20.00"],
+      ])
+    })
+  })
+
+  it("a draft or one cancelled before finalizing never counts, on either side", async () => {
+    await rolledBack(async (tx) => {
+      await invoice(tx, { status: "cancelled", lines: [{ subtotal: "888.00", tax: "0.00" }] })
+      await invoice(tx, { status: "draft", lines: [{ subtotal: "777.00", tax: "0.00" }] })
+      const { months } = await revenue(year, tx)
+      expect(months).toEqual([])
+    })
+  })
+})
+
+describe("revenue guards in the database", () => {
+  /** Expects `work` to be refused by the database, then carries on in the same transaction. */
+  async function refused(tx: Prisma.TransactionClient, work: () => Promise<unknown>, message: RegExp) {
+    await tx.$executeRaw`SAVEPOINT guard`
+    await expect(work()).rejects.toThrow(message)
+    await tx.$executeRaw`ROLLBACK TO SAVEPOINT guard`
+  }
+
+  it("a finalized invoice's amounts, type, branch, date and lines can't change, nor can it be marked deleted", async () => {
+    await rolledBack(async (tx) => {
+      const id = await invoice(tx, { lines: [{ subtotal: "100.00", tax: "18.00" }] })
+      const line = await tx.invoiceItem.findFirstOrThrow({ where: { invoiceId: id }, select: { id: true } })
+      const finalizedOnly = /is finalized/
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { grandTotal: d("1.00") } }), finalizedOnly)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { taxTotal: d("0.00"), grandTotal: d("100.00") } }), finalizedOnly)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { type: "warranty" } }), finalizedOnly)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { finalizedAt: new Date("2099-04-01T06:00:00Z") } }), finalizedOnly)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { isDeleted: true } }), finalizedOnly)
+      await refused(tx, () => tx.invoiceItem.update({ where: { id: line.id }, data: { lineTotal: d("1.00") } }), /lines' amounts/)
+      await refused(tx, () => tx.invoiceItem.update({ where: { id: line.id }, data: { isDeleted: true } }), /lines' amounts/)
+      // What isn't revenue may still change: a line's warranty end, the invoice's notes.
+      await tx.invoiceItem.update({ where: { id: line.id }, data: { warrantyEndsAt: new Date("2100-03-15") } })
+      await tx.invoice.update({ where: { id }, data: { notes: "still allowed" } })
+    })
+  })
+
+  it("a finalized invoice only becomes cancelled after finalizing, and then stays so on its cancelling day", async () => {
+    await rolledBack(async (tx) => {
+      const id = await invoice(tx, { lines: [{ subtotal: "100.00", tax: "18.00" }] })
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { status: "draft" } }), /can't become draft/)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { status: "cancelled", cancelledAt: new Date("2099-04-01T06:00:00Z") } }), /can't become cancelled/)
+      // No cancelling day, or one before it was finalized.
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { status: "cancelledAfterFinalized" } }), /Invoice_revenue_dates_check/)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { status: "cancelledAfterFinalized", cancelledAt: new Date("2099-03-01T06:00:00Z") } }), /Invoice_revenue_dates_check/)
+      await tx.invoice.update({ where: { id }, data: { status: "cancelledAfterFinalized", cancelledAt: new Date("2099-04-01T06:00:00Z") } })
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { status: "finalized" } }), /can't become finalized/)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { cancelledAt: new Date("2099-05-01T06:00:00Z") } }), /cancellation day/)
+      await refused(tx, () => tx.invoice.update({ where: { id }, data: { grandTotal: d("0.00") } }), /is finalized/)
+    })
+  })
+
+  it("a draft's amounts and lines still change freely", async () => {
+    await rolledBack(async (tx) => {
+      const id = await invoice(tx, { status: "draft", lines: [{ subtotal: "100.00", tax: "18.00" }] })
+      await tx.invoiceItem.updateMany({ where: { invoiceId: id }, data: { isDeleted: true } })
+      await tx.invoice.update({ where: { id }, data: { subtotal: d("0.00"), taxTotal: d("0.00"), grandTotal: d("0.00") } })
+    })
+  })
+})
+
 describe("revenue: real invoices (read only)", () => {
-  // Every type's figures, summed by the ORM straight from the stored columns, without revenue()'s SQL.
-  async function ormRevenue(range: { gte: Date; lt: Date }) {
-    const where = { status: "finalized" as const, isDeleted: false, finalizedAt: range }
+  // Every type's figures, summed by the ORM straight from the stored columns, without revenue()'s SQL: what was
+  // invoiced in the range (finalized in it, cancelled since or not), or what was cancelled in it after finalizing.
+  async function ormRevenue(range: { gte: Date; lt: Date }, side: "invoiced" | "cancelled") {
+    const where: Prisma.InvoiceWhereInput =
+      side === "invoiced"
+        ? { status: { in: ["finalized", "cancelledAfterFinalized"] }, isDeleted: false, finalizedAt: range }
+        : { status: "cancelledAfterFinalized", isDeleted: false, cancelledAt: range }
     const byType = await db.invoice.groupBy({ by: ["type"], where, _count: true, _sum: { subtotal: true, discountTotal: true, taxTotal: true, grandTotal: true } })
     const parts = await db.invoiceItem.aggregate({
       where: { isDeleted: false, invoice: { ...where, type: "service" } },
@@ -294,6 +423,11 @@ describe("revenue: real invoices (read only)", () => {
       SELECT (${from}::date::timestamp AT TIME ZONE ${timezone}) AS gte, (${toExclusive}::date::timestamp AT TIME ZONE ${timezone}) AS lt`)
   }
 
+  async function expectSameAsOrm(figures: RevenueFigures, range: { gte: Date; lt: Date }) {
+    expectSame(figures.invoiced, await ormRevenue(range, "invoiced"))
+    expectSame(figures.cancelled, await ormRevenue(range, "cancelled"))
+  }
+
   function expectSame(revenueFigures: Revenue, orm: Awaited<ReturnType<typeof ormRevenue>>) {
     const same = (amounts: Amounts, expected: { net: Prisma.Decimal; vat: Prisma.Decimal; gross: Prisma.Decimal }) =>
       expect({ net: amounts.net.toFixed(2), vat: amounts.vat.toFixed(2), gross: amounts.gross.toFixed(2) }).toEqual({
@@ -310,7 +444,12 @@ describe("revenue: real invoices (read only)", () => {
 
   it("all time: equals the ORM's sums of the stored totals, type by type", async () => {
     const figures = await revenue({ from: "1990-01-01", to: "2098-12-31" })
-    expectSame(figures.total, await ormRevenue(await dayStarts("1990-01-01", "2099-01-01")))
+    await expectSameAsOrm(figures.total, await dayStarts("1990-01-01", "2099-01-01"))
+    // Over all time every cancelled invoice is also invoiced, so what is left is the amounts of the invoices still
+    // finalized, summed by the ORM on its own.
+    const stillFinalized = await db.invoice.aggregate({ where: { status: "finalized", isDeleted: false }, _count: true, _sum: { grandTotal: true } })
+    expect(figures.total.net.total.gross.toFixed(2)).toBe((stillFinalized._sum.grandTotal ?? d("0")).toFixed(2))
+    expect(figures.total.net.total.invoices).toBe(stillFinalized._count)
   })
 
   it("each of the last 12 months: equals the ORM's sums, and the months add up to the period", async () => {
@@ -327,9 +466,11 @@ describe("revenue: real invoices (read only)", () => {
     const period = await revenue({ from: `${monthBack(11)}-01`, to: lastDay(monthBack(0)) })
     for (const month of months) {
       const figures = await revenue({ from: `${month}-01`, to: lastDay(month) })
-      expectSame(figures.total, await ormRevenue(await dayStarts(`${month}-01`, `${nextMonth(month)}-01`)))
+      await expectSameAsOrm(figures.total, await dayStarts(`${month}-01`, `${nextMonth(month)}-01`))
       const inPeriod = period.months.find((m) => m.month === month)
-      expect(inPeriod?.total.gross.toFixed(2) ?? "0.00").toBe(figures.total.total.gross.toFixed(2))
+      for (const side of ["invoiced", "cancelled", "net"] as const) {
+        expect(inPeriod?.[side].total.gross.toFixed(2) ?? "0.00").toBe(figures.total[side].total.gross.toFixed(2))
+      }
     }
   })
 
