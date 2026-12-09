@@ -165,6 +165,16 @@ export const PERMISSIONS = {
     FINALIZE: "Finalize repair invoices once payment or credit is confirmed (the repair is issued)",
     CANCEL: "Cancel repair invoices, with a reason (a finalized one takes the repair back to completed)",
   },
+  TROUBLESHOOTS: {
+    VIEW: "View troubleshoots (warranty claims for faulty inverters)",
+    CREATE: "Create troubleshoots (the fault report for the manufacturer)",
+    EDIT: "Edit troubleshoots until the replacement email is sent",
+    CONFIRM_REPLACEMENT: "Confirm Replacement on a troubleshoot once the manufacturer approves it",
+    SEND_EMAIL: "Send the replacement email (with the customer acceptance letter) to the customer",
+    SET_FEE: "Set or remove the fee the customer pays for a warranty claim",
+    CANCEL: "Cancel troubleshoots, with a reason",
+    DELETE: "Delete troubleshoots still in progress",
+  },
   PURCHASE_OVERVIEW: {
     VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",
   },

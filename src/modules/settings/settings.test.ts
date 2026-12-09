@@ -18,7 +18,13 @@ describe("updateSettingsBody", () => {
     expect(updateSettingsBody.parse({ vatRate })).toEqual({ vatRate })
   })
 
+  it("normalises the after-sales CC addresses", () => {
+    expect(updateSettingsBody.parse({ afterSalesEmailCc: [" Accounts@Example.com "] })).toEqual({ afterSalesEmailCc: ["accounts@example.com"] })
+  })
+
   it.each([
+    [{ afterSalesEmailCc: ["not an email"] }],
+    [{ afterSalesEmailCc: ["a@example.com", "A@example.com"] }],
     [{ currency: "XYZ1" }],
     [{ currency: "ABC" }],
     [{ country: "XXX" }],

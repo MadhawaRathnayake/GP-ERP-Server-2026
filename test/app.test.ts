@@ -69,7 +69,7 @@ afterAll(() => app.close())
 describe("app wiring", () => {
   it("mounts every module under /api/v1/<folder>", () => {
     const routes = app.printRoutes({ commonPrefix: false })
-    for (const path of ["/api/v1/products", "/api/v1/categories", "/api/v1/accessories", "/api/v1/serial-items", "/api/v1/customers", "/api/v1/suppliers", "/api/v1/quotations", "/api/v1/invoices", "/api/v1/delivery-notes", "/api/v1/sales-orders", "/api/v1/internal-requisitions", "/api/v1/purchase-orders", "/api/v1/goods-received-notes", "/api/v1/repair-received-notes", "/api/v1/repairs", "/api/v1/procurement-orders","/api/v1/stock", "/api/v1/events", "/api/v1/dropdowns", "/api/v1/approvals", "/api/v1/users", "/api/v1/roles", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/permissions", "/api/v1/settings", "/api/v1/countries", "/api/v1/auth/login", "/api/v1/health"]) {
+    for (const path of ["/api/v1/products", "/api/v1/categories", "/api/v1/accessories", "/api/v1/serial-items", "/api/v1/customers", "/api/v1/suppliers", "/api/v1/quotations", "/api/v1/invoices", "/api/v1/delivery-notes", "/api/v1/sales-orders", "/api/v1/internal-requisitions", "/api/v1/purchase-orders", "/api/v1/goods-received-notes", "/api/v1/repair-received-notes", "/api/v1/repairs", "/api/v1/troubleshoots", "/api/v1/procurement-orders","/api/v1/stock", "/api/v1/events", "/api/v1/dropdowns", "/api/v1/approvals", "/api/v1/users", "/api/v1/roles", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/permissions", "/api/v1/settings", "/api/v1/countries", "/api/v1/auth/login", "/api/v1/health"]) {
       expect(routes).toContain(path)
     }
   })
@@ -194,6 +194,17 @@ describe("app wiring", () => {
     ["DELETE", "/api/v1/repairs/1/serials/1", "REPAIRS.EDIT"],
     ["POST", "/api/v1/repairs/1/complete", "REPAIRS.COMPLETE"],
     ["POST", "/api/v1/repairs/1/reopen", "REPAIRS.REOPEN"],
+    ["GET", "/api/v1/troubleshoots", "TROUBLESHOOTS.VIEW"],
+    ["GET", "/api/v1/troubleshoots/by-ids?ids=1", "TROUBLESHOOTS.VIEW"],
+    ["GET", "/api/v1/troubleshoots/1", "TROUBLESHOOTS.VIEW"],
+    ["POST", "/api/v1/troubleshoots", "TROUBLESHOOTS.CREATE"],
+    ["PATCH", "/api/v1/troubleshoots/1", "TROUBLESHOOTS.EDIT"],
+    ["DELETE", "/api/v1/troubleshoots/1", "TROUBLESHOOTS.DELETE"],
+    ["POST", "/api/v1/troubleshoots/1/confirm-replacement", "TROUBLESHOOTS.CONFIRM_REPLACEMENT"],
+    ["GET", "/api/v1/troubleshoots/1/email", "TROUBLESHOOTS.SEND_EMAIL"],
+    ["POST", "/api/v1/troubleshoots/1/send-email", "TROUBLESHOOTS.SEND_EMAIL"],
+    ["PUT", "/api/v1/troubleshoots/1/fee", "TROUBLESHOOTS.SET_FEE"],
+    ["POST", "/api/v1/troubleshoots/1/cancel", "TROUBLESHOOTS.CANCEL"],
     ["GET", "/api/v1/repair-invoices", "REPAIR_INVOICES.VIEW"],
     ["GET", "/api/v1/repair-invoices/by-ids?ids=1", "REPAIR_INVOICES.VIEW"],
     ["GET", "/api/v1/repair-invoices/1", "REPAIR_INVOICES.VIEW"],
@@ -238,7 +249,7 @@ describe("app wiring", () => {
     expect(res.statusCode).toBe(403)
     expect(res.json().error).toMatchObject({
       code: "FORBIDDEN",
-      details: { permission: "INVOICES.VIEW or REPAIR_RECEIVED_NOTES.CREATE or REPAIR_RECEIVED_NOTES.EDIT" },
+      details: { permission: "INVOICES.VIEW or REPAIR_RECEIVED_NOTES.CREATE or REPAIR_RECEIVED_NOTES.EDIT or TROUBLESHOOTS.CREATE or TROUBLESHOOTS.EDIT" },
     })
   })
 

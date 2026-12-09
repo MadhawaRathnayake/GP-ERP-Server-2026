@@ -319,8 +319,8 @@ async function lockNote(tx: Tx, id: number) {
   return note
 }
 
-/** The unit with this serial, or with an accessory of this serial (ignoring case); null when there is none. */
-async function findUnitId(reader: Tx | typeof db, serialNumber: string) {
+/** The unit with this serial, or with an accessory of this serial (ignoring case); null when there is none. Also used by troubleshoots. */
+export async function findUnitId(reader: Tx | typeof db, serialNumber: string) {
   const key = serialNumber.toUpperCase()
   const [row] = await reader.$queryRaw<{ id: number }[]>`
     SELECT s.id FROM "SerialItem" s WHERE NOT s."isDeleted" AND upper(s."serialNumber") = ${key}

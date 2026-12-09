@@ -10,14 +10,16 @@ export interface Settings {
   country: string
   timezone: string
   vatRate: number // percent; a number, not a Decimal, because the settings are cached as JSON
+  afterSalesEmailCc: string[]
   modifiedAt: string | null
 }
 
-const toSettings = ({ currency, country, timezone, vatRate, modifiedAt }: Setting): Settings => ({
+const toSettings = ({ currency, country, timezone, vatRate, afterSalesEmailCc, modifiedAt }: Setting): Settings => ({
   currency,
   country,
   timezone,
   vatRate: vatRate.toNumber(),
+  afterSalesEmailCc,
   modifiedAt: modifiedAt?.toISOString() ?? null,
 })
 

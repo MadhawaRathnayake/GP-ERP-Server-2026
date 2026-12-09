@@ -22,18 +22,24 @@ export const vatRate = z
   .max(100)
   .refine((n) => Math.round(n * 100) / 100 === n, "Must have at most 2 decimals, e.g. 18 or 7.5")
   .describe("VAT percent, copied onto each quotation line when it's saved")
+export const afterSalesEmailCc = z
+  .array(z.string().trim().toLowerCase().pipe(z.email()))
+  .max(30)
+  .refine((emails) => new Set(emails).size === emails.length, "Each address once")
+  .describe("Addresses copied on every warranty replacement email")
 
 export const settingsResponse = z.object({
   currency: z.string(),
   country: z.string(),
   timezone: z.string(),
   vatRate: z.number().describe("VAT percent, e.g. 18"),
+  afterSalesEmailCc: z.array(z.string()).describe("Addresses copied on every warranty replacement email"),
   modifiedAt: z.iso.datetime().nullable().describe("null until the settings are first changed"),
   serverTime: z.iso.datetime().describe("Current server time in UTC; use with `timezone` to show local time"),
 })
 
 export const updateSettingsBody = z
-  .object({ currency, country: countryCode, timezone, vatRate })
+  .object({ currency, country: countryCode, timezone, vatRate, afterSalesEmailCc })
   .partial()
   .refine((body) => Object.keys(body).length > 0, "Provide at least one setting to update")
 

@@ -1,4 +1,4 @@
-// `npm run import:old-serials -- <dir> [--dry-run | --apply]`
+// `npm run import:old-serials -- <dir> [--dry-run | --apply] [--restore-lines]`
 // One-off move of the old system's serial numbers, after import-old-invoices.ts (the units link to those invoices).
 // <dir> holds `bsondump` output (one document per line) of the old collections products and invoices, and, optional,
 // creditnotes (returns). docs/plans/serial-numbers.md §8.2:
@@ -345,7 +345,40 @@ async function insertInChunks<T>(label: string, rows: T[], insert: (data: T[]) =
   if (rows.length) process.stdout.write("\n")
 }
 
-if (mode !== "report") {
+// --restore-lines (with --dry-run or --apply): SerialItem already has these units but their invoice picks are gone. Only
+// adds InvoiceSerialItem rows, for each unit found by its serial, on its own product, with no picks; every other unit is
+// listed and left as it is. Never deletes or changes a row.
+if (mode !== "report" && args.includes("--restore-lines")) {
+  try {
+    await db.$transaction(
+      async (tx) => {
+        const existing = await tx.serialItem.findMany({ select: { id: true, serialNumber: true, productId: true, _count: { select: { invoicePicks: true } } } })
+        const bySerial = new Map(existing.map((s) => [s.serialNumber.toUpperCase(), s]))
+        const picks: Prisma.InvoiceSerialItemCreateManyInput[] = []
+        const skipped: string[] = []
+        for (const c of converted) {
+          if (c.picks.length === 0) continue
+          const here = bySerial.get(c.unit.serial.toUpperCase())
+          if (!here) skipped.push(`${c.unit.serial}: not in SerialItem`)
+          else if (here.productId !== c.productId) skipped.push(`${c.unit.serial}: on another product here`)
+          else if (here._count.invoicePicks > 0) skipped.push(`${c.unit.serial}: already has picks`)
+          else for (const pick of c.picks) picks.push({ invoiceId: pick.invoiceId, productId: pick.productId, serialItemId: here.id, releasedAt: pick.releasedAt, createdBy: pick.createdBy, createdAt: pick.at })
+        }
+        picks.sort((a, b) => (a.createdAt as Date).getTime() - (b.createdAt as Date).getTime())
+        await insertInChunks("InvoiceSerialItem", picks, (data) => tx.invoiceSerialItem.createMany({ data }))
+        console.log(`Restored ${picks.length} invoice picks. Units left as they are: ${skipped.length}`)
+        writeFileSync(path.join(dir, "report-restore-picks.txt"), skipped.join("\r\n"))
+        console.log(`Those left: ${path.join(dir, "report-restore-picks.txt")}`)
+        if (mode === "dry-run") throw new RolledBack()
+      },
+      { maxWait: 60_000, timeout: 30 * 60_000 },
+    )
+    console.log("Committed.")
+  } catch (err) {
+    if (!(err instanceof RolledBack)) throw err
+    console.log("Dry run: everything was written and then rolled back. Run with --apply to keep it.")
+  }
+} else if (mode !== "report") {
   try {
     await db.$transaction(
       async (tx) => {

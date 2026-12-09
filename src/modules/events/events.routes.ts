@@ -12,6 +12,7 @@ import { watchStockTransferChanges } from "#modules/stock-transfers/stock-transf
 import { watchRepairReceivedNoteChanges } from "#modules/repair-received-notes/repair-received-notes.events.js"
 import { watchRepairChanges } from "#modules/repairs/repairs.events.js"
 import { watchRepairInvoiceChanges } from "#modules/repair-invoices/repair-invoices.events.js"
+import { watchTroubleshootChanges } from "#modules/troubleshoots/troubleshoots.events.js"
 import { watchGoodsReceivedNoteChanges } from "#modules/goods-received-notes/goods-received-notes.events.js"
 import { watchCustomerChanges } from "#modules/customers/customers.events.js"
 import { watchSupplierChanges } from "#modules/suppliers/suppliers.events.js"
@@ -45,6 +46,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   const stopRepairReceivedNotes = await watchRepairReceivedNoteChanges((id) => send("repairReceivedNote", { id }, "REPAIR_RECEIVED_NOTES.VIEW"))
   const stopRepairs = await watchRepairChanges((id) => send("repair", { id }, "REPAIRS.VIEW"))
   const stopRepairInvoices = await watchRepairInvoiceChanges((id) => send("repairInvoice", { id }, "REPAIR_INVOICES.VIEW"))
+  const stopTroubleshoots = await watchTroubleshootChanges((id) => send("troubleshoot", { id }, "TROUBLESHOOTS.VIEW"))
   const stopCustomers = await watchCustomerChanges((id) => send("customer", { id }, "CUSTOMERS.VIEW"))
   const stopSuppliers = await watchSupplierChanges((id) => send("supplier", { id }, "SUPPLIERS.VIEW"))
   const stopProducts = await watchProductChanges((id) => send("product", { id }, "PRODUCTS.VIEW"))
@@ -62,6 +64,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     stopRepairReceivedNotes()
     stopRepairs()
     stopRepairInvoices()
+    stopTroubleshoots()
     stopPurchaseOrders()
     stopInternalRequisitions()
     stopDeliveryNotes()
@@ -84,6 +87,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "- `repairReceivedNote` (REPAIR_RECEIVED_NOTES.VIEW): `{ id }` of a repair received note that was created or changed; reload it with `GET /api/v1/repair-received-notes/by-ids`.",
           "- `repair` (REPAIRS.VIEW): `{ id }` of a repair that was created or changed (or had a unit scanned); reload it with `GET /api/v1/repairs/by-ids`.",
           "- `repairInvoice` (REPAIR_INVOICES.VIEW): `{ id }` of a repair invoice that was created or changed; reload it with `GET /api/v1/repair-invoices/by-ids`.",
+          "- `troubleshoot` (TROUBLESHOOTS.VIEW): `{ id }` of a troubleshoot that was created or changed; reload it with `GET /api/v1/troubleshoots/by-ids`.",
           "- `customer` (CUSTOMERS.VIEW): `{ id }` of a customer that was created, changed or deleted; reload it with `GET /api/v1/customers/by-ids`.",
           "- `supplier` (SUPPLIERS.VIEW): `{ id }` of a supplier that was created, changed or deleted; reload it with `GET /api/v1/suppliers/by-ids`.",
           "- `product` (PRODUCTS.VIEW): `{ id }` of a product that was created, changed or deleted (not stock alone: see `stock`); reload it with `GET /api/v1/products/by-ids`.",

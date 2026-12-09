@@ -26,18 +26,20 @@ datasource db {
 
 // Single-row table (id = 1) holding company-wide business settings. See modules/settings.
 model Setting {
-  id         Int       @id @default(1)
-  currency   String    @db.Char(3) // ISO 4217, e.g. LKR
-  country    String    @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
-  timezone   String // IANA, e.g. Asia/Colombo
-  vatRate    Decimal   @default(18) @db.Decimal(5, 2) // percent; copied onto each quotation line when the line is saved
-  creator    User?     @relation("SettingCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy  String?
-  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
-  modifier   User?     @relation("SettingModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy String?
-  modifiedAt DateTime? @db.Timestamptz(3)
-  isDeleted  Boolean   @default(false)
+  id                Int       @id @default(1)
+  currency          String    @db.Char(3) // ISO 4217, e.g. LKR
+  country           String    @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
+  timezone          String // IANA, e.g. Asia/Colombo
+  vatRate           Decimal   @default(18) @db.Decimal(5, 2) // percent; copied onto each quotation line when the line is saved
+  // Copied on every warranty replacement email (after-sales plan D23); lower-case addresses
+  afterSalesEmailCc String[]  @default([])
+  creator           User?     @relation("SettingCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy         String?
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  modifier          User?     @relation("SettingModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy        String?
+  modifiedAt        DateTime? @db.Timestamptz(3)
+  isDeleted         Boolean   @default(false)
 }
 
 // Where a user dropdown takes its users from: the users picked one by one, or every active user with a picked role.
@@ -232,6 +234,13 @@ model User {
   modifiedRepairSerialItems        RepairSerialItem[]              @relation("RepairSerialItemModifiedBy")
   createdRepairJobEvents           RepairJobEvent[]                @relation("RepairJobEventCreatedBy")
   modifiedRepairJobEvents          RepairJobEvent[]                @relation("RepairJobEventModifiedBy")
+  confirmedTroubleshoots           Troubleshoot[]                  @relation("TroubleshootConfirmedBy")
+  emailedTroubleshoots             Troubleshoot[]                  @relation("TroubleshootEmailSentBy")
+  cancelledTroubleshoots           Troubleshoot[]                  @relation("TroubleshootCancelledBy")
+  createdTroubleshoots             Troubleshoot[]                  @relation("TroubleshootCreatedBy")
+  modifiedTroubleshoots            Troubleshoot[]                  @relation("TroubleshootModifiedBy")
+  createdTroubleshootEvents        TroubleshootEvent[]             @relation("TroubleshootEventCreatedBy")
+  modifiedTroubleshootEvents       TroubleshootEvent[]             @relation("TroubleshootEventModifiedBy")
 
   @@index([roleId])
   @@index([branchId])
@@ -255,6 +264,7 @@ model Branch {
   stockTransfers       StockTransfer[]       @relation("StockTransferBranch")
   repairReceivedNotes  RepairReceivedNote[]  @relation("RepairReceivedNoteBranch")
   repairs              Repair[]              @relation("RepairBranch")
+  troubleshoots        Troubleshoot[]        @relation("TroubleshootBranch")
   creator              User?                 @relation("BranchCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy            String?
   createdAt            DateTime              @default(now()) @db.Timestamptz(3)
@@ -431,6 +441,7 @@ model Product {
   grnDeliveryItems         GoodsReceivedNoteDeliveryItem[]
   stockTransferItems       StockTransferItem[]
   repairReceivedNoteItems  RepairReceivedNoteItem[] // items received for repair that are this model
+  troubleshoots            Troubleshoot[] // warranty claims for a faulty unit of this model
   repairParts              RepairPart[] // used as a spare part
   repairPicks              RepairSerialItem[]
   changedAtMs              BigInt                          @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
@@ -602,6 +613,7 @@ model SerialItem {
   quotations                  Quotation[]                @relation("QuotationOldSerialItem") // service and warranty quotations about it
   claimInvoices               Invoice[]                  @relation("InvoiceOldSerialItem") // service and warranty invoices about it
   repairReceivedNoteItems     RepairReceivedNoteItem[] // the times it was brought in for repair
+  troubleshoots               Troubleshoot[] // the warranty claims for it as the faulty unit
   repairPicks                 RepairSerialItem[] // scanned as a spare part on a repair
   creator                     User?                      @relation("SerialItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                   String?
@@ -753,6 +765,7 @@ model Customer {
   quotations            Quotation[]
   invoices              Invoice[]
   repairReceivedNotes   RepairReceivedNote[]
+  troubleshoots         Troubleshoot[]
   changedAtMs           BigInt               @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator               User?                @relation("CustomerCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
@@ -1081,6 +1094,7 @@ model Invoice {
   laterInvoices         Invoice[]             @relation("InvoiceOldInvoice") // service and warranty invoices about it
   laterQuotations       Quotation[]           @relation("QuotationOldInvoice")
   repairReceivedNotes   RepairReceivedNote[]  @relation("RepairReceivedNoteOldInvoice") // items brought in for repair that were sold on it
+  troubleshoots         Troubleshoot[]        @relation("TroubleshootOldInvoice") // warranty claims for units sold on it
   // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its
   // stock and units are as the old system left them.
   isImported            Boolean               @default(false)
@@ -2019,4 +2033,151 @@ model RepairJobEvent {
 
   @@index([repairReceivedNoteId, id])
   @@index([repairId])
+}
+
+// ─── Troubleshoots (docs/plans/after-sales.md §3.2, step 7) ───
+
+enum TroubleshootStatus {
+  inProgress // the fault report is being written
+  replacementConfirmed // the manufacturer approved a replacement
+  emailSent // the customer was emailed the acceptance letter
+  issued // the replacement was issued (step 9)
+  cancelled
+}
+
+enum TroubleshootAction {
+  created
+  replacementConfirmed
+  emailSent // also each time it is sent again
+  feeSet // the fee changed (the status doesn't)
+  cancelled
+}
+
+enum TroubleshootGridPhase {
+  single
+  three
+}
+
+enum TroubleshootGridSystem {
+  TT // 5 wire
+  TN // 4 wire
+  IT // 3 wire
+}
+
+// A warranty claim for a faulty inverter (the old Troubleshooting, TRSF): the fault report sent to the manufacturer,
+// then Confirm Replacement, the email to the customer, and (step 9) the replacement issued. A GP unit's customer is a
+// Customer, with the invoice and the unit it was sold as (oldInvoiceId / serialItemId, their numbers copied next to
+// them); a non-GP unit's customer is typed. fee: what the customer pays for the claim, without VAT (D6; null = none),
+// billed by a warranty invoice in step 9. Hand-written SQL (20261208130000_troubleshoots): CHECKs
+// Troubleshoot_customer_check, _fee_check, _confirm_check, _email_check, _cancel_check.
+model Troubleshoot {
+  id                    Int                     @id @default(autoincrement())
+  troubleshootNumber    String                  @unique // TS26DEC01000001 (modules/numbers)
+  isNonGp               Boolean                 @default(false)
+  customerId            String? // GP unit: who bought it
+  customer              Customer?               @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  customerName          String? // non-GP unit: typed
+  customerPhone         String?
+  customerEmail         String? // non-GP: where the email goes (a GP customer's is on the Customer)
+  oldInvoiceId          Int? // GP: the invoice the unit was sold on
+  oldInvoice            Invoice?                @relation("TroubleshootOldInvoice", fields: [oldInvoiceId], references: [id], onDelete: Restrict)
+  oldInvoiceNumber      String?
+  serialItemId          Int? // the faulty unit, when the system knows it
+  serialItem            SerialItem?             @relation(fields: [serialItemId], references: [id], onDelete: Restrict)
+  serialNumber          String? // the faulty unit's serial as text; required for a GP unit
+  productId             String? // the faulty unit's model, when it is a GP product
+  product               Product?                @relation(fields: [productId], references: [id], onDelete: Restrict)
+  model                 String // the model as printed (the product's title, or typed)
+  reportedAt            DateTime                @db.Timestamptz(3) // the old report date and time
+  installationDate      DateTime                @db.Date
+  installerName         String // the installer company
+  distributorName       String                  @default("Gunda Power (Private) Limited")
+  country               String
+  city                  String
+  gridStandard          String?
+  softwareVersion       String?
+  dcInsulationOk        Boolean? // DC insulation (ISO) check passed; null when not checked
+  errorDisplay          String?
+  errorCode             String?
+  errorMessage          String?
+  ledPower              Boolean                 @default(false)
+  ledOperation          Boolean                 @default(false)
+  ledAlarm              Boolean                 @default(false)
+  displayOn             Boolean? // null when not noted
+  acVoltageL1           String? // measurements as the technician wrote them (e.g. "230 V")
+  acVoltageL2           String?
+  acVoltageL3           String?
+  acVoltageNPe          String?
+  gridPhase             TroubleshootGridPhase?
+  gridSystem            TroubleshootGridSystem?
+  pvVoltageDc1          String?
+  pvVoltageDc2          String?
+  pvVoltageDc3          String?
+  pvVoltageDc4          String?
+  batteryVoltage        String?
+  batteryCellVoltages   Json                    @default("[]") // [{ cell, voltage }], at most 32 (troubleshoots.schema.ts)
+  technicianName        String? // who checked it on site
+  technicianPhone       String?
+  technicianEmail       String?
+  installerComments     String[]                @default([]) // at most 5
+  endUserName           String? // whose site it is installed at
+  endUserPhone          String?
+  endUserEmail          String?
+  manufacturerReference String? // the manufacturer's claim or RMA number (the old replacement number)
+  fee                   Decimal?                @db.Decimal(14, 2)
+  status                TroubleshootStatus      @default(inProgress)
+  confirmer             User?                   @relation("TroubleshootConfirmedBy", fields: [confirmedBy], references: [id], onDelete: Restrict)
+  confirmedBy           String?
+  confirmedAt           DateTime?               @db.Timestamptz(3)
+  // The last email sent (each one is in TroubleshootEvent)
+  emailSender           User?                   @relation("TroubleshootEmailSentBy", fields: [emailSentBy], references: [id], onDelete: Restrict)
+  emailSentBy           String?
+  emailSentAt           DateTime?               @db.Timestamptz(3)
+  emailTo               String?
+  emailCc               String[]                @default([])
+  emailSubject          String?
+  emailBody             String?
+  cancelReason          String?
+  canceller             User?                   @relation("TroubleshootCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  cancelledBy           String?
+  cancelledAt           DateTime?               @db.Timestamptz(3)
+  events                TroubleshootEvent[]
+  branchId              Int // the branch of the user who made it; never changes
+  branch                Branch                  @relation("TroubleshootBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator               User?                   @relation("TroubleshootCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy             String?
+  createdAt             DateTime                @default(now()) @db.Timestamptz(3)
+  modifier              User?                   @relation("TroubleshootModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy            String?
+  modifiedAt            DateTime?               @db.Timestamptz(3)
+  isDeleted             Boolean                 @default(false)
+
+  @@index([status, id]) // the list: filtered by status, newest first
+  @@index([createdAt])
+  @@index([customerId])
+  @@index([oldInvoiceId])
+  @@index([serialItemId])
+  @@index([productId])
+  @@index([troubleshootNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Troubleshoot_troubleshootNumber_trgm_idx") // searches (`contains`)
+  @@index([branchId])
+}
+
+// The history of a troubleshoot, appended and never edited: who did what, when, its status before and after, and why.
+model TroubleshootEvent {
+  id             Int                 @id @default(autoincrement())
+  troubleshootId Int
+  troubleshoot   Troubleshoot        @relation(fields: [troubleshootId], references: [id], onDelete: Restrict)
+  action         TroubleshootAction
+  fromStatus     TroubleshootStatus? // NULL when it was saved
+  toStatus       TroubleshootStatus
+  detail         String? // cancelled: the reason; emailSent: who it went to; feeSet: the new fee
+  creator        User?               @relation("TroubleshootEventCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy      String?
+  createdAt      DateTime            @default(now()) @db.Timestamptz(3)
+  modifier       User?               @relation("TroubleshootEventModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy     String?
+  modifiedAt     DateTime?           @db.Timestamptz(3)
+  isDeleted      Boolean             @default(false)
+
+  @@index([troubleshootId, id])
 }

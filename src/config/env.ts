@@ -36,6 +36,16 @@ const schema = z.object({
   DEFAULT_COUNTRY: z.string().length(3).toUpperCase().default("LKA"), // ISO 3166-1 alpha-3
   DEFAULT_TIMEZONE: z.string().default("Asia/Colombo"),
   DEFAULT_VAT_RATE: z.coerce.number().min(0).max(100).default(18),
+
+  // Outgoing email (the warranty replacement email). Leave SMTP_HOST empty and the server sends none: Send Email
+  // answers 503. SMTP_SECURE=true for port 465 (TLS from the start); false upgrades with STARTTLS (587).
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_SECURE: z.stringbool().default(false),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASSWORD: z.string().optional(),
+  // The After Sales address the replacement email comes from
+  AFTER_SALES_EMAIL_FROM: z.email().default("aftersales@gundapower.com"),
 })
 
 const parsed = schema.safeParse(process.env)
