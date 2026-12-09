@@ -478,7 +478,7 @@ async function customerFor(claim: Claim, customerId: string | undefined) {
  * When the faulty unit's warranty ends: the latest end of its product's lines on the invoice it was sold on (a
  * replacement unit's is its warranty invoice). Null when the claim has no GP sale or no product, or the line had none.
  */
-async function faultyWarrantyEnd(reader: Tx | typeof db, claim: { productId: string | null; oldInvoiceId: number | null }) {
+export async function faultyWarrantyEnd(reader: Tx | typeof db, claim: { productId: string | null; oldInvoiceId: number | null }) {
   if (claim.productId === null || claim.oldInvoiceId === null) return null
   const line = await reader.invoiceItem.findFirst({
     where: { invoiceId: claim.oldInvoiceId, productId: claim.productId, isDeleted: false, warrantyEndsAt: { not: null } },

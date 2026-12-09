@@ -198,6 +198,8 @@ describe("a warranty claim's invoice", () => {
       warrantyClaim: { faultyUnitReceived: true, letterReceived: false, faultyWarrantyEndsAt: faultyEnds },
     })
     expect(invoice.items).toMatchObject([{ productId, quantity: 1, unitPrice: 0, lineTotal: 0, warrantyChoice: "rest", warrantyMonths: 0 }])
+    // The claim gives the form the same warranty end the invoice is measured against.
+    expect((await call("GET", `/troubleshoots/${claimId}`)).json()).toMatchObject({ faultyWarrantyEndsAt: faultyEnds })
     expect(await stock()).toEqual(before)
     const row = await db.invoice.findUniqueOrThrow({ where: { id: invoiceId }, select: { type: true, salesOrderId: true } })
     expect(row).toEqual({ type: "warranty", salesOrderId: null })
@@ -210,7 +212,7 @@ describe("a warranty claim's invoice", () => {
   })
 
   it("isn't a sales invoice: the invoice routes leave it out or refuse it", async () => {
-    expect((await call("GET", `/invoices/${invoiceId}`)).statusCode).toBe(404)
+    expect((await call("GET", `/invoices/${invoiceId}`)).json().error.code).toBe("WARRANTY_INVOICE")
     expect((await call("GET", `/invoices/by-ids?ids=${invoiceId}`)).json()).toEqual([])
     expect((await call("POST", `/invoices/${invoiceId}/finalize`)).json().error.code).toBe("WARRANTY_INVOICE")
     const scan = await call("POST", `/invoices/${invoiceId}/serials/scan`, { code: `TEST-WI-${stamp}-R`, warehouseId: mainId })
@@ -236,6 +238,8 @@ describe("a warranty claim's invoice", () => {
 
   it("issues the claim when its delivery note is issued: the unit leaves, the faulty unit is replaced", async () => {
     const noteId = (await call("GET", `/warranty-invoices/${invoiceId}`)).json().deliveryNote.id
+    // So the note links to the warranty invoice's page, not /invoices/:id (which refuses it).
+    expect((await call("GET", `/delivery-notes/${noteId}`)).json().invoice.warrantyClaimId).toBe(claimId)
     expect((await call("POST", `/delivery-notes/${noteId}/verifier`, { userId: user.id, warehouseId: mainId })).statusCode).toBe(200)
     expect((await call("POST", `/delivery-notes/${noteId}/issuer`, { userId: issuer.id }, issuer)).statusCode).toBe(200)
     expect(await claimStatus()).toBe("issued")

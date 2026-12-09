@@ -155,7 +155,11 @@ export function listInvoicesByIds(ids: number[]) {
 
 export async function getInvoice(id: number) {
   const invoice = await db.invoice.findUnique({ where: { id }, include: detailInclude })
-  if (!invoice || invoice.repairId !== null || invoice.warrantyClaimId !== null) throw new NotFoundError("Invoice", String(id))
+  if (!invoice) throw new NotFoundError("Invoice", String(id))
+  // They have pages of their own: the code tells a link that knows only the invoice's id (a unit's, a claim's old
+  // invoice) which one to open.
+  if (invoice.repairId !== null) throw new RepairInvoiceError(id)
+  if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
   return invoice
 }
 

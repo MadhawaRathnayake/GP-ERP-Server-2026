@@ -19,6 +19,11 @@ const invoiceRef = z.object({
   id: z.number().int(),
   invoiceNumber: z.string().nullable(),
   type: quotationType,
+  warrantyClaimId: z
+    .number()
+    .int()
+    .nullable()
+    .describe("A warranty claim's invoice (GET /warranty-invoices/:id, not /invoices/:id); null for any other"),
   deliveryLocation: z.string().nullable(),
   finalizedAt: z.date().nullable(),
   customer: party.extend({ code: z.string() }),

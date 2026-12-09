@@ -165,6 +165,10 @@ export const troubleshoot = troubleshootSummary.extend({
       }),
     )
     .describe("Its warranty invoices, newest first; one at most isn't cancelled (GET /warranty-invoices/:id)"),
+  faultyWarrantyEndsAt: dateOnly
+    .nullable()
+    .describe("When the faulty unit's warranty ends (its sale's line, or a previous replacement's): the warranty invoice's rest choice; null when unknown"),
+  oldInvoiceFinalizedAt: z.date().nullable().describe("When the faulty unit was sold (its invoice's date)"),
   events: z.array(troubleshootEvent).describe("The history, oldest first"),
 })
 

@@ -85,7 +85,13 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/:id",
     {
-      schema: { params: invoiceIdParams, response: { 200: invoice } },
+      schema: {
+        params: invoiceIdParams,
+        response: { 200: invoice },
+        description:
+          "409 `REPAIR_INVOICE` / `WARRANTY_INVOICE` for a repair's or warranty claim's invoice: open it with GET " +
+          "/repair-invoices/:id or /warranty-invoices/:id.",
+      },
       config: {
         permission: "INVOICES.VIEW",
         cache: [

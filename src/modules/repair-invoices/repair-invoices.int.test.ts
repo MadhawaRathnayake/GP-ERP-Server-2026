@@ -150,7 +150,7 @@ describe("a repair invoice's life", () => {
   })
 
   it("isn't a sales invoice: the invoice routes leave it out or refuse it", async () => {
-    expect((await call("GET", `/invoices/${invoiceId}`)).statusCode).toBe(404)
+    expect((await call("GET", `/invoices/${invoiceId}`)).json().error.code).toBe("REPAIR_INVOICE")
     expect((await call("GET", `/invoices/by-ids?ids=${invoiceId}`)).json()).toEqual([])
     expect((await call("POST", `/invoices/${invoiceId}/finalize`)).json().error.code).toBe("REPAIR_INVOICE")
   })

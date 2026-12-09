@@ -55,7 +55,9 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/:id",
     {
       schema: { params: troubleshootIdParams, response: { 200: troubleshoot } },
-      config: { permission: "TROUBLESHOOTS.VIEW", cache: ["Troubleshoot", "TroubleshootEvent", "Customer", "Product", "User"] },
+      // Invoice and InvoiceItem: its warranty invoices (a draft's fee changes without touching the claim) and the faulty
+      // unit's warranty end.
+      config: { permission: "TROUBLESHOOTS.VIEW", cache: ["Troubleshoot", "TroubleshootEvent", "Customer", "Product", "User", "Invoice", "InvoiceItem"] },
     },
     (req) => getTroubleshoot(req.params.id),
   )

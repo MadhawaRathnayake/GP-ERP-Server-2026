@@ -8,6 +8,7 @@ import { assertReferencesFit, referenceNumbers } from "#modules/quotations/quota
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import { findUnitId } from "#modules/repair-received-notes/repair-received-notes.service.js"
 import { getSettings } from "#modules/settings/settings.service.js"
+import { faultyWarrantyEnd } from "#modules/warranty-invoices/warranty-invoices.service.js"
 import {
   attachmentName,
   ccList,
@@ -43,6 +44,7 @@ const summaryInclude = { customer: customerSummary, creator: person } satisfies 
 const detailInclude = {
   customer: { select: { ...customerSummary.select, phones: true, email: true } },
   product: { select: { sku: true, title: true } },
+  oldInvoice: { select: { finalizedAt: true } },
   creator: person,
   confirmer: person,
   emailSender: person,
@@ -96,7 +98,14 @@ export function listTroubleshootsByIds(ids: number[]) {
 export async function getTroubleshoot(id: number) {
   const troubleshoot = await db.troubleshoot.findUnique({ where: { id }, include: detailInclude })
   if (!troubleshoot || troubleshoot.isDeleted) throw new NotFoundError("Troubleshoot", String(id))
-  return { ...troubleshoot, batteryCellVoltages: batteryCellVoltages.parse(troubleshoot.batteryCellVoltages) }
+  const { oldInvoice, ...rest } = troubleshoot
+  return {
+    ...rest,
+    batteryCellVoltages: batteryCellVoltages.parse(troubleshoot.batteryCellVoltages),
+    // What its warranty invoice's "rest of the warranty" choice is measured against (D24), worked out as finalize does.
+    faultyWarrantyEndsAt: await faultyWarrantyEnd(db, troubleshoot),
+    oldInvoiceFinalizedAt: oldInvoice?.finalizedAt ?? null,
+  }
 }
 
 /** Saved in progress. */

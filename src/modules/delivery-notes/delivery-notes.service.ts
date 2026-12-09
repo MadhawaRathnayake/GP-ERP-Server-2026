@@ -36,6 +36,7 @@ const summaryInclude = {
       id: true,
       invoiceNumber: true,
       type: true,
+      warrantyClaimId: true,
       deliveryLocation: true,
       finalizedAt: true,
       customer: { select: { id: true, code: true, name: true } },
