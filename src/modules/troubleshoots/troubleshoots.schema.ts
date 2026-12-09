@@ -29,10 +29,11 @@ const dateTime = z
 export const troubleshootIdParams = z.object({ id: intId })
 
 export const troubleshootStatus = z
-  .enum(["inProgress", "replacementConfirmed", "emailSent", "issued", "cancelled"])
+  .enum(["inProgress", "replacementConfirmed", "emailSent", "invoiced", "issued", "cancelled"])
   .describe(
     "inProgress → replacementConfirmed (Confirm Replacement, the manufacturer approved) → emailSent (the customer was " +
-      "emailed the acceptance letter) → issued (the replacement issued); cancelled, with a reason, from any but issued",
+      "emailed the acceptance letter) → invoiced (its warranty invoice finalized) → issued (that invoice's delivery note " +
+      "issued: the replacement left); cancelled, with a reason, before it is invoiced",
   )
 
 const person = z.object({ id: z.string(), name: z.string() })
@@ -40,10 +41,26 @@ const person = z.object({ id: z.string(), name: z.string() })
 /** One step of a troubleshoot's history (oldest first). */
 export const troubleshootEvent = z.object({
   id: z.number().int(),
-  action: z.enum(["created", "replacementConfirmed", "emailSent", "feeSet", "cancelled"]),
+  action: z.enum([
+    "created",
+    "replacementConfirmed",
+    "emailSent",
+    "feeSet",
+    "cancelled",
+    "invoiceCreated",
+    "paymentConfirmed",
+    "creditConfirmed",
+    "confirmationUndone",
+    "invoiced",
+    "issued",
+    "invoiceCancelled",
+  ]),
   fromStatus: troubleshootStatus.nullable().describe("The status before; null when it was saved"),
   toStatus: troubleshootStatus,
-  detail: z.string().nullable().describe("cancelled: the reason; emailSent: who it went to; feeSet: the new fee"),
+  detail: z
+    .string()
+    .nullable()
+    .describe("cancelled, invoiceCancelled: the reason; emailSent: who it went to; feeSet: the new fee; the invoice's steps: its number"),
   creator: person.nullable(),
   createdAt: z.date(),
 })
@@ -135,6 +152,19 @@ export const troubleshoot = troubleshootSummary.extend({
   confirmer: person.nullable(),
   emailSender: person.nullable(),
   canceller: person.nullable(),
+  faultyUnitReceived: z.boolean().describe("The faulty unit was taken back (set with the warranty invoice)"),
+  letterReceived: z.boolean().describe("The customer's signed acceptance letter was received"),
+  invoices: z
+    .array(
+      z.object({
+        id: z.number().int(),
+        draftNumber: z.string(),
+        invoiceNumber: z.string().nullable(),
+        status: z.enum(["draft", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterFinalized"]),
+        grandTotal: money,
+      }),
+    )
+    .describe("Its warranty invoices, newest first; one at most isn't cancelled (GET /warranty-invoices/:id)"),
   events: z.array(troubleshootEvent).describe("The history, oldest first"),
 })
 

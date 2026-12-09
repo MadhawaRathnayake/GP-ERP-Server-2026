@@ -10,8 +10,12 @@ export const STATUSES_FOR = {
   confirmReplacement: ["inProgress"],
   // emailSent: sent again (e.g. to another address).
   sendEmail: ["replacementConfirmed", "emailSent"],
+  // Also refused while it has a warranty invoice that isn't cancelled: the fee is then the invoice's.
   setFee: ["inProgress", "replacementConfirmed", "emailSent"],
+  // Also refused while it has a warranty invoice that isn't cancelled: cancel that first.
   cancel: ["inProgress", "replacementConfirmed", "emailSent"],
+  // Its warranty invoice (modules/warranty-invoices, D5).
+  createInvoice: ["emailSent"],
   // Nothing has happened yet; after that, it is cancelled so the history stays.
   delete: ["inProgress"],
 } as const satisfies Record<string, readonly TroubleshootStatus[]>
@@ -23,13 +27,14 @@ export const allows = (action: TroubleshootAction, status: TroubleshootStatus) =
   (STATUSES_FOR[action] as readonly TroubleshootStatus[]).includes(status)
 
 /** The claim is still open: in a list's window however old, and its unit can't be claimed again meanwhile. */
-export const OPEN_STATUSES: TroubleshootStatus[] = ["inProgress", "replacementConfirmed", "emailSent"]
+export const OPEN_STATUSES: TroubleshootStatus[] = ["inProgress", "replacementConfirmed", "emailSent", "invoiced"]
 
 /** A status in plain words, for messages. */
 export const STATUS_WORDS: Record<TroubleshootStatus, string> = {
   inProgress: "in progress",
   replacementConfirmed: "confirmed for replacement",
   emailSent: "emailed to the customer",
+  invoiced: "invoiced",
   issued: "issued",
   cancelled: "cancelled",
 }

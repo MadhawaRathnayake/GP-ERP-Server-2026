@@ -19,6 +19,7 @@ import {
   InvoiceNotDraftError,
   QuotationNotConfirmedError,
   RepairInvoiceError,
+  WarrantyInvoiceError,
 } from "./invoices.errors.js"
 import { addMonths, contentProblems, paymentProblems, quantitiesByProduct, stockShortages, type StockNeed } from "./invoices.rules.js"
 import { invoiceStockOnTransfers } from "#modules/stock-transfers/stock-transfers.service.js"
@@ -36,8 +37,8 @@ import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, Upd
 // Serial-tracked lines need a scanned unit for every unit before finalizing (invoices.serials.ts); finalizing sells
 // them and starts each line's warranty. A repair invoice (repairId) is an invoice too, but it moves no stock and its
 // job's statuses move with it, so it has its own list and actions (modules/repair-invoices): these refuse it (409
-// REPAIR_INVOICE) and leave it out. NOT BUILT YET: the troubleshoot status updates. Hook them into finalizeInvoice and
-// cancelInvoice when that module exists.
+// REPAIR_INVOICE) and leave it out. So is a warranty claim's invoice (warrantyClaimId, modules/warranty-invoices,
+// 409 WARRANTY_INVOICE): it moves stock as these do, through finalizeStock and cancelStock below.
 
 const summaryInclude = {
   quotation: { select: { id: true, quotationNumber: true } },
@@ -133,6 +134,7 @@ export function listInvoices({ q, since, status, type, customerId, quotationId, 
     ...(customerId && { customerId }),
     ...(quotationId && { quotationId }),
     repairId: null, // repair invoices have their own list (GET /repair-invoices)
+    warrantyClaimId: null, // and so have warranty claims' invoices (GET /warranty-invoices)
     isDeleted: false,
   }
   return paginate(
@@ -144,12 +146,16 @@ export function listInvoices({ q, since, status, type, customerId, quotationId, 
 
 /** List rows of just these invoices, e.g. the ones a live `invoice` event named. */
 export function listInvoicesByIds(ids: number[]) {
-  return db.invoice.findMany({ where: { id: { in: ids }, repairId: null, isDeleted: false }, include: summaryInclude, orderBy: { id: "desc" } })
+  return db.invoice.findMany({
+    where: { id: { in: ids }, repairId: null, warrantyClaimId: null, isDeleted: false },
+    include: summaryInclude,
+    orderBy: { id: "desc" },
+  })
 }
 
 export async function getInvoice(id: number) {
   const invoice = await db.invoice.findUnique({ where: { id }, include: detailInclude })
-  if (!invoice || invoice.repairId !== null) throw new NotFoundError("Invoice", String(id))
+  if (!invoice || invoice.repairId !== null || invoice.warrantyClaimId !== null) throw new NotFoundError("Invoice", String(id))
   return invoice
 }
 
@@ -254,10 +260,11 @@ export async function updateInvoice(id: number, { items, ...data }: UpdateInvoic
     await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
     const before = await tx.invoice.findUnique({
       where: { id },
-      select: { status: true, type: true, repairId: true, serviceCharge: true, paymentMethod: true, paymentDetails: true },
+      select: { status: true, type: true, repairId: true, warrantyClaimId: true, serviceCharge: true, paymentMethod: true, paymentDetails: true },
     })
     if (!before) throw new NotFoundError("Invoice", String(id))
     if (before.repairId !== null) throw new RepairInvoiceError(id)
+    if (before.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
     if (before.status !== "draft") throw new InvoiceNotDraftError(id)
     const serviceCharge = data.serviceCharge === undefined ? before.serviceCharge : data.serviceCharge
     assertRules(
@@ -299,6 +306,7 @@ export async function finalizeInvoice(id: number, actor: Actor) {
         status: true,
         type: true,
         repairId: true,
+        warrantyClaimId: true,
         branchId: true,
         items: {
           where: { isDeleted: false },
@@ -308,15 +316,12 @@ export async function finalizeInvoice(id: number, actor: Actor) {
     })
     if (!invoice) throw new NotFoundError("Invoice", String(id))
     if (invoice.repairId !== null) throw new RepairInvoiceError(id)
+    if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
     if (invoice.status !== "draft") throw new InvoiceNotDraftError(id)
 
     // In the invoice's branch, so the number matches the document whoever finalizes it.
     const invoiceNumber = await nextDocumentNumber(tx, "IN", invoice.branchId)
-    const needs = quantitiesByProduct(invoice.items)
-    await lockProducts(tx, needs)
-    await assertStock(needs, tx)
-    await sellPickedUnits(tx, id, invoiceNumber, invoice.items, actor)
-    await commit(tx, needs, { invoiceId: id, reference: invoiceNumber, remarks: "Invoice finalized" }, actor)
+    await finalizeStock(tx, id, invoiceNumber, invoice.items, actor)
 
     const day = today(settings.timezone)
     for (const item of invoice.items) {
@@ -333,18 +338,39 @@ export async function finalizeInvoice(id: number, actor: Actor) {
     })
     // The delivery note is made by the finalizer, so it gets their branch (which may not be the invoice's). It's a draft
     // until issued, when it gets its final number (delivery-notes.service.ts).
-    if (invoice.type !== "service") {
-      await tx.deliveryNote.create({
-        data: {
-          deliveryNoteNumber: await nextDocumentNumber(tx, "DN", actor.branchId, { draft: true }),
-          invoiceId: id,
-          branchId: actor.branchId,
-          createdBy: actor.id,
-        },
-      })
-    }
+    if (invoice.type !== "service") await createDeliveryNote(tx, id, actor)
   })
   return getInvoice(id)
+}
+
+/**
+ * Finalizing's stock, in the caller's transaction after it has locked the invoice: every serial-tracked line's units
+ * scanned and sold on it, then its stock committed (409 when not enough is available). Also used by warranty invoices.
+ */
+export async function finalizeStock(
+  tx: Prisma.TransactionClient,
+  invoiceId: number,
+  invoiceNumber: string,
+  items: Parameters<typeof sellPickedUnits>[3],
+  actor: Actor,
+) {
+  const needs = quantitiesByProduct(items)
+  await lockProducts(tx, needs)
+  await assertStock(needs, tx)
+  await sellPickedUnits(tx, invoiceId, invoiceNumber, items, actor)
+  await commit(tx, needs, { invoiceId, reference: invoiceNumber, remarks: "Invoice finalized" }, actor)
+}
+
+/** A finalized invoice's draft delivery note, made by the finalizer (so it gets their branch, which may not be the invoice's). */
+export async function createDeliveryNote(tx: Prisma.TransactionClient, invoiceId: number, actor: Actor) {
+  await tx.deliveryNote.create({
+    data: {
+      deliveryNoteNumber: await nextDocumentNumber(tx, "DN", actor.branchId, { draft: true }),
+      invoiceId,
+      branchId: actor.branchId,
+      createdBy: actor.id,
+    },
+  })
 }
 
 // A draft that's cancelled becomes cancelled, a finalized one cancelledAfterFinalized.
@@ -366,6 +392,7 @@ export async function cancelInvoice(id: number, actor: Actor) {
         invoiceNumber: true,
         isImported: true,
         repairId: true,
+        warrantyClaimId: true,
         quotationId: true,
         quotationStatusBefore: true,
         items: { where: { isDeleted: false }, select: { productId: true, quantity: true } },
@@ -374,26 +401,12 @@ export async function cancelInvoice(id: number, actor: Actor) {
     })
     if (!invoice) throw new NotFoundError("Invoice", String(id))
     if (invoice.repairId !== null) throw new RepairInvoiceError(id)
+    if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
     if (cancelledStatuses.includes(invoice.status)) throw new InvoiceCancelledError(id)
     if (invoice.isImported) throw new InvoiceImportedError(id)
 
-    if (invoice.status === "finalized") {
-      const needs = quantitiesByProduct(invoice.items)
-      const source = { invoiceId: id, reference: invoice.invoiceNumber, remarks: "Invoice cancelled" }
-      // DeliveryNote_issued_warehouse_check: an issued note always has its warehouse.
-      const issuedFrom = invoice.deliveryNote?.status === "issued" ? invoice.deliveryNote.warehouseId! : null
-      await lockProducts(tx, needs)
-      if (issuedFrom === null) await release(tx, await stillCommitted(tx, id, needs), source, actor)
-      else await returnIssued(tx, issuedFrom, needs, source, actor)
-      await returnSoldUnits(tx, id, invoice.invoiceNumber, issuedFrom, actor)
-    } else {
-      await releaseAllPicks(tx, id, actor)
-    }
+    await cancelStock(tx, id, invoice, actor)
     const now = new Date()
-    await tx.deliveryNote.updateMany({
-      where: { invoiceId: id, status: { not: "cancelled" } },
-      data: { status: "cancelled", modifiedBy: actor.id, modifiedAt: now },
-    })
     if (invoice.quotationId !== null && invoice.quotationStatusBefore) {
       await tx.quotation.updateMany({
         where: { id: invoice.quotationId, status: "invoiceCreated" },
@@ -412,6 +425,43 @@ export async function cancelInvoice(id: number, actor: Actor) {
     })
   })
   return getInvoice(id)
+}
+
+/**
+ * Cancelling's stock, in the caller's transaction after it has locked the invoice, and its delivery note cancelled. A
+ * finalized invoice's stock becomes available again: released when its delivery note wasn't issued (the goods never
+ * left; what is on a stock transfer becomes available when the transfer gives it back), returned into the warehouse it
+ * was issued from when it was; its units go back in stock. Any other's scanned units are released. Also used by
+ * warranty invoices.
+ */
+export async function cancelStock(
+  tx: Prisma.TransactionClient,
+  invoiceId: number,
+  invoice: {
+    status: InvoiceStatus
+    invoiceNumber: string | null
+    items: readonly StockNeed[]
+    deliveryNote: { status: string; warehouseId: number | null } | null
+  },
+  actor: Actor,
+) {
+  if (invoice.status === "finalized") {
+    const needs = quantitiesByProduct(invoice.items)
+    const source = { invoiceId, reference: invoice.invoiceNumber, remarks: "Invoice cancelled" }
+    // DeliveryNote_issued_warehouse_check: an issued note always has its warehouse.
+    const issuedFrom = invoice.deliveryNote?.status === "issued" ? invoice.deliveryNote.warehouseId! : null
+    await lockProducts(tx, needs)
+    if (issuedFrom === null) await release(tx, await stillCommitted(tx, invoiceId, needs), source, actor)
+    else await returnIssued(tx, issuedFrom, needs, source, actor)
+    await returnSoldUnits(tx, invoiceId, invoice.invoiceNumber, issuedFrom, actor)
+  } else {
+    await releaseAllPicks(tx, invoiceId, actor)
+  }
+  const now = new Date()
+  await tx.deliveryNote.updateMany({
+    where: { invoiceId, status: { not: "cancelled" } },
+    data: { status: "cancelled", modifiedBy: actor.id, modifiedAt: now },
+  })
 }
 
 /** Each line with the product's title, price and cost filled in, the VAT rate, and its amounts (as on quotations). */

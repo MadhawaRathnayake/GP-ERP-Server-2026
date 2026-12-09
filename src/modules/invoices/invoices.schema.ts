@@ -61,6 +61,11 @@ export const invoiceItem = z.object({
   lineTotal: money,
   warrantyMonths: z.number().int().describe("The product's warranty when the line was saved"),
   warrantyEndsAt: dateOnly.nullable().describe("Set on finalize (warranty starts on the invoice); null before, or without warranty"),
+  warrantyChoice: z
+    .enum(["rest", "full", "other", "none"])
+    .nullable()
+    .describe("A warranty claim's line only: the rest of the faulty unit's warranty, a new full one, other months, or none"),
+  warrantyReason: z.string().nullable().describe("Why, for other and none"),
 })
 
 // A unit scanned for a serial-tracked line: picked on the draft, sold once finalized.
@@ -310,7 +315,11 @@ export const foundInvoice = z.object({
   isImported: z.boolean().describe("Made in the old system"),
   branchId: z.number().int(),
   customer: z.object({ id: z.string(), code: z.string(), name: z.string(), phones: z.array(z.string()) }),
-  salesOrder: z.object({ id: z.number().int(), orderNumber: z.string() }),
+  salesOrder: z.object({ id: z.number().int(), orderNumber: z.string() }).nullable().describe("A sale's; null on a warranty claim's invoice"),
+  warrantyClaim: z
+    .object({ id: z.number().int(), troubleshootNumber: z.string() })
+    .nullable()
+    .describe("A warranty claim's invoice: the claim whose replacement unit was given on it"),
   quotation: z.object({ id: z.number().int(), quotationNumber: z.string() }).nullable(),
   deliveryNote: z
     .object({ id: z.number().int(), deliveryNoteNumber: z.string(), status: deliveryNoteStatus, issuedAt: z.date().nullable() })
@@ -334,7 +343,7 @@ export const foundInvoice = z.object({
 })
 
 export const foundInvoices = z.object({
-  invoices: z.array(foundInvoice).describe("Finalized invoices of a sale only (not repair invoices), newest first"),
+  invoices: z.array(foundInvoice).describe("Finalized invoices of a sale or a warranty claim (not repair invoices), newest first"),
   total: z.number().int().describe("How many match; more than `invoices` holds when above `limit`"),
 })
 

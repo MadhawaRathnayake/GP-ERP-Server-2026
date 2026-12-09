@@ -71,6 +71,12 @@ export class RepairInvoiceError extends AppError {
   }
 }
 
+export class WarrantyInvoiceError extends AppError {
+  constructor(id: number) {
+    super(409, "WARRANTY_INVOICE", `Invoice ${id} is a warranty claim's invoice: open it from Warranty invoices`)
+  }
+}
+
 /** An invoice imported from the old system can't be cancelled here: its stock and units are as the old system left them. */
 export class InvoiceImportedError extends AppError {
   constructor(id: number) {

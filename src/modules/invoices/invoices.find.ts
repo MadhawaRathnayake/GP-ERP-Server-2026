@@ -8,7 +8,8 @@ import type { FindInvoicesQuery } from "./invoices.schema.js"
 
 // Finding the invoice an item was sold on, from whatever the customer remembers: a serial, any document number of the
 // sale, their name or phone, the product, the day or the amount. Every detail given must match. Only finalized
-// invoices of a sale (a repair invoice sold nothing: it has no sales order), newest first. Used by the screens that take an item back (repair received notes; later troubleshoots).
+// invoices of a sale, or of a warranty claim (its replacement unit was given on it, D24), newest first; a repair invoice
+// sold nothing. Used by the screens that take an item back (repair received notes; later troubleshoots).
 //
 // Like the sales overview's search (sales-orders.query.ts), each detail is a few small SELECTs joined with UNION, so each
 // can use its own index (trigram indexes for ILIKE, 20261207090000_find_invoice_indexes).
@@ -62,7 +63,7 @@ export async function findInvoices(query: FindInvoicesQuery) {
     // In the search's order, which findMany doesn't keep.
     invoices: ids.flatMap((id) => {
       const invoice = byId.get(id)
-      return invoice?.salesOrder ? [toFoundInvoice({ ...invoice, salesOrder: invoice.salesOrder }, units, matchedIds)] : []
+      return invoice ? [toFoundInvoice(invoice, units, matchedIds)] : []
     }),
     total: found[0]!.total,
   }
@@ -71,18 +72,23 @@ export async function findInvoices(query: FindInvoicesQuery) {
 const invoiceInclude = {
   customer: { select: { id: true, code: true, name: true, phones: true } },
   salesOrder: { select: { id: true, orderNumber: true } },
+  warrantyClaim: { select: { id: true, troubleshootNumber: true } },
   quotation: { select: { id: true, quotationNumber: true } },
   deliveryNote: { select: { id: true, deliveryNoteNumber: true, status: true, issuedAt: true } },
   items: { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, include: { product: { select: { sku: true, title: true } } } },
 } satisfies Prisma.InvoiceInclude
 
-// A sale's invoice: the search leaves out the ones without a sales order (repair invoices).
-type FoundRow = Prisma.InvoiceGetPayload<{ include: typeof invoiceInclude }> & { salesOrder: { id: number; orderNumber: string } }
+type FoundRow = Prisma.InvoiceGetPayload<{ include: typeof invoiceInclude }>
 type SoldUnit = { id: number; invoiceId: number | null; productId: string; serialNumber: string }
 
 /** The WHERE conditions on `i` (the invoice), one per detail given. */
 function conditions({ customer, product, from, to, amount }: FindInvoicesQuery, numberPatterns: string[], timezone: string) {
-  const where = [Prisma.sql`i."status" = 'finalized'`, Prisma.sql`i."salesOrderId" IS NOT NULL`, Prisma.sql`NOT i."isDeleted"`]
+  const where = [
+    Prisma.sql`i."status" = 'finalized'`,
+    // A sale's invoice has its sales order; a warranty claim's has its claim; a repair invoice has neither.
+    Prisma.sql`(i."salesOrderId" IS NOT NULL OR i."warrantyClaimId" IS NOT NULL)`,
+    Prisma.sql`NOT i."isDeleted"`,
+  ]
   for (const pattern of numberPatterns) where.push(Prisma.sql`i."id" IN (${invoicesWithNumber(pattern)})`)
   if (customer) where.push(Prisma.sql`i."customerId" IN (${customersMatching(customer)})`)
   if (product) {

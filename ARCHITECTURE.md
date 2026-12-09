@@ -22,6 +22,7 @@ For how to add an API, permissions, caching and errors, see the [README](README.
  │  · quotations · invoices · delivery-notes · internal-requisitions · purchase-orders                │
  │  · goods-received-notes · approvals · dropdowns · settings · branches · users · roles · auth       │
  │  · warehouses · stock-transfers · repair-received-notes · repairs · repair-invoices · permissions  │
+ │  · troubleshoots · warranty-invoices                                                               │
  │  · health                                                                                          │
  │  services hold the business rules and know nothing about HTTP, cookies or who called them          │
  └─────────────────┬──────────────────────────────────────────────────────┬───────────────────────────┘

@@ -175,6 +175,17 @@ export const PERMISSIONS = {
     CANCEL: "Cancel troubleshoots, with a reason",
     DELETE: "Delete troubleshoots still in progress",
   },
+  WARRANTY_INVOICES: {
+    VIEW: "View warranty invoices (the invoices that issue warranty replacements)",
+    CREATE: "Create the warranty invoice of an emailed troubleshoot (a draft: the replacement units, their warranty, the fee)",
+    EDIT: "Edit draft warranty invoices: customer, payment, replacement units and their warranty, fee",
+    ADD_SERIALS: "Scan the replacement units' serial numbers on draft warranty invoices",
+    CONFIRM_PAYMENT: "Confirm a draft warranty invoice's payment (only one with a fee)",
+    CONFIRM_CREDIT: "Confirm credit on a draft warranty invoice whose payment method is Credit",
+    UNDO_CONFIRMATION: "Undo a warranty invoice's payment or credit confirmation (back to draft)",
+    FINALIZE: "Finalize warranty invoices (the replacement is committed and its delivery note made)",
+    CANCEL: "Cancel warranty invoices, with a reason (a finalized one reverses the issue: the unit goes back into stock)",
+  },
   PURCHASE_OVERVIEW: {
     VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",
   },

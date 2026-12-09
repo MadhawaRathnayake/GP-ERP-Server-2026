@@ -17,7 +17,7 @@ import {
   fromAddress,
   sendReplacementEmail,
 } from "./troubleshoots.email.js"
-import { TroubleshootStatusError, UnitAlreadyClaimedError } from "./troubleshoots.errors.js"
+import { ClaimInvoicedError, TroubleshootStatusError, UnitAlreadyClaimedError, UnitReplacedError } from "./troubleshoots.errors.js"
 import { allows, customerProblems, OPEN_STATUSES } from "./troubleshoots.rules.js"
 import {
   batteryCellVoltages,
@@ -29,8 +29,9 @@ import {
 
 // Troubleshoots (docs/plans/after-sales.md §3.2, step 7): a warranty claim for a faulty inverter, the old
 // Troubleshooting (TRSF). Saved in progress; Confirm Replacement (the manufacturer approved) makes it
-// replacementConfirmed; sending the customer the replacement email (D23) emailSent; issuing the replacement (step 9)
-// issued. Cancel, with a reason, any time before. A GP unit's serial that the system knows links its unit, which must
+// replacementConfirmed; sending the customer the replacement email (D23) emailSent; its warranty invoice
+// (modules/warranty-invoices, D5) makes it invoiced when finalized and issued when its delivery note is. Cancel, with a
+// reason, any time before it is invoiced, once it has no warranty invoice that isn't cancelled. A GP unit's serial that the system knows links its unit, which must
 // have been sold to the customer on the linked invoice. Every step is written to its history. Locks: the troubleshoot,
 // then units.
 
@@ -46,6 +47,11 @@ const detailInclude = {
   confirmer: person,
   emailSender: person,
   canceller: person,
+  invoices: {
+    where: { isDeleted: false },
+    orderBy: { id: "desc" },
+    select: { id: true, draftNumber: true, invoiceNumber: true, status: true, grandTotal: true },
+  },
   events: {
     where: { isDeleted: false },
     orderBy: { id: "asc" },
@@ -251,6 +257,7 @@ export async function setFee(id: number, fee: Prisma.Decimal | null, actor: Acto
   await db.$transaction(async (tx) => {
     const troubleshoot = await lockTroubleshoot(tx, id)
     if (!allows("setFee", troubleshoot.status)) throw new TroubleshootStatusError(troubleshoot.troubleshootNumber, troubleshoot.status, "given a fee")
+    await assertNoLiveInvoice(tx, troubleshoot, "change the fee on the invoice")
     if (fee === null ? troubleshoot.fee === null : troubleshoot.fee?.equals(fee)) return
     await tx.troubleshoot.update({ where: { id }, data: { fee, modifiedBy: actor.id, modifiedAt: new Date() } })
     const detail = fee === null ? "No fee" : fee.toFixed(2)
@@ -264,6 +271,7 @@ export async function cancelTroubleshoot(id: number, reason: string, actor: Acto
   await db.$transaction(async (tx) => {
     const troubleshoot = await lockTroubleshoot(tx, id)
     if (!allows("cancel", troubleshoot.status)) throw new TroubleshootStatusError(troubleshoot.troubleshootNumber, troubleshoot.status, "cancelled")
+    await assertNoLiveInvoice(tx, troubleshoot, "cancel the invoice first")
     const now = new Date()
     await tx.troubleshoot.update({
       where: { id },
@@ -297,6 +305,15 @@ interface HistoryEvent {
 
 function recordEvent(tx: Tx, event: HistoryEvent, actor: Actor) {
   return tx.troubleshootEvent.create({ data: { ...event, createdBy: actor.id } })
+}
+
+/** 409 CLAIM_INVOICED while the claim has a warranty invoice that isn't cancelled (`next` says what to do instead). */
+async function assertNoLiveInvoice(tx: Tx, troubleshoot: { id: number; troubleshootNumber: string }, next: string) {
+  const invoice = await tx.invoice.findFirst({
+    where: { warrantyClaimId: troubleshoot.id, status: { notIn: ["cancelled", "cancelledAfterFinalized"] } },
+    select: { draftNumber: true, invoiceNumber: true },
+  })
+  if (invoice) throw new ClaimInvoicedError(troubleshoot.troubleshootNumber, invoice.invoiceNumber ?? invoice.draftNumber, next)
 }
 
 /** Locks the troubleshoot row and returns it. */
@@ -338,7 +355,11 @@ async function faultyUnit(tx: Tx, input: UnitInput, troubleshootId: number | nul
   const unitId = input.serialNumber === null ? null : await findUnitId(tx, input.serialNumber)
   if (unitId !== null) {
     await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ${unitId} FOR UPDATE`
-    const unit = await tx.serialItem.findUniqueOrThrow({ where: { id: unitId }, select: { serialNumber: true, productId: true, invoice: { select: { invoiceNumber: true } } } })
+    const unit = await tx.serialItem.findUniqueOrThrow({
+      where: { id: unitId },
+      select: { serialNumber: true, productId: true, status: true, invoice: { select: { invoiceNumber: true } } },
+    })
+    if (unit.status === "replaced") throw new UnitReplacedError(unit.serialNumber)
     if (input.isNonGp && unit.invoice) {
       throw new BadRequestError(`Serial ${unit.serialNumber} was sold by Gunda Power on invoice ${unit.invoice.invoiceNumber}: make it a GP claim, with that invoice's customer`)
     }

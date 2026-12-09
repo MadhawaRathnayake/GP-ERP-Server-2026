@@ -587,6 +587,7 @@ enum SerialItemStatus {
   usedForRepair // used as a repair part
   removed // taken out by a stock adjustment
   inTransit // sent on a stock transfer, not yet received (in no warehouse)
+  replaced // taken back faulty on a warranty claim whose replacement was issued; keeps the invoice it was sold on
 }
 
 // One physical unit: its current state. SerialItemMovement is its history.
@@ -1032,7 +1033,10 @@ enum InvoicePaymentMethod {
 // "Invoice_quotationId_live_key" (one invoice that isn't cancelled per quotation); "Invoice_salesOrderId_live_key"
 // (20261123090000_sales_orders: the same per order).
 // A repair invoice (repairId, after-sales plan D22) is a service invoice made from a completed Repair: its lines are the
-// repair's parts, plus the service charge; no quotation and no sales order. Hand-written SQL
+// repair's parts, plus the service charge; no quotation and no sales order. A warranty claim's invoice (warrantyClaimId,
+// D5, D26) is a warranty invoice made from a Troubleshoot: the replacement units at 0.00 and the claim's fee as its
+// charge; no quotation and no sales order. Hand-written SQL (20261209090100_warranty_invoices):
+// "Invoice_warrantyClaimId_live_key", "Invoice_warranty_claim_check". Hand-written SQL
 // (20261208090100_repair_invoices): "Invoice_repairId_live_key" (one invoice that isn't cancelled per repair),
 // "Invoice_sales_order_check" (a sales invoice has its order) and "Invoice_repair_check".
 // NOT BUILT YET: as on Quotation, repairReceiveNoteId (old text, on imported invoices) and troubleshootId are plain text
@@ -1049,6 +1053,8 @@ model Invoice {
   salesOrder            SalesOrder?           @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
   repairId              Int? // a repair invoice: the completed Repair it bills (modules/repair-invoices)
   repair                Repair?               @relation(fields: [repairId], references: [id], onDelete: Restrict)
+  warrantyClaimId       Int? // a warranty invoice: the Troubleshoot whose replacement it issues (modules/warranty-invoices)
+  warrantyClaim         Troubleshoot?         @relation("WarrantyClaimInvoices", fields: [warrantyClaimId], references: [id], onDelete: Restrict)
   customerId            String
   customer              Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesManagerId        String
@@ -1076,7 +1082,7 @@ model Invoice {
   grandTotal            Decimal               @default(0) @db.Decimal(14, 2)
   notes                 String? // internal, not printed
   confirmer             User?                 @relation("InvoiceConfirmedBy", fields: [confirmedBy], references: [id], onDelete: Restrict)
-  confirmedBy           String? // repair invoices: who confirmed payment or credit; kept when cancelled, cleared when undone
+  confirmedBy           String? // repair and warranty claims' invoices: who confirmed payment or credit; kept when cancelled, cleared when undone
   confirmedAt           DateTime?             @db.Timestamptz(3)
   finalizer             User?                 @relation("InvoiceFinalizedBy", fields: [finalizedBy], references: [id], onDelete: Restrict)
   finalizedBy           String?
@@ -1111,6 +1117,7 @@ model Invoice {
   @@index([quotationId])
   @@index([salesOrderId])
   @@index([repairId])
+  @@index([warrantyClaimId])
   @@index([customerId])
   @@index([salesManagerId])
   @@index([status, id]) // the list: filtered by status, newest first
@@ -1129,33 +1136,45 @@ model Invoice {
 // copied from the quotation's line or the product when the line is saved, so a repriced invoice still shows what the
 // quotation said, and its warranty: the product's months when saved, and the end date once finalized (warranty starts
 // on the invoice). Saving new lines soft-deletes the old ones. A serial-tracked product is on one line at most.
+/// The warranty a warranty claim's replacement unit gets (after-sales plan D24).
+enum WarrantyChoice {
+  rest // the rest of the faulty unit's warranty: the same end date
+  full // a new full warranty: the product's months from the issue
+  other // another number of months from the issue
+  none
+}
+
 model InvoiceItem {
-  id             Int          @id @default(autoincrement())
+  id             Int             @id @default(autoincrement())
   invoiceId      Int
-  invoice        Invoice      @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  invoice        Invoice         @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   lineNo         Int
   productId      String
-  product        Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  product        Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
   description    String
   quantity       Int
-  unitPrice      Decimal      @db.Decimal(14, 2)
-  unitCost       Decimal      @db.Decimal(14, 2) // Product.cost when the line was saved; for margin, not printed
-  discountType   DiscountType @default(none)
-  discountValue  Decimal      @default(0) @db.Decimal(14, 2)
-  taxRate        Decimal      @default(0) @db.Decimal(5, 2)
-  subtotal       Decimal      @db.Decimal(14, 2)
-  discountAmount Decimal      @db.Decimal(14, 2)
-  taxAmount      Decimal      @db.Decimal(14, 2)
-  lineTotal      Decimal      @db.Decimal(14, 2)
-  warrantyMonths Int // Product.warrantyMonths when the line was saved
-  warrantyEndsAt DateTime?    @db.Date // set on finalize: the finalize date (company timezone) + warrantyMonths; NULL without warranty
-  creator        User?        @relation("InvoiceItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  unitPrice      Decimal         @db.Decimal(14, 2)
+  unitCost       Decimal         @db.Decimal(14, 2) // Product.cost when the line was saved; for margin, not printed
+  discountType   DiscountType    @default(none)
+  discountValue  Decimal         @default(0) @db.Decimal(14, 2)
+  taxRate        Decimal         @default(0) @db.Decimal(5, 2)
+  subtotal       Decimal         @db.Decimal(14, 2)
+  discountAmount Decimal         @db.Decimal(14, 2)
+  taxAmount      Decimal         @db.Decimal(14, 2)
+  lineTotal      Decimal         @db.Decimal(14, 2)
+  warrantyMonths Int // Product.warrantyMonths when the line was saved; on a warranty claim's line, as its warrantyChoice says
+  warrantyEndsAt DateTime?       @db.Date // set on finalize: the finalize date (company timezone) + warrantyMonths; NULL without warranty
+  // A warranty claim's line only (D24): which warranty the replacement unit gets, and why for other and none
+  // (InvoiceItem_warranty_choice_check). rest: warrantyMonths 0, it ends when the faulty unit's warranty does.
+  warrantyChoice WarrantyChoice?
+  warrantyReason String?
+  creator        User?           @relation("InvoiceItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy      String?
-  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
-  modifier       User?        @relation("InvoiceItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  modifier       User?           @relation("InvoiceItemModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
   modifiedBy     String?
-  modifiedAt     DateTime?    @db.Timestamptz(3)
-  isDeleted      Boolean      @default(false)
+  modifiedAt     DateTime?       @db.Timestamptz(3)
+  isDeleted      Boolean         @default(false)
 
   @@index([invoiceId, lineNo])
   @@index([productId])
@@ -2041,7 +2060,8 @@ enum TroubleshootStatus {
   inProgress // the fault report is being written
   replacementConfirmed // the manufacturer approved a replacement
   emailSent // the customer was emailed the acceptance letter
-  issued // the replacement was issued (step 9)
+  invoiced // its warranty invoice was finalized; the unit is committed and waits on its delivery note
+  issued // that delivery note was issued: the replacement left the warehouse
   cancelled
 }
 
@@ -2050,6 +2070,13 @@ enum TroubleshootAction {
   replacementConfirmed
   emailSent // also each time it is sent again
   feeSet // the fee changed (the status doesn't)
+  invoiceCreated // its warranty invoice (modules/warranty-invoices); the steps below are that invoice's
+  paymentConfirmed
+  creditConfirmed
+  confirmationUndone
+  invoiced // finalized
+  issued // its delivery note issued
+  invoiceCancelled // the reason in detail; a finalized one's cancel is Reverse issue
   cancelled
 }
 
@@ -2142,6 +2169,9 @@ model Troubleshoot {
   cancelledBy           String?
   cancelledAt           DateTime?               @db.Timestamptz(3)
   events                TroubleshootEvent[]
+  faultyUnitReceived    Boolean                 @default(false) // the old Issue Replacement's two ticks, set with the warranty invoice
+  letterReceived        Boolean                 @default(false) // the customer's signed acceptance letter
+  invoices              Invoice[]               @relation("WarrantyClaimInvoices") // its warranty invoices; one at most isn't cancelled
   branchId              Int // the branch of the user who made it; never changes
   branch                Branch                  @relation("TroubleshootBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?                   @relation("TroubleshootCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)

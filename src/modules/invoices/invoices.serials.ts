@@ -4,7 +4,14 @@ import { NotFoundError } from "#http/errors.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { SerialItemsNotAvailableError } from "#modules/serial-items/serial-items.errors.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
-import { InvoiceNotDraftError, RepairInvoiceError, SerialNotAvailableError, SerialNotFoundError, SerialsMissingError } from "./invoices.errors.js"
+import {
+  InvoiceNotDraftError,
+  RepairInvoiceError,
+  SerialNotAvailableError,
+  SerialNotFoundError,
+  SerialsMissingError,
+  WarrantyInvoiceError,
+} from "./invoices.errors.js"
 import type { ScanSerialBody } from "./invoices.schema.js"
 
 // Serial numbers on invoices (docs/plans/serial-numbers.md §3.5). Finance makes the draft; the warehouse scans a unit
@@ -14,7 +21,8 @@ import type { ScanSerialBody } from "./invoices.schema.js"
 // decision 10). Finalizing needs every unit picked
 // and sells them; cancelling gives them back. The functions taking `tx` run inside the invoice service's transaction,
 // after it has locked the invoice (and, when stock moves, the products: units are locked after them, as stock
-// adjustments do).
+// adjustments do). A warranty claim's invoice is scanned through its own routes (modules/warranty-invoices, with
+// `warrantyClaim` true), and only through them, so each is under its own permission.
 
 type Tx = Prisma.TransactionClient
 
@@ -26,9 +34,9 @@ const livePick = { releasedAt: null, isDeleted: false } as const
  * Refused with the reason when it can't be: the invoice's units come from another warehouse, another product, already
  * scanned, on another invoice, not in stock, in another warehouse, or the line is full.
  */
-export async function scanSerial(invoiceId: number, { code, warehouseId }: ScanSerialBody, actor: Actor) {
+export async function scanSerial(invoiceId: number, { code, warehouseId }: ScanSerialBody, actor: Actor, warrantyClaim = false) {
   return db.$transaction(async (tx) => {
-    const lines = await lockDraft(tx, invoiceId)
+    const lines = await lockDraft(tx, invoiceId, warrantyClaim)
     const warehouse = await pickedWarehouse(tx, warehouseId)
     const picks = await tx.invoiceSerialItem.findMany({
       where: { invoiceId, ...livePick },
@@ -111,9 +119,9 @@ export async function scanSerial(invoiceId: number, { code, warehouseId }: ScanS
 }
 
 /** Takes a scanned unit off a draft (a wrong scan). */
-export async function releaseSerial(invoiceId: number, serialItemId: number, actor: Actor) {
+export async function releaseSerial(invoiceId: number, serialItemId: number, actor: Actor, warrantyClaim = false) {
   await db.$transaction(async (tx) => {
-    await lockDraft(tx, invoiceId)
+    await lockDraft(tx, invoiceId, warrantyClaim)
     const { count } = await tx.invoiceSerialItem.updateMany({
       where: { invoiceId, serialItemId, ...livePick },
       data: { releasedAt: new Date(), modifiedBy: actor.id, modifiedAt: new Date() },
@@ -204,20 +212,23 @@ export async function returnSoldUnits(tx: Tx, invoiceId: number, invoiceNumber: 
   await releaseAllPicks(tx, invoiceId, actor)
 }
 
-/** Locks a draft invoice and returns its lines. */
-async function lockDraft(tx: Tx, invoiceId: number) {
+/** Locks a draft invoice and returns its lines: a warranty claim's when `warrantyClaim`, else any other but a repair's. */
+async function lockDraft(tx: Tx, invoiceId: number, warrantyClaim: boolean) {
   await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${invoiceId} FOR UPDATE`
   const invoice = await tx.invoice.findUnique({
     where: { id: invoiceId },
     select: {
       status: true,
       repairId: true,
+      warrantyClaimId: true,
       items: { where: { isDeleted: false }, select: { productId: true, quantity: true, product: { select: { sku: true, trackingType: true } } } },
     },
   })
   if (!invoice) throw new NotFoundError("Invoice", String(invoiceId))
   // A repair's serial parts are scanned on the repair, and its invoice moves no stock.
   if (invoice.repairId !== null) throw new RepairInvoiceError(invoiceId)
+  if (warrantyClaim && invoice.warrantyClaimId === null) throw new NotFoundError("Warranty invoice", String(invoiceId))
+  if (!warrantyClaim && invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(invoiceId)
   if (invoice.status !== "draft") throw new InvoiceNotDraftError(invoiceId)
   return invoice.items
 }

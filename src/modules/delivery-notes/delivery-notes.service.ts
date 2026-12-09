@@ -12,6 +12,7 @@ import { issue } from "#modules/stock/stock.service.js"
 import { InvoiceStockOnTransferError } from "#modules/stock-transfers/stock-transfers.errors.js"
 import { invoiceStockOnTransfers } from "#modules/stock-transfers/stock-transfers.service.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
+import { issueWarrantyClaim, lockClaimOfInvoice } from "#modules/warranty-invoices/warranty-invoices.service.js"
 import {
   DeliveryNoteNotDraftError,
   DeliveryNoteWarehouseRequiredError,
@@ -24,7 +25,8 @@ import type { ListDeliveryNotesQuery, SetItemVerifierBody } from "./delivery-not
 // A note is made as a draft when a sales or warranty invoice is finalized, and cancelled with it (invoices.service.ts).
 // Here: a draft gets its item verifier and the warehouse the goods leave from (both can be changed while it's a draft),
 // then its item issuer, a different user, which issues it. The users come from their dropdowns (Admin → Dropdowns).
-// Issuing takes the invoice's goods (sold and committed when it was finalized) out of that warehouse.
+// Issuing takes the invoice's goods (sold and committed when it was finalized) out of that warehouse; a warranty claim's
+// invoice's note also issues its claim (modules/warranty-invoices).
 
 const person = { select: { id: true, name: true } } as const
 
@@ -175,6 +177,8 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
   await db.$transaction(async (tx) => {
     const note = await tx.deliveryNote.findUnique({ where: { id }, select: { deliveryNoteNumber: true, branchId: true, invoiceId: true } })
     if (!note) throw new NotFoundError("Delivery note", String(id))
+    // A warranty claim is locked before its invoice, as the warranty invoice's own actions do.
+    const claimId = await lockClaimOfInvoice(tx, note.invoiceId)
     // The invoice is locked first, as cancelling it does, so a note can't be issued while its invoice is being cancelled.
     await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${note.invoiceId} FOR UPDATE`
     // Issuing gives a draft number (DN26DEC01000004-draft) its final one, in the note's branch; a note made before the
@@ -195,6 +199,7 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
     })
     if (count === 0) await refuse(id)
     await takeGoodsOut(tx, note.invoiceId, deliveryNoteNumber, await pickedWarehouse(tx, warehouseId!), actor)
+    if (claimId !== null) await issueWarrantyClaim(tx, claimId, note.invoiceId, deliveryNoteNumber, actor)
   })
   return getDeliveryNote(id)
 }

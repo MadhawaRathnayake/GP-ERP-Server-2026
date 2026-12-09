@@ -19,6 +19,20 @@ export class UnitAlreadyClaimedError extends AppError {
   }
 }
 
+/** A unit replaced on an issued claim was taken back: it can't be claimed again. */
+export class UnitReplacedError extends AppError {
+  constructor(serialNumber: string) {
+    super(409, "UNIT_REPLACED", `${serialNumber} was already replaced under warranty: claim its replacement unit instead`, { serialNumber })
+  }
+}
+
+/** The claim has a warranty invoice that isn't cancelled, so its fee and its cancel go through that invoice. */
+export class ClaimInvoicedError extends AppError {
+  constructor(troubleshootNumber: string, invoiceNumber: string, action: string) {
+    super(409, "CLAIM_INVOICED", `${troubleshootNumber} has warranty invoice ${invoiceNumber}: ${action}`, { invoiceNumber })
+  }
+}
+
 /** The server has no SMTP settings (.env), so it can't send email. */
 export class EmailNotSetUpError extends AppError {
   constructor() {

@@ -69,7 +69,7 @@ afterAll(() => app.close())
 describe("app wiring", () => {
   it("mounts every module under /api/v1/<folder>", () => {
     const routes = app.printRoutes({ commonPrefix: false })
-    for (const path of ["/api/v1/products", "/api/v1/categories", "/api/v1/accessories", "/api/v1/serial-items", "/api/v1/customers", "/api/v1/suppliers", "/api/v1/quotations", "/api/v1/invoices", "/api/v1/delivery-notes", "/api/v1/sales-orders", "/api/v1/internal-requisitions", "/api/v1/purchase-orders", "/api/v1/goods-received-notes", "/api/v1/repair-received-notes", "/api/v1/repairs", "/api/v1/troubleshoots", "/api/v1/procurement-orders","/api/v1/stock", "/api/v1/events", "/api/v1/dropdowns", "/api/v1/approvals", "/api/v1/users", "/api/v1/roles", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/permissions", "/api/v1/settings", "/api/v1/countries", "/api/v1/auth/login", "/api/v1/health"]) {
+    for (const path of ["/api/v1/products", "/api/v1/categories", "/api/v1/accessories", "/api/v1/serial-items", "/api/v1/customers", "/api/v1/suppliers", "/api/v1/quotations", "/api/v1/invoices", "/api/v1/delivery-notes", "/api/v1/sales-orders", "/api/v1/internal-requisitions", "/api/v1/purchase-orders", "/api/v1/goods-received-notes", "/api/v1/repair-received-notes", "/api/v1/repairs", "/api/v1/troubleshoots", "/api/v1/warranty-invoices", "/api/v1/procurement-orders","/api/v1/stock", "/api/v1/events", "/api/v1/dropdowns", "/api/v1/approvals", "/api/v1/users", "/api/v1/roles", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/permissions", "/api/v1/settings", "/api/v1/countries", "/api/v1/auth/login", "/api/v1/health"]) {
       expect(routes).toContain(path)
     }
   })
@@ -205,6 +205,18 @@ describe("app wiring", () => {
     ["POST", "/api/v1/troubleshoots/1/send-email", "TROUBLESHOOTS.SEND_EMAIL"],
     ["PUT", "/api/v1/troubleshoots/1/fee", "TROUBLESHOOTS.SET_FEE"],
     ["POST", "/api/v1/troubleshoots/1/cancel", "TROUBLESHOOTS.CANCEL"],
+    ["GET", "/api/v1/warranty-invoices", "WARRANTY_INVOICES.VIEW"],
+    ["GET", "/api/v1/warranty-invoices/by-ids?ids=1", "WARRANTY_INVOICES.VIEW"],
+    ["GET", "/api/v1/warranty-invoices/1", "WARRANTY_INVOICES.VIEW"],
+    ["POST", "/api/v1/warranty-invoices", "WARRANTY_INVOICES.CREATE"],
+    ["PATCH", "/api/v1/warranty-invoices/1", "WARRANTY_INVOICES.EDIT"],
+    ["POST", "/api/v1/warranty-invoices/1/confirm-payment", "WARRANTY_INVOICES.CONFIRM_PAYMENT"],
+    ["POST", "/api/v1/warranty-invoices/1/confirm-credit", "WARRANTY_INVOICES.CONFIRM_CREDIT"],
+    ["POST", "/api/v1/warranty-invoices/1/undo-confirmation", "WARRANTY_INVOICES.UNDO_CONFIRMATION"],
+    ["POST", "/api/v1/warranty-invoices/1/finalize", "WARRANTY_INVOICES.FINALIZE"],
+    ["POST", "/api/v1/warranty-invoices/1/cancel", "WARRANTY_INVOICES.CANCEL"],
+    ["POST", "/api/v1/warranty-invoices/1/serials/scan", "WARRANTY_INVOICES.ADD_SERIALS"],
+    ["DELETE", "/api/v1/warranty-invoices/1/serials/1", "WARRANTY_INVOICES.ADD_SERIALS"],
     ["GET", "/api/v1/repair-invoices", "REPAIR_INVOICES.VIEW"],
     ["GET", "/api/v1/repair-invoices/by-ids?ids=1", "REPAIR_INVOICES.VIEW"],
     ["GET", "/api/v1/repair-invoices/1", "REPAIR_INVOICES.VIEW"],

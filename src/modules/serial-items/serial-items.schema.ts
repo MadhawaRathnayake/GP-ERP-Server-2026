@@ -6,7 +6,7 @@ import { accessoryId } from "#modules/accessories/accessories.schema.js"
 // are unique across all units ignoring case (docs/plans/serial-numbers.md).
 export const serialNumberText = z.string().trim().min(1).max(100)
 
-export const serialItemStatus = z.enum(["inStock", "sold", "usedForRepair", "removed", "inTransit"])
+export const serialItemStatus = z.enum(["inStock", "sold", "usedForRepair", "removed", "inTransit", "replaced"])
 
 export const serialItemIdParams = z.object({ id: z.coerce.number().int().positive() })
 
