@@ -9,14 +9,12 @@ import {
   discountType,
   paymentTerms,
   quotationItemInput,
+  invoiceType,
   quotationStatus,
-  quotationType,
-  referenceLink,
 } from "#modules/quotations/quotations.schema.js"
-import { fieldsNotAllowed } from "#modules/quotations/quotations.types.js"
 import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 import { deliveryNoteStatus } from "#modules/delivery-notes/delivery-notes.schema.js"
-import { contentProblems, paymentProblems } from "./invoices.rules.js"
+import { paymentProblems } from "./invoices.rules.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
 const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
@@ -92,20 +90,20 @@ export const invoiceSummary = z.object({
   customer: party.extend({ code: z.string() }),
   salesManagerId: z.string(),
   salesManager: party,
-  type: quotationType,
+  type: invoiceType,
   repairReceiveNoteId: z.string().nullable(),
   troubleshootId: z.string().nullable(),
   oldInvoiceId: z.number().int().nullable().describe("Service and warranty: the invoice the item was sold on"),
-  oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported quotations"),
+  oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported invoices"),
   oldSerialItemId: z.number().int().nullable().describe("Service and warranty: the unit it is about"),
-  oldSerialNumber: z.string().nullable().describe("Its serial; old-system text without a link on imported quotations"),
+  oldSerialNumber: z.string().nullable().describe("Its serial; old-system text without a link on imported invoices"),
   productModel: z.string().nullable(),
   paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().nullable(),
   paymentMethod: paymentMethod.nullable(),
   paymentDetails: z.string().nullable(),
   dueDate: dateOnly,
-  serviceCharge: money.nullable(),
+  serviceCharge: money.nullable().describe("Imported old service and warranty invoices only: their charge; null on a sale"),
   serviceTaxRate: money.nullable(),
   subtotal: money,
   discountTotal: money,
@@ -158,7 +156,6 @@ export const invoice = invoiceSummary.extend({
       id: z.number().int(),
       quotationNumber: z.string(),
       status: quotationStatus,
-      serviceCharge: money.nullable(),
       grandTotal: money,
       createdAt: z.date(),
       items: z.array(quotationLine),
@@ -167,7 +164,7 @@ export const invoice = invoiceSummary.extend({
   deliveryNote: z
     .object({ id: z.number().int(), deliveryNoteNumber: z.string(), status: deliveryNoteStatus })
     .nullable()
-    .describe("Made on finalize (not for service invoices)"),
+    .describe("Made on finalize; an imported old invoice may have none"),
   creator: party.nullable(),
   finalizer: party.nullable(),
   canceller: party.nullable(),
@@ -182,7 +179,7 @@ export const listInvoicesQuery = pageQuery.extend({
     .describe("Every word (3+ characters) must match part of the invoice or draft number, the quotation number or the customer's code or name"),
   since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (drafts): a list's usual window"),
   status: invoiceStatus.optional(),
-  type: quotationType.optional(),
+  type: invoiceType.optional().describe("service and warranty: imported old invoices"),
   customerId: customerId.optional(),
   quotationId: intId.optional(),
 }).refine(...onlySearchesAbove100)
@@ -198,35 +195,38 @@ export const invoiceIdsQuery = z.object({
 
 export const invoiceSummaryList = z.array(invoiceSummary)
 
-const amount = money.refine((value) => value.gte(0), "Must be 0 or more")
-const referenceId = (what: string) => z.string().trim().min(1).max(100).nullable().describe(`${what} (module not built yet: not checked)`)
-
-// What can change on a draft: payment, notes and pricing. The header comes from the quotation.
+// What can change on a draft: payment, notes and the lines. The header comes from the quotation.
 const invoiceFields = z.object({
-  paymentMethod: paymentMethod.nullable().describe("Required on sales and service invoices"),
+  paymentMethod,
   paymentDetails: z.string().trim().min(1).max(200).nullable().describe("Cheque number and bank, or the bank of a transfer"),
   dueDate: dateOnly,
   notes: z.string().trim().min(1).max(2000).nullable(),
-  serviceCharge: amount.nullable().describe("Required on a service invoice, null on the others"),
   items: z
     .array(quotationItemInput)
+    .min(1, "Add at least one product")
     .max(200)
-    .describe("In display order; at least one on sales and warranty, none on service. On update, replaces every line"),
+    .describe("In display order; on update, replaces every line"),
 })
+
+// Payment details only go with a cheque or a transfer. An update is checked in the service, against the saved draft.
+function paymentFits(body: { paymentMethod: z.infer<typeof paymentMethod>; paymentDetails: string | null }, ctx: z.RefinementCtx) {
+  for (const [field, message] of Object.entries(paymentProblems("sales", body.paymentMethod, body.paymentDetails))) {
+    ctx.addIssue({ code: "custom", path: [field], message })
+  }
+}
 
 const optionalFields = {
   paymentDetails: invoiceFields.shape.paymentDetails.default(null),
   notes: invoiceFields.shape.notes.default(null),
-  serviceCharge: invoiceFields.shape.serviceCharge.default(null),
-  items: invoiceFields.shape.items.default([]),
 }
 
-// The type, references, customer, sales manager, payment terms and delivery location are copied from the quotation,
-// so the rules that depend on the type are checked in the service.
-export const createInvoiceBody = invoiceFields.extend({
-  quotationId: intId.describe("A payment- or credit-confirmed quotation without an invoice"),
-  ...optionalFields,
-})
+// The customer, sales manager, payment terms and delivery location are copied from the quotation.
+export const createInvoiceBody = invoiceFields
+  .extend({
+    quotationId: intId.describe("A payment- or credit-confirmed quotation without an invoice"),
+    ...optionalFields,
+  })
+  .superRefine(paymentFits)
 
 // With INVOICES.CREATE_DIRECT: the header is sent instead of copied from a quotation.
 export const createDirectInvoiceBody = invoiceFields
@@ -234,25 +234,10 @@ export const createDirectInvoiceBody = invoiceFields
     ...optionalFields,
     customerId,
     salesManagerId: userId.describe("One of GET /invoices/sales-managers"),
-    type: quotationType.default("sales"),
-    repairReceiveNoteId: referenceId("Repair received note, service only").default(null),
-    troubleshootId: referenceId("Troubleshoot, warranty only").default(null),
-    oldInvoiceId: referenceLink("Id of the finalized invoice the item was sold on; service and warranty").default(null),
-    oldSerialItemId: referenceLink("Id of the unit (GET /serial-items); service and warranty").default(null),
-    productModel: z.string().trim().min(1).max(200).nullable().default(null).describe("Warranty only"),
     paymentTerms: paymentTerms.nullable().default(null),
     deliveryLocation: z.string().trim().min(1).max(500).nullable().default(null),
   })
-  .superRefine((body, ctx) => {
-    for (const field of fieldsNotAllowed(body.type, body)) {
-      ctx.addIssue({ code: "custom", path: [field], message: `Must be null for a ${body.type} invoice` })
-    }
-    const problems = {
-      ...contentProblems(body.type, { lineCount: body.items.length, hasServiceCharge: body.serviceCharge !== null }),
-      ...paymentProblems(body.type, body.paymentMethod, body.paymentDetails),
-    }
-    for (const [field, message] of Object.entries(problems)) ctx.addIssue({ code: "custom", path: [field], message })
-  })
+  .superRefine(paymentFits)
 
 // Drafts only. From the fields without defaults (see the pitfall in AGENTS.md).
 export const updateInvoiceBody = invoiceFields.partial()
@@ -309,7 +294,7 @@ const foundUnit = z.object({
 export const foundInvoice = z.object({
   id: z.number().int(),
   invoiceNumber: z.string().nullable(),
-  type: quotationType,
+  type: invoiceType,
   finalizedAt: z.date().nullable().describe("The invoice date"),
   grandTotal: money,
   isImported: z.boolean().describe("Made in the old system"),

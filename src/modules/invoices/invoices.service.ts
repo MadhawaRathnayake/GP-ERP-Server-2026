@@ -1,12 +1,11 @@
-import { Prisma, type InvoicePaymentMethod, type InvoiceStatus, type SalesDocumentType } from "#generated/prisma/client.js"
+import { Prisma, type InvoicePaymentMethod, type InvoiceStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
-import { lineAmounts, quotationTotals, roundMoney, serviceTotals } from "#modules/quotations/quotations.amounts.js"
-import { assertReferencesFit, referenceNumbers } from "#modules/quotations/quotations.references.js"
+import { lineAmounts, quotationTotals, roundMoney } from "#modules/quotations/quotations.amounts.js"
 import type { QuotationItemInput } from "#modules/quotations/quotations.schema.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { commit, release, returnIssued } from "#modules/stock/stock.service.js"
@@ -21,18 +20,19 @@ import {
   RepairInvoiceError,
   WarrantyInvoiceError,
 } from "./invoices.errors.js"
-import { addMonths, contentProblems, paymentProblems, quantitiesByProduct, stockShortages, type StockNeed } from "./invoices.rules.js"
+import { addMonths, paymentProblems, quantitiesByProduct, stockShortages, type StockNeed } from "./invoices.rules.js"
 import { invoiceStockOnTransfers } from "#modules/stock-transfers/stock-transfers.service.js"
 import { releaseAllPicks, releasePicksBeyondLines, returnSoldUnits, sellPickedUnits } from "./invoices.serials.js"
 import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, UpdateInvoiceBody } from "./invoices.schema.js"
 
-// An invoice is made as a draft from a confirmed quotation (or, with INVOICES.CREATE_DIRECT, without one). The header
-// is the quotation's; the lines start as the quotation's and are priced like quotation lines (quotations.amounts.ts),
-// with the current product cost and VAT rate, so the invoice keeps its own prices next to the quotation's. A draft can
-// be edited; finalizing numbers it and commits its stock (sold, no longer available, still on the shelf until its
-// delivery note is issued); cancelling gives the stock back (finalized only) and gives the quotation back the status it
-// had. Nothing can be invoiced beyond the available stock. Finalizing a sales or warranty invoice also makes its draft
-// delivery note (modules/delivery-notes), whose issuing takes the goods out of the warehouse; cancelling cancels the note.
+// A sales invoice is made as a draft from a confirmed quotation (or, with INVOICES.CREATE_DIRECT, without one). The
+// header is the quotation's; the lines start as the quotation's and are priced like quotation lines
+// (quotations.amounts.ts), with the current product cost and VAT rate, so the invoice keeps its own prices next to the
+// quotation's. A draft can be edited; finalizing numbers it and commits its stock (sold, no longer available, still on
+// the shelf until its delivery note is issued); cancelling gives the stock back (finalized only) and gives the quotation
+// back the status it had. Nothing can be invoiced beyond the available stock. Finalizing also makes its draft delivery
+// note (modules/delivery-notes), whose issuing takes the goods out of the warehouse; cancelling cancels the note.
+// Imported old service and warranty invoices are listed and read here too, but never changed (isImported).
 //
 // Serial-tracked lines need a scanned unit for every unit before finalizing (invoices.serials.ts); finalizing sells
 // them and starts each line's warranty. A repair invoice (repairId) is an invoice too, but it moves no stock and its
@@ -94,7 +94,6 @@ const detailInclude = {
       id: true,
       quotationNumber: true,
       status: true,
-      serviceCharge: true,
       grandTotal: true,
       createdAt: true,
       items: {
@@ -181,9 +180,6 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
     if (quotation.status !== "paymentConfirmed" && quotation.status !== "creditConfirmed") {
       throw new QuotationNotConfirmedError(quotationId)
     }
-    assertRules(quotation.type, lines.length, data.serviceCharge, data.paymentMethod, data.paymentDetails)
-    // Checked again: the invoice the quotation refers to may have been cancelled since.
-    await assertReferencesFit({ oldInvoiceId: quotation.oldInvoiceId, oldSerialItemId: quotation.oldSerialItemId }, tx)
 
     const invoice = await tx.invoice.create({
       data: {
@@ -194,17 +190,9 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
         salesOrderId: quotation.salesOrderId,
         customerId: quotation.customerId,
         salesManagerId: quotation.salesManagerId,
-        type: quotation.type,
-        repairReceiveNoteId: quotation.repairReceiveNoteId,
-        troubleshootId: quotation.troubleshootId,
-        oldInvoiceId: quotation.oldInvoiceId,
-        oldInvoiceNumber: quotation.oldInvoiceNumber,
-        oldSerialItemId: quotation.oldSerialItemId,
-        oldSerialNumber: quotation.oldSerialNumber,
-        productModel: quotation.productModel,
         paymentTerms: quotation.paymentTerms,
         deliveryLocation: quotation.deliveryLocation,
-        ...pricing(quotation.type, data.serviceCharge, lines, settings.vatRate),
+        ...quotationTotals(lines),
         branchId: actor.branchId,
         createdBy: actor.id,
       },
@@ -230,7 +218,6 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
   await assertStock(lines)
 
   const { id } = await db.$transaction(async (tx) => {
-    await assertReferencesFit({ oldInvoiceId: data.oldInvoiceId, oldSerialItemId: data.oldSerialItemId }, tx)
     // Without a quotation, the invoice starts its own sales order, in its branch (modules/sales-orders).
     const order = await tx.salesOrder.create({
       data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
@@ -239,9 +226,8 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
       data: {
         ...data,
         salesOrderId: order.id,
-        ...(await referenceNumbers(data, tx)),
         draftNumber: await nextDocumentNumber(tx, "IN", actor.branchId, { draft: true }),
-        ...pricing(data.type, data.serviceCharge, lines, settings.vatRate),
+        ...quotationTotals(lines),
         branchId: actor.branchId,
         createdBy: actor.id,
       },
@@ -252,8 +238,7 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
   return getInvoice(id)
 }
 
-// Drafts only. Sending `items` replaces every line, with the current product cost and VAT rate; a service invoice's
-// totals are worked out again whenever its charge is sent.
+// Drafts only. Sending `items` replaces every line, with the current product cost and VAT rate.
 export async function updateInvoice(id: number, { items, ...data }: UpdateInvoiceBody, actor: Actor) {
   const { vatRate } = await getSettings()
   const lines = items && (await buildLines(items, vatRate))
@@ -264,20 +249,13 @@ export async function updateInvoice(id: number, { items, ...data }: UpdateInvoic
     await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
     const before = await tx.invoice.findUnique({
       where: { id },
-      select: { status: true, type: true, repairId: true, warrantyClaimId: true, serviceCharge: true, paymentMethod: true, paymentDetails: true },
+      select: { status: true, repairId: true, warrantyClaimId: true, paymentMethod: true, paymentDetails: true },
     })
     if (!before) throw new NotFoundError("Invoice", String(id))
     if (before.repairId !== null) throw new RepairInvoiceError(id)
     if (before.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
     if (before.status !== "draft") throw new InvoiceNotDraftError(id)
-    const serviceCharge = data.serviceCharge === undefined ? before.serviceCharge : data.serviceCharge
-    assertRules(
-      before.type,
-      lines ? lines.length : await tx.invoiceItem.count({ where: { invoiceId: id, isDeleted: false } }),
-      serviceCharge,
-      data.paymentMethod === undefined ? before.paymentMethod : data.paymentMethod,
-      data.paymentDetails === undefined ? before.paymentDetails : data.paymentDetails,
-    )
+    assertPayment(data.paymentMethod ?? before.paymentMethod, data.paymentDetails === undefined ? before.paymentDetails : data.paymentDetails)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (lines) {
@@ -285,11 +263,7 @@ export async function updateInvoice(id: number, { items, ...data }: UpdateInvoic
       await tx.invoiceItem.createMany({ data: lines.map((line) => ({ ...line, invoiceId: id, createdBy: actor.id })) })
       await releasePicksBeyondLines(tx, id, lines, actor)
     }
-    const repriced = lines !== undefined || data.serviceCharge !== undefined
-    await tx.invoice.update({
-      where: { id },
-      data: { ...data, ...(repriced && pricing(before.type, serviceCharge, lines ?? [], vatRate)), ...modified },
-    })
+    await tx.invoice.update({ where: { id }, data: { ...data, ...(lines && quotationTotals(lines)), ...modified } })
   })
   return getInvoice(id)
 }
@@ -297,8 +271,8 @@ export async function updateInvoice(id: number, { items, ...data }: UpdateInvoic
 /**
  * Gives a draft its invoice number and commits its stock (no longer available; it leaves the warehouse when the
  * delivery note is issued). Every serial-tracked line needs its units
- * scanned (409 SERIALS_MISSING); they are sold on it. Each line's warranty starts today. A sales or warranty invoice also
- * gets its draft delivery note (a service invoice has nothing to deliver).
+ * scanned (409 SERIALS_MISSING); they are sold on it. Each line's warranty starts today. It also gets its draft delivery
+ * note.
  */
 export async function finalizeInvoice(id: number, actor: Actor) {
   const settings = await getSettings()
@@ -308,7 +282,6 @@ export async function finalizeInvoice(id: number, actor: Actor) {
       where: { id },
       select: {
         status: true,
-        type: true,
         repairId: true,
         warrantyClaimId: true,
         branchId: true,
@@ -342,7 +315,7 @@ export async function finalizeInvoice(id: number, actor: Actor) {
     })
     // The delivery note is made by the finalizer, so it gets their branch (which may not be the invoice's). It's a draft
     // until issued, when it gets its final number (delivery-notes.service.ts).
-    if (invoice.type !== "service") await createDeliveryNote(tx, id, actor)
+    await createDeliveryNote(tx, id, actor)
   })
   return getInvoice(id)
 }
@@ -507,26 +480,8 @@ async function buildLines(items: QuotationItemInput[], vatRate: number) {
   })
 }
 
-/** The totals, and the service VAT rate: from the service charge on a service invoice, from the lines otherwise. */
-function pricing(type: SalesDocumentType, serviceCharge: Prisma.Decimal | null, lines: Parameters<typeof quotationTotals>[0], vatRate: number) {
-  if (type === "service" && serviceCharge) {
-    const taxRate = new Prisma.Decimal(vatRate)
-    return { ...serviceTotals(serviceCharge, taxRate), serviceTaxRate: taxRate }
-  }
-  return { ...quotationTotals(lines), serviceTaxRate: null }
-}
-
-function assertRules(
-  type: SalesDocumentType,
-  lineCount: number,
-  serviceCharge: Prisma.Decimal | null,
-  method: InvoicePaymentMethod | null,
-  details: string | null,
-) {
-  const problems = {
-    ...contentProblems(type, { lineCount, hasServiceCharge: serviceCharge !== null }),
-    ...paymentProblems(type, method, details),
-  }
+function assertPayment(method: InvoicePaymentMethod | null, details: string | null) {
+  const problems = paymentProblems("sales", method, details)
   if (Object.keys(problems).length > 0) throw new BadRequestError(Object.values(problems).join(". "), { fields: problems })
 }
 

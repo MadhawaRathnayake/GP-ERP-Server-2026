@@ -2,10 +2,10 @@ import type { Prisma } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError } from "#http/errors.js"
 
-// Service and warranty quotations (and their invoices) are about an item sold before: the invoice it was sold on and
-// the unit itself. Both are links (oldInvoiceId, oldSerialItemId) with the number copied next to them
-// (oldInvoiceNumber, oldSerialNumber), so a document still reads right on its own. Imported old-system quotations have
-// the numbers as text and no link, until the old data is imported.
+// After-sales documents (repair received notes, troubleshoots and their invoices) are about an item sold before: the
+// invoice it was sold on and the unit itself. Both are links (oldInvoiceId, oldSerialItemId) with the number copied next
+// to them (oldInvoiceNumber, oldSerialNumber), so a document still reads right on its own. Imported old-system invoices
+// have the numbers as text and no link.
 
 export interface ReferenceIds {
   oldInvoiceId?: number | null
@@ -43,9 +43,9 @@ export async function referenceNumbers(
 }
 
 export interface DocumentReferences extends Required<ReferenceIds> {
-  // Who must have bought it. Left out on a quotation or invoice: its customer is who is billed, which may be someone
-  // else than the buyer (an end user claiming warranty on a dealer's sale). A repair received note's customer is the
-  // buyer (someone else who brings it in is its requester).
+  // Who must have bought it. Left out when the customer may be someone else than the buyer (an end user claiming
+  // warranty on a dealer's sale). A repair received note's customer is the buyer (someone else who brings it in is its
+  // requester).
   buyerId?: string
 }
 

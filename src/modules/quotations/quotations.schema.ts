@@ -1,7 +1,6 @@
 import { z } from "zod"
 import { money } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
-import { contentProblems, fieldsNotAllowed, FIELDS_OF_TYPE } from "./quotations.types.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -50,12 +49,10 @@ export const quotationStatus = z
       "by the server on an active quotation nobody has dated or changed in 3 months; it reopens like cancelled",
   )
 
-export const quotationType = z
+// An invoice's type. Quotations are for sales only; invoices, delivery notes and sales orders show the type.
+export const invoiceType = z
   .enum(["sales", "service", "warranty"])
-  .describe(
-    `Which reference fields the quotation has: service → ${FIELDS_OF_TYPE.service.join(", ")}; warranty → ` +
-      `${FIELDS_OF_TYPE.warranty.join(", ")}; sales → none. The others must be null`,
-  )
+  .describe("sales; service = a repair invoice (or an imported old one); warranty = a warranty claim's invoice (or an imported old one)")
 
 export const paymentTerms = z.enum(["cashOnDelivery", "advancePayment"]).describe("How the customer pays; null = not set")
 
@@ -96,18 +93,8 @@ export const quotationSummary = z.object({
   salesManager: party,
   quotationDate: dateOnly,
   validUntil: dateOnly.nullable(),
-  type: quotationType,
-  repairReceiveNoteId: z.string().nullable(),
-  troubleshootId: z.string().nullable(),
-  oldInvoiceId: z.number().int().nullable().describe("Service and warranty: the invoice the item was sold on"),
-  oldInvoiceNumber: z.string().nullable().describe("Its number; old-system text without a link on imported quotations"),
-  oldSerialItemId: z.number().int().nullable().describe("Service and warranty: the unit it is about"),
-  oldSerialNumber: z.string().nullable().describe("Its serial; old-system text without a link on imported quotations"),
-  productModel: z.string().nullable(),
   paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().nullable(),
-  serviceCharge: money.nullable().describe("Service quotations only: the price, instead of product lines"),
-  serviceTaxRate: money.nullable().describe("Service quotations only: VAT percent from the settings when the charge was saved"),
   isPreOrdered: z.boolean(),
   status: quotationStatus,
   confirmedById: z.string().nullable().describe("Who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened"),
@@ -153,7 +140,6 @@ export const listQuotationsQuery = pageQuery.extend({
   customerId: customerId.optional(),
   salesManagerId: userId.optional(),
   status: quotationStatus.optional(),
-  type: quotationType.optional(),
   from: dateOnly.optional().describe("Quotation date on or after this day"),
   to: dateOnly.optional().describe("Quotation date on or before this day"),
   includeDeleted: z.stringbool().default(false).describe("Include deleted quotations"),
@@ -191,9 +177,8 @@ export const quotationItemInput = z
     }
   })
 
-// Ids from modules that aren't built yet (see quotations.types.ts), so any text for now.
-const referenceId = (what: string) => z.string().trim().min(1).max(100).nullable().describe(`${what} (module not built yet: not checked)`)
-// Links: the server copies the number (quotations.references.ts).
+// A link to an invoice or a unit sold before (repair received notes, troubleshoots): the server copies its number
+// (quotations.references.ts).
 export const referenceLink = (what: string) => z.number().int().positive().max(2147483647).nullable().describe(what)
 
 // Totals, status and the audit columns aren't here: zod drops them from a request.
@@ -204,20 +189,14 @@ const quotationFields = z.object({
   validUntil: dateOnly.nullable(),
   notes: z.string().trim().min(1).max(2000).nullable(),
   terms: z.string().trim().min(1).max(5000).nullable(),
-  type: quotationType,
-  repairReceiveNoteId: referenceId("Repair received note, service only"),
-  troubleshootId: referenceId("Troubleshoot, warranty only"),
-  oldInvoiceId: referenceLink("Id of the finalized invoice the item was sold on; service and warranty"),
-  oldSerialItemId: referenceLink("Id of the unit (GET /serial-items); service and warranty"),
-  productModel: z.string().trim().min(1).max(200).nullable().describe("Product model, typed by the user; warranty only"),
   paymentTerms: paymentTerms.nullable(),
-  deliveryLocation: z.string().trim().min(1).max(500).nullable().describe("Where to deliver, typed by the user; any type"),
-  serviceCharge: amount.nullable().describe("Required on a service quotation, null on the others"),
-  isPreOrdered: z.boolean().describe("Sales quotations only"),
+  deliveryLocation: z.string().trim().min(1).max(500).nullable().describe("Where to deliver, typed by the user"),
+  isPreOrdered: z.boolean(),
   items: z
     .array(quotationItemInput)
+    .min(1, "Add at least one product")
     .max(200)
-    .describe("In display order; at least one on sales and warranty, none on service. On update, replaces every line"),
+    .describe("In display order; on update, replaces every line"),
 })
 
 export const createQuotationBody = quotationFields
@@ -226,27 +205,9 @@ export const createQuotationBody = quotationFields
     validUntil: quotationFields.shape.validUntil.default(null),
     notes: quotationFields.shape.notes.default(null),
     terms: quotationFields.shape.terms.default(null),
-    type: quotationType.default("sales"),
-    repairReceiveNoteId: quotationFields.shape.repairReceiveNoteId.default(null),
-    troubleshootId: quotationFields.shape.troubleshootId.default(null),
-    oldInvoiceId: quotationFields.shape.oldInvoiceId.default(null),
-    oldSerialItemId: quotationFields.shape.oldSerialItemId.default(null),
-    productModel: quotationFields.shape.productModel.default(null),
     paymentTerms: quotationFields.shape.paymentTerms.default(null),
     deliveryLocation: quotationFields.shape.deliveryLocation.default(null),
-    serviceCharge: quotationFields.shape.serviceCharge.default(null),
     isPreOrdered: quotationFields.shape.isPreOrdered.default(false),
-    items: quotationFields.shape.items.default([]),
-  })
-  // An update is checked in the service, against the saved quotation.
-  .superRefine((body, ctx) => {
-    for (const field of fieldsNotAllowed(body.type, body)) {
-      ctx.addIssue({ code: "custom", path: [field], message: `Must be null for a ${body.type} quotation` })
-    }
-    const content = { lineCount: body.items.length, hasServiceCharge: body.serviceCharge !== null, isPreOrdered: body.isPreOrdered }
-    for (const [field, message] of Object.entries(contentProblems(body.type, content))) {
-      ctx.addIssue({ code: "custom", path: [field], message })
-    }
   })
 
 // From the fields without defaults (see the pitfall in AGENTS.md).

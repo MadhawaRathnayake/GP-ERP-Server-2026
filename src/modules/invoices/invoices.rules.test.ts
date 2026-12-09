@@ -1,23 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { addMonths, contentProblems, paymentProblems, quantitiesByProduct, stockShortages } from "./invoices.rules.js"
-
-describe("contentProblems", () => {
-  it("prices a service invoice by its charge alone", () => {
-    expect(contentProblems("service", { lineCount: 0, hasServiceCharge: true })).toEqual({})
-    expect(contentProblems("service", { lineCount: 1, hasServiceCharge: false })).toEqual({
-      items: "A service invoice has no product lines",
-      serviceCharge: "A service invoice needs a service charge",
-    })
-  })
-
-  it.each(["sales", "warranty"] as const)("prices a %s invoice by its lines", (type) => {
-    expect(contentProblems(type, { lineCount: 2, hasServiceCharge: false })).toEqual({})
-    expect(contentProblems(type, { lineCount: 0, hasServiceCharge: true })).toEqual({
-      items: "Add at least one product",
-      serviceCharge: "Only a service invoice has a service charge",
-    })
-  })
-})
+import { addMonths, paymentProblems, quantitiesByProduct, stockShortages } from "./invoices.rules.js"
 
 describe("paymentProblems", () => {
   it.each(["sales", "service"] as const)("needs a payment method on a %s invoice", (type) => {

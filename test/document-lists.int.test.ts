@@ -133,8 +133,14 @@ describe("quotations list", () =>
 describe("invoices list", () =>
   checks<Row & { invoiceNumber: string | null; draftNumber: string; status: string; customer: Party }>({
     path: "invoices",
-    expected: async () =>
-      (await db.invoice.count({ where: recent })) + (await db.invoice.count({ where: { ...older, status: "draft" } })),
+    // Repair and warranty claims' invoices have their own lists.
+    expected: async () => {
+      const sales = { repairId: null, warrantyClaimId: null }
+      return (
+        (await db.invoice.count({ where: { ...recent, ...sales } })) +
+        (await db.invoice.count({ where: { ...older, ...sales, status: "draft" } }))
+      )
+    },
     isOpen: (row) => row.status === "draft",
     numberOf: (row) => row.invoiceNumber ?? row.draftNumber,
     nameOf: (row) => row.customer.name,

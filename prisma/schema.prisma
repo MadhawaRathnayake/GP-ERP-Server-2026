@@ -611,7 +611,6 @@ model SerialItem {
   movements                   SerialItemMovement[]
   invoicePicks                InvoiceSerialItem[]
   transfers                   StockTransferSerialItem[]
-  quotations                  Quotation[]                @relation("QuotationOldSerialItem") // service and warranty quotations about it
   claimInvoices               Invoice[]                  @relation("InvoiceOldSerialItem") // service and warranty invoices about it
   repairReceivedNoteItems     RepairReceivedNoteItem[] // the times it was brought in for repair
   troubleshoots               Troubleshoot[] // the warranty claims for it as the faulty unit
@@ -887,8 +886,9 @@ enum PaymentTerms {
   advancePayment
 }
 
-// What a quotation or invoice is for. Each type has its own reference fields (null for the others), enforced by the
-// CHECK constraints "Quotation_type_fields_check" / "Invoice_type_fields_check" (hand-written SQL) and by the API:
+// What an invoice is for: a sale, a repair (service: a repair invoice, or an imported old one) or a warranty
+// replacement (warranty: a warranty claim's invoice, or an imported old one); "Invoice_sales_only_check". Each type has
+// its own reference fields (null for the others), enforced by the CHECK "Invoice_type_fields_check" (hand-written SQL):
 //   sales    → none
 //   service  → repairReceiveNoteId, oldInvoiceId / oldInvoiceNumber, oldSerialItemId / oldSerialNumber
 //   warranty → troubleshootId, oldInvoiceId / oldInvoiceNumber, oldSerialItemId / oldSerialNumber, productModel
@@ -900,10 +900,8 @@ enum SalesDocumentType {
 
 // Integer ids (high-volume table). The totals are the sums of the non-deleted lines, recalculated by the server
 // whenever the lines change; never accepted from clients. grandTotal = subtotal − discountTotal + taxTotal.
-// Was SaleQuotation until 20261105140000_quotation_types renamed it.
-// NOT BUILT YET: repairReceiveNoteId and troubleshootId point at modules that don't exist (repairs, troubleshoots).
-// They are plain optional text with no foreign key; when a module is built, change its column to that table's id type,
-// add the foreign key and check the id in the service. oldInvoiceId and oldSerialItemId are links (20261112150000_reference_links).
+// Was SaleQuotation until 20261105140000_quotation_types renamed it. A quotation is for a sale only: repairs and
+// warranty claims have their own documents (after-sales plan D7; 20261209120000_quotations_sales_only).
 model Quotation {
   id                  Int               @id @default(autoincrement())
   quotationNumber     String            @unique // QT26DEC01000001 (modules/numbers); old quotations GPQ-0000001
@@ -922,21 +920,9 @@ model Quotation {
   grandTotal          Decimal           @default(0) @db.Decimal(14, 2) // Σ line lineTotal
   notes               String? // internal, not printed
   terms               String? // printed on the quotation
-  type                SalesDocumentType @default(sales)
-  repairReceiveNoteId String? // service only. Repairs module not built yet: no foreign key
-  troubleshootId      String? // warranty only. Troubleshoot module not built yet: no foreign key
-  oldInvoiceId        Int? // service and warranty: the invoice the item was sold on
-  oldInvoice          Invoice?          @relation("QuotationOldInvoice", fields: [oldInvoiceId], references: [id], onDelete: Restrict)
-  oldInvoiceNumber    String? // its number, copied with the link; old-system text (no link) on imported quotations
-  oldSerialItemId     Int? // service and warranty: the unit it is about
-  oldSerialItem       SerialItem?       @relation("QuotationOldSerialItem", fields: [oldSerialItemId], references: [id], onDelete: Restrict)
-  oldSerialNumber     String? // its serial, copied with the link; old-system text (no link) on imported quotations
-  productModel        String? // warranty only: typed by the user
-  paymentTerms        PaymentTerms? // any type; null = not set
-  deliveryLocation    String? // any type; typed by the user
-  serviceCharge       Decimal?          @db.Decimal(14, 2) // service only: the price, instead of product lines
-  serviceTaxRate      Decimal?          @db.Decimal(5, 2) // service only: VAT percent from the settings when the charge was saved
-  isPreOrdered        Boolean           @default(false) // sales only
+  paymentTerms        PaymentTerms? // null = not set
+  deliveryLocation    String? // typed by the user
+  isPreOrdered        Boolean           @default(false)
   confirmedById       String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
   confirmedBy         User?             @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
   items               QuotationItem[]
@@ -955,8 +941,6 @@ model Quotation {
   @@index([salesManagerId])
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([quotationDate])
-  @@index([oldInvoiceId])
-  @@index([oldSerialItemId])
   @@index([confirmedById])
   @@index([quotationNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Quotation_quotationNumber_trgm_idx") // overview searches (`contains`)
   @@index([branchId])
@@ -1016,7 +1000,7 @@ enum InvoiceStatus {
   cancelledAfterFinalized // cancelled while finalized
 }
 
-// How the customer pays. Required on sales and service invoices, optional on warranty ones (checked by the API).
+// How the customer pays. Required on sales and repair invoices, optional on warranty ones (checked by the API).
 enum InvoicePaymentMethod {
   cash
   credit
@@ -1024,10 +1008,11 @@ enum InvoicePaymentMethod {
   bankTransfer
 }
 
-// Integer ids (high-volume table). Made from a quotation (quotationId) or, with INVOICES.CREATE_DIRECT, without one.
-// The header (customer, sales manager, type and its references, payment terms, delivery location) is copied from the
-// quotation; the lines and the service charge start as the quotation's and can be repriced. The totals work like
-// Quotation's: sums of the non-deleted lines, or the service charge plus VAT, always worked out by the server.
+// Integer ids (high-volume table). A sales invoice is made from a quotation (quotationId) or, with
+// INVOICES.CREATE_DIRECT, without one. The header (customer, sales manager, payment terms, delivery location) is copied
+// from the quotation; the lines start as the quotation's and can be repriced. The totals work like Quotation's: sums of
+// the non-deleted lines, plus the service charge and its VAT on a repair or warranty claim's invoice, always worked out
+// by the server. Hand-written SQL (20261209120000_quotations_sales_only): "Invoice_sales_only_check".
 // Hand-written SQL (20261106090000_invoices): the CHECKs "Invoice_type_fields_check", "Invoice_service_charge_check",
 // "Invoice_payment_details_check" and "Invoice_number_check", and the partial unique index
 // "Invoice_quotationId_live_key" (one invoice that isn't cancelled per quotation); "Invoice_salesOrderId_live_key"
@@ -1039,8 +1024,8 @@ enum InvoicePaymentMethod {
 // "Invoice_warrantyClaimId_live_key", "Invoice_warranty_claim_check". Hand-written SQL
 // (20261208090100_repair_invoices): "Invoice_repairId_live_key" (one invoice that isn't cancelled per repair),
 // "Invoice_sales_order_check" (a sales invoice has its order) and "Invoice_repair_check".
-// NOT BUILT YET: as on Quotation, repairReceiveNoteId (old text, on imported invoices) and troubleshootId are plain text
-// with no foreign key.
+// repairReceiveNoteId and troubleshootId are old-system numbers as text, on imported invoices only (no foreign key); step
+// 14 of the after-sales plan links them to the imported notes and claims.
 model Invoice {
   id                    Int                   @id @default(autoincrement())
   draftNumber           String                @unique // IN26DEC01000003-draft on create (modules/numbers); old 26NOV_GP01_3-draft
@@ -1059,13 +1044,13 @@ model Invoice {
   customer              Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
   salesManagerId        String
   salesManager          User                  @relation("InvoiceSalesManager", fields: [salesManagerId], references: [id], onDelete: Restrict)
-  type                  SalesDocumentType     @default(sales) // same types and rules as quotations (quotations.types.ts)
+  type                  SalesDocumentType     @default(sales)
   repairReceiveNoteId   String? // service only
   troubleshootId        String? // warranty only
-  oldInvoiceId          Int? // service and warranty, as on Quotation
+  oldInvoiceId          Int? // service and warranty: the invoice the item was sold on
   oldInvoice            Invoice?              @relation("InvoiceOldInvoice", fields: [oldInvoiceId], references: [id], onDelete: Restrict)
   oldInvoiceNumber      String?
-  oldSerialItemId       Int? // service and warranty, as on Quotation
+  oldSerialItemId       Int? // service and warranty: the unit it is about
   oldSerialItem         SerialItem?           @relation("InvoiceOldSerialItem", fields: [oldSerialItemId], references: [id], onDelete: Restrict)
   oldSerialNumber       String?
   productModel          String? // warranty only
@@ -1074,8 +1059,8 @@ model Invoice {
   paymentMethod         InvoicePaymentMethod?
   paymentDetails        String? // cheque number and bank, or the bank of a transfer; only with those methods
   dueDate               DateTime              @db.Date
-  serviceCharge         Decimal?              @db.Decimal(14, 2) // service only: the price, instead of product lines
-  serviceTaxRate        Decimal?              @db.Decimal(5, 2) // service only: VAT percent when the charge was saved
+  serviceCharge         Decimal?              @db.Decimal(14, 2) // a repair's charge or a warranty claim's fee; never on a sale
+  serviceTaxRate        Decimal?              @db.Decimal(5, 2) // VAT percent on the charge when it was saved
   subtotal              Decimal               @default(0) @db.Decimal(14, 2)
   discountTotal         Decimal               @default(0) @db.Decimal(14, 2)
   taxTotal              Decimal               @default(0) @db.Decimal(14, 2)
@@ -1098,7 +1083,6 @@ model Invoice {
   stockMovements        StockMovement[]
   stockTransferItems    StockTransferItem[] // transfer lines that move its committed stock
   laterInvoices         Invoice[]             @relation("InvoiceOldInvoice") // service and warranty invoices about it
-  laterQuotations       Quotation[]           @relation("QuotationOldInvoice")
   repairReceivedNotes   RepairReceivedNote[]  @relation("RepairReceivedNoteOldInvoice") // items brought in for repair that were sold on it
   troubleshoots         Troubleshoot[]        @relation("TroubleshootOldInvoice") // warranty claims for units sold on it
   // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its

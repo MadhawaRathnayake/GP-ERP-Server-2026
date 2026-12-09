@@ -33,7 +33,7 @@ export function lineAmounts({ quantity, unitPrice, discountType, discountValue, 
   return { subtotal, discountAmount, taxAmount, lineTotal: subtotal.sub(discountAmount).add(taxAmount) }
 }
 
-/** A service quotation's totals: it has no lines, only the service charge, with VAT on it. */
+/** A charge's totals with VAT on it: a repair's service charge or a warranty claim's fee (and old imported service invoices). */
 export function serviceTotals(serviceCharge: Prisma.Decimal, taxRate: Prisma.Decimal) {
   const taxTotal = roundMoney(serviceCharge.mul(taxRate).div(100))
   return { subtotal: serviceCharge, discountTotal: ZERO, taxTotal, grandTotal: serviceCharge.add(taxTotal) }

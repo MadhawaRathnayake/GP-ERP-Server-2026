@@ -1,4 +1,4 @@
-import { Prisma, type QuotationStatus, type SalesDocumentType } from "#generated/prisma/client.js"
+import { Prisma, type QuotationStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
@@ -7,11 +7,9 @@ import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
-import { lineAmounts, quotationTotals, roundMoney, serviceTotals } from "./quotations.amounts.js"
+import { lineAmounts, quotationTotals, roundMoney } from "./quotations.amounts.js"
 import { QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
 import { permissionsForChange } from "./quotations.permissions.js"
-import { assertReferencesFit, referenceNumbers } from "./quotations.references.js"
-import { contentProblems, fieldsNotAllowed, FIELDS_OF_TYPE, type QuotationContent } from "./quotations.types.js"
 import { searchWords, type CreateQuotationBody, type ListQuotationsQuery, type QuotationItemInput, type UpdateQuotationBody } from "./quotations.schema.js"
 
 // A quotation and its lines are saved together. The server works out every amount from the lines (quotations.amounts.ts)
@@ -58,7 +56,7 @@ export type QuotationDetail = Prisma.QuotationGetPayload<{ include: typeof detai
 // Quotations that still need someone: not yet invoiced or cancelled. `since` keeps them in a list however old they are.
 const openQuotationStatuses: QuotationStatus[] = ["active", "creditConfirmed", "paymentConfirmed"]
 
-export function listQuotations({ q, since, customerId, salesManagerId, status, type, from, to, includeDeleted, ...page }: ListQuotationsQuery) {
+export function listQuotations({ q, since, customerId, salesManagerId, status, from, to, includeDeleted, ...page }: ListQuotationsQuery) {
   const where: Prisma.QuotationWhereInput = {
     AND: [
       // Every word must match one of these.
@@ -71,7 +69,6 @@ export function listQuotations({ q, since, customerId, salesManagerId, status, t
     ...(customerId && { customerId }),
     ...(salesManagerId && { salesManagerId }),
     ...(status && { status }),
-    ...(type && { type }),
     ...((from || to) && { quotationDate: { ...(from && { gte: from }), ...(to && { lte: to }) } }),
     ...(!includeDeleted && { isDeleted: false }),
   }
@@ -108,7 +105,6 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
   const lines = await buildLines(items, vatRate)
 
   const { id } = await db.$transaction(async (tx) => {
-    await assertReferencesFit({ oldInvoiceId: data.oldInvoiceId, oldSerialItemId: data.oldSerialItemId }, tx)
     // A quotation starts a sales order, in its branch; its invoices join that order (modules/sales-orders).
     const order = await tx.salesOrder.create({
       data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
@@ -118,9 +114,8 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
         ...data,
         quotationNumber: await nextDocumentNumber(tx, "QT", actor.branchId),
         salesOrderId: order.id,
-        ...(await referenceNumbers(data, tx)),
         quotationDate,
-        ...pricing(data.type, data.serviceCharge, lines, vatRate),
+        ...quotationTotals(lines),
         branchId: actor.branchId,
         createdBy: actor.id,
       },
@@ -131,8 +126,7 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
   return getQuotation(id)
 }
 
-// Sending `items` replaces every line and recalculates the totals, with the current product cost and VAT rate. A service
-// quotation's totals are recalculated, with the current VAT rate, whenever its type, charge or lines are sent.
+// Sending `items` replaces every line and recalculates the totals, with the current product cost and VAT rate.
 // The customer and sales manager are checked only when they change, so an edit form can send them back unchanged after
 // the customer was deleted or the manager removed from the dropdown.
 // Each change needs its own permission (quotations.permissions.ts), checked against `permissions`, the actor's.
@@ -159,14 +153,6 @@ export async function updateQuotation(
         salesManagerId: true,
         quotationDate: true,
         validUntil: true,
-        type: true,
-        repairReceiveNoteId: true,
-        troubleshootId: true,
-        oldInvoiceId: true,
-        oldSerialItemId: true,
-        productModel: true,
-        serviceCharge: true,
-        isPreOrdered: true,
       },
     })
     if (!before) throw new NotFoundError("Quotation", String(id))
@@ -182,33 +168,6 @@ export async function updateQuotation(
     assertValidUntil(data.quotationDate ?? before.quotationDate, data.validUntil === undefined ? before.validUntil : data.validUntil)
     if (data.customerId && data.customerId !== before.customerId) await assertActiveCustomer(data.customerId)
     if (data.salesManagerId && data.salesManagerId !== before.salesManagerId) await assertSalesManager(data.salesManagerId)
-    // Against the saved values: changing the type means sending null for the fields the new type can't have.
-    assertTypeFields(data.type ?? before.type, { ...before, ...data })
-    // The links must fit each other; checked again whenever one of them changes.
-    const links = {
-      oldInvoiceId: data.oldInvoiceId === undefined ? before.oldInvoiceId : data.oldInvoiceId,
-      oldSerialItemId: data.oldSerialItemId === undefined ? before.oldSerialItemId : data.oldSerialItemId,
-    }
-    if (links.oldInvoiceId !== before.oldInvoiceId || links.oldSerialItemId !== before.oldSerialItemId) await assertReferencesFit(links, tx)
-    const type = data.type ?? before.type
-    const serviceCharge = data.serviceCharge === undefined ? before.serviceCharge : data.serviceCharge
-    assertContent(type, {
-      lineCount: lines ? lines.length : await tx.quotationItem.count({ where: { quotationId: id, isDeleted: false } }),
-      hasServiceCharge: serviceCharge !== null,
-      isPreOrdered: data.isPreOrdered ?? before.isPreOrdered,
-    })
-    const repriced = lines !== undefined || data.type !== undefined || data.serviceCharge !== undefined
-    // A link's number is copied when the link changes; an unchanged one keeps its number (imported old-system text
-    // stays), and a type that can't have it clears it.
-    const references = await referenceNumbers(
-      {
-        oldInvoiceId: data.oldInvoiceId === before.oldInvoiceId ? undefined : data.oldInvoiceId,
-        oldSerialItemId: data.oldSerialItemId === before.oldSerialItemId ? undefined : data.oldSerialItemId,
-      },
-      tx,
-    )
-    if (!FIELDS_OF_TYPE[type].includes("oldInvoiceId")) references.oldInvoiceNumber = null
-    if (!FIELDS_OF_TYPE[type].includes("oldSerialItemId")) references.oldSerialNumber = null
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (lines) {
@@ -219,9 +178,8 @@ export async function updateQuotation(
       where: { id },
       data: {
         ...data,
-        ...references,
         status,
-        ...(repriced && pricing(type, serviceCharge, lines ?? [], vatRate)),
+        ...(lines && quotationTotals(lines)),
         ...confirmedBy(before.status, after.status, actor),
         ...modified,
       },
@@ -305,30 +263,6 @@ async function buildLines(items: QuotationItemInput[], vatRate: number) {
       ...amounts,
     }
   })
-}
-
-/** The totals, and the service VAT rate: from the service charge on a service quotation, from the lines otherwise. */
-function pricing(
-  type: SalesDocumentType,
-  serviceCharge: Prisma.Decimal | null,
-  lines: Parameters<typeof quotationTotals>[0],
-  vatRate: number,
-) {
-  if (type === "service" && serviceCharge) {
-    const taxRate = new Prisma.Decimal(vatRate)
-    return { ...serviceTotals(serviceCharge, taxRate), serviceTaxRate: taxRate }
-  }
-  return { ...quotationTotals(lines), serviceTaxRate: null }
-}
-
-function assertContent(type: SalesDocumentType, content: QuotationContent) {
-  const problems = contentProblems(type, content)
-  if (Object.keys(problems).length > 0) throw new BadRequestError(Object.values(problems).join(". "), { fields: problems })
-}
-
-function assertTypeFields(type: SalesDocumentType, values: Parameters<typeof fieldsNotAllowed>[1]) {
-  const fields = fieldsNotAllowed(type, values)
-  if (fields.length > 0) throw new BadRequestError(`A ${type} quotation can't have ${fields.join(", ")}`, { fields })
 }
 
 function assertValidUntil(quotationDate: Date, validUntil: Date | null | undefined) {

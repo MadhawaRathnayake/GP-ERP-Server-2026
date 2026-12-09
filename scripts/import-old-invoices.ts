@@ -8,8 +8,10 @@
 // It only adds rows to Invoice and InvoiceItem (and fills the customers' invoice figures), and stops if Invoice already
 // has rows. docs/plans/serial-numbers.md §8.2 rule 6:
 // - Every old invoice comes, in date order (ids follow the dates). Finalized and cancelled ones are marked isImported:
-//   read only, never cancelled here, no stock moved and no delivery note (the old system did all that). An old draft
-//   that wasn't cancelled stays a draft (isImported false), to be finished here.
+//   read only, never cancelled here, no stock moved and no delivery note (the old system did all that). An old sales
+//   draft that wasn't cancelled stays a draft (isImported false), to be finished here. An open service or warranty
+//   draft is left out (reported): the sales invoice screens finish sales only ("Invoice_sales_only_check"); its repair
+//   or claim is redone in After sales.
 // - Numbers are kept: GP-123, GPDI-5, 26APR_GP01_27 (a draft keeps its number as draftNumber). New invoices are
 //   numbered IN26DEC01000001 (modules/numbers), a shape no old number has.
 // - VAT 18% from 2024-01-08 (when the old system started charging it), 0 before. An "LKR" discount is worked out as the
@@ -215,6 +217,11 @@ for (const old of oldInvoices) {
   const isFinal = status === "finalized" || status === "cancelledAfterFinalized"
   const date = oldDate(old.date)
   const type: SalesDocumentType = old.invoiceType === "Warranty" ? "warranty" : old.invoiceType === "Service" ? "service" : "sales"
+  if (status === "draft" && type !== "sales") {
+    issues.push(`an open ${type} draft: only a sales draft can be finished here`)
+    report.push({ invoiceNumber: number, imported: "no", status: "", grandTotal: "", issues: issues.join("; ") })
+    continue
+  }
   const taxRate = date >= VAT_FROM ? VAT_RATE : NO_VAT
 
   // A quotation has at most one invoice that isn't cancelled.

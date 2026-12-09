@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, keepUserDropdown, mainBranchId, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepUserDropdown, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 import { getSettings } from "#modules/settings/settings.service.js"
 import { autoCancelOldQuotations } from "./quotations.expiry.js"
 
@@ -50,15 +50,14 @@ beforeAll(async () => {
 
 // Quotations first: their sales manager is a test user, and a user with quotations can't be removed.
 afterAll(async () => {
-  // Every quotation (and the invoice a test unit was sold on) has a sales order (Restrict): collect them first, remove
-  // them after their documents.
+  // Every quotation (and its invoice) has a sales order (Restrict): collect them first, remove them after their
+  // documents.
   const orders = await db.salesOrder.findMany({
     where: { OR: [{ quotation: { customerId } }, { invoices: { some: { customer: { code: { startsWith: `TEST-${stamp}` } } } } }] },
     select: { id: true },
   })
   await db.quotationItem.deleteMany({ where: { quotation: { customerId } } })
   await db.quotation.deleteMany({ where: { customerId } })
-  await db.serialItem.deleteMany({ where: { serialNumber: { startsWith: `TEST-Q-${stamp}` } } })
   await db.invoice.deleteMany({ where: { customer: { code: { startsWith: `TEST-${stamp}` } } } })
   await db.salesOrder.deleteMany({ where: { id: { in: orders.map((order) => order.id) } } })
   await restoreSalesManagers()
@@ -230,72 +229,31 @@ describe("quotations", () => {
     expect(restored.json()).toMatchObject({ isDeleted: false, items: [expect.objectContaining({ quantity: 2 })] })
   })
 
-  it("prices a service quotation by its charge, and turns it into a sales quotation with lines", async () => {
-    // The unit is a link: the server copies its serial. It must have been sold (here to a dealer, the buyer: the
-    // quotation's customer, who is billed, may be someone else); an unknown one, or one never sold, is refused.
-    const branchId = await mainBranchId()
-    const buyerId = (await db.customer.create({ data: { code: `TEST-${stamp}-BUYER`, type: "B2B", name: `Dealer ${stamp}`, country: "LKA" } })).id
-    const soldInvoice = async (suffix: string) =>
-      db.invoice.create({
-        data: {
-          draftNumber: `TEST-Q-${stamp}${suffix}-draft`,
-          invoiceNumber: `TEST-Q-${stamp}${suffix}`,
-          status: "finalized",
-          salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-Q-SO-${stamp}${suffix}`, branchId } })).id,
-          customerId: buyerId,
-          salesManagerId: user.id,
-          dueDate: new Date(),
-          branchId,
-        },
-      })
-    const sold = await soldInvoice("")
-    const unit = await db.serialItem.create({ data: { productId, serialNumber: `TEST-Q-${stamp}`, status: "sold", invoiceId: sold.id } })
-    const inStock = await db.serialItem.create({ data: { productId, serialNumber: `TEST-Q-${stamp}-STOCK` } })
-    const references = { repairReceiveNoteId: "RRN-1", oldSerialItemId: unit.id }
-    expect((await create(user, { customerId, type: "service", repairReceiveNoteId: "RRN-1", oldSerialItemId: 2147483647, serviceCharge: 5000 })).statusCode).toBe(400)
-    expect((await create(user, { customerId, type: "service", oldSerialItemId: inStock.id, serviceCharge: 5000 })).statusCode).toBe(400)
-    // A unit on another invoice than the one linked is refused; the billed customer may differ from the buyer.
-    const other = await soldInvoice("-2")
-    expect((await create(user, { customerId, type: "service", oldInvoiceId: other.id, oldSerialItemId: unit.id, serviceCharge: 5000 })).statusCode).toBe(400)
+  it("is for a sale only: service and warranty fields are not taken", async () => {
     const delivery = { paymentTerms: "advancePayment", deliveryLocation: "Colombo warehouse" }
-    const withLines = await create(user, { customerId, type: "service", serviceCharge: 5000, items: [{ productId, quantity: 1 }] })
-    expect(withLines.statusCode).toBe(400)
+    // A service quotation used to have a charge and no lines: now it has no lines, so it is refused.
+    expect((await create(user, { customerId, type: "service", serviceCharge: 5000 })).statusCode).toBe(400)
 
-    const created = await create(user, { customerId, type: "service", ...references, ...delivery, serviceCharge: 5000 })
-    expect(created.statusCode).toBe(201)
-    expect(created.json()).toMatchObject({
-      type: "service",
-      ...references,
-      oldSerialNumber: `TEST-Q-${stamp}`,
-      oldInvoiceId: null,
-      oldInvoiceNumber: null,
+    const created = await create(user, {
+      customerId,
       ...delivery,
-      troubleshootId: null,
-      productModel: null,
-    })
-    expect(created.json()).toMatchObject({
+      type: "warranty",
+      productModel: "Model X",
+      oldSerialItemId: 1,
       serviceCharge: 5000,
-      serviceTaxRate: vatRate,
-      subtotal: 5000,
-      discountTotal: 0,
-      taxTotal: round2((5000 * vatRate) / 100),
-      grandTotal: round2(5000 + (5000 * vatRate) / 100),
-      isPreOrdered: false,
-      items: [],
+      items: [{ productId, quantity: 1 }],
     })
+    expect(created.statusCode).toBe(201)
+    expect(created.json()).toMatchObject({ ...delivery, subtotal: 1000, items: [expect.objectContaining({ quantity: 1 })] })
+    for (const field of ["type", "productModel", "oldSerialItemId", "serviceCharge", "serviceTaxRate"]) {
+      expect(created.json()).not.toHaveProperty(field)
+    }
     expect(created.json().quotationNumber).toMatch(/^QT\d{2}[A-Z]{3}01\d{6}$/)
-
-    const id = created.json().id
-    const nulls = { repairReceiveNoteId: null, oldInvoiceId: null, oldSerialItemId: null }
-    expect((await patch(user, id, { type: "sales", ...nulls })).statusCode).toBe(400) // still has a charge, no lines
-    const sales = await patch(user, id, { type: "sales", ...nulls, serviceCharge: null, items: [{ productId, quantity: 1 }] })
-    expect(sales.json()).toMatchObject({ type: "sales", ...nulls, oldSerialNumber: null, serviceCharge: null, serviceTaxRate: null, subtotal: 1000 })
   })
 
-  it("only lets a sales quotation be a pre-order", async () => {
-    const items = [{ productId, quantity: 1 }]
-    expect((await create(user, { customerId, isPreOrdered: true, items })).json().isPreOrdered).toBe(true)
-    expect((await create(user, { customerId, type: "warranty", isPreOrdered: true, items })).statusCode).toBe(400)
+  it("can be a pre-order", async () => {
+    const res = await create(user, { customerId, isPreOrdered: true, items: [{ productId, quantity: 1 }] })
+    expect(res.json().isPreOrdered).toBe(true)
   })
 
   it("puts a serial-tracked product on one line, as its invoice needs it", async () => {

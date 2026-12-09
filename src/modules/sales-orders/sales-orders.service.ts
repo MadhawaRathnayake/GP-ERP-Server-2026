@@ -84,14 +84,16 @@ function documentsOf<Q extends SummaryRow["quotation"], I extends SummaryRow["in
 
 function toSummary(order: SummaryRow) {
   const { quotation, invoice, liveInvoice, leading, deliveryNote } = documentsOf(order)
-  const lifecycle = { type: leading.type, quotation, invoices: order.invoices }
+  // Quotations are for sales only; an imported old order's invoice may be a service or warranty one.
+  const type = invoice?.type ?? "sales"
+  const lifecycle = { type, quotation, invoices: order.invoices }
   const stage = salesStage(lifecycle)
   return {
     id: order.id,
     orderNumber: order.orderNumber,
     createdAt: order.createdAt,
     branchId: order.branchId,
-    type: leading.type,
+    type,
     customer: leading.customer,
     quotation,
     invoice: invoice && { ...invoice, number: invoice.invoiceNumber ?? invoice.draftNumber },
@@ -120,6 +122,6 @@ function toDetail(order: DetailRow) {
     },
     lines: leading.items.map((item) => ({ ...item, sku: item.product.sku })),
     linesFrom: leading === order.quotation ? ("quotation" as const) : ("invoice" as const),
-    totals: leading,
+    totals: { ...leading, serviceCharge: "serviceCharge" in leading ? leading.serviceCharge : null },
   }
 }

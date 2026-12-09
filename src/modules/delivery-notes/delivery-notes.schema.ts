@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { pageQuery, pageResult } from "#http/pagination.js"
-import { dateOnly, documentListLimit, onlySearchesAbove100, quotationType, searchText } from "#modules/quotations/quotations.schema.js"
+import { dateOnly, documentListLimit, onlySearchesAbove100, invoiceType, searchText } from "#modules/quotations/quotations.schema.js"
 import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 
 const userId = z.string().regex(/^USER\d{5,}$/, "Must be a user id like USER00001")
@@ -18,7 +18,7 @@ const party = z.object({ id: z.string(), name: z.string() })
 const invoiceRef = z.object({
   id: z.number().int(),
   invoiceNumber: z.string().nullable(),
-  type: quotationType,
+  type: invoiceType,
   warrantyClaimId: z
     .number()
     .int()

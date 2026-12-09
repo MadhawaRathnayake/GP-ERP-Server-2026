@@ -1,27 +1,21 @@
 // `npm run import:old-quotations -- <dir> [--dry-run | --apply]`
 // One-off move of the old system's quotations, after `import:old-data` has moved products, customers and suppliers.
-// <dir> holds `bsondump` output (one document per line) of the old collections quotations, invoices, users,
-// repairreceivednotes and troubleshootings. An optional user-map.json there maps old emails to users' emails here, for old
-// accounts whose name and email both changed: { "accounts-5@gundapower.com": "system@gundapower.com" }.
+// <dir> holds `bsondump` output (one document per line) of the old collections quotations, invoices and users. An
+// optional user-map.json there maps old emails to users' emails here, for old accounts whose name and email both
+// changed: { "accounts-5@gundapower.com": "system@gundapower.com" }.
 //   no flag    converts everything (reading this database only), writes report-quotations.csv to <dir>
 //   --dry-run  also writes the quotations inside a transaction, then rolls it back
 //   --apply    the same, and commits
-// It only adds rows to Quotation and QuotationItem, and stops if Quotation already has rows. Every old quotation is
-// imported and none is deleted: the old system's "deleted" meant invoiced or hidden after 3 months, so the status comes
-// from its invoice and flags instead. Users are matched by email, then name, then first name (old "Damith" → "Damith
+// It only adds rows to Quotation and QuotationItem, and stops if Quotation already has rows. Every old sales quotation is
+// imported, deleted or not: the old system's "deleted" meant invoiced or hidden after 3 months, so the status comes from
+// its invoice and flags instead. Service and warranty quotations are left out (reported): a quotation here is for a sale
+// only (after-sales plan D7); their invoices are still imported, with the old quotation number in their notes. Users are matched by email, then name, then first name (old "Damith" → "Damith
 // Hemantha"); the creator becomes the sales manager (the old salesManager was always empty).
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { Prisma, type DiscountType, type QuotationStatus, type SalesDocumentType } from "#generated/prisma/client.js"
+import { Prisma, type DiscountType, type QuotationStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import {
-  lineAmounts,
-  quotationTotals,
-  roundMoney,
-  serviceTotals,
-  type LineAmounts,
-  type LinePricing,
-} from "#modules/quotations/quotations.amounts.js"
+import { lineAmounts, quotationTotals, roundMoney, type LineAmounts, type LinePricing } from "#modules/quotations/quotations.amounts.js"
 
 const args = process.argv.slice(2)
 const dir = args.find((a) => !a.startsWith("--"))
@@ -44,12 +38,6 @@ type OldQuotation = {
   customerCode: string
   date: OldDate
   quoteType?: "Sales" | "Warranty" | "Service"
-  troubleshootingRef?: OldId
-  rrnRef?: OldId
-  serviceCharge?: OldNumber | null
-  oldSN?: string | null
-  oldInvoiceNum?: string | null
-  modelType?: string | null
   paymentTerms?: string
   deliverTo?: string
   uploader: OldId
@@ -133,8 +121,6 @@ const invoicesByQuotation = new Map<string, OldInvoice[]>()
 for (const invoice of lines<OldInvoice>("invoices.json")) {
   if (invoice.quotationNumber) invoicesByQuotation.set(invoice.quotationNumber, [...(invoicesByQuotation.get(invoice.quotationNumber) ?? []), invoice])
 }
-const repairNoteNumbers = new Map(lines<{ _id: OldId; rrnNumber?: string }>("repairreceivednotes.json").map((r) => [r._id.$oid, text(r.rrnNumber)]))
-const troubleshootNumbers = new Map(lines<{ _id: OldId; trsfNumber?: string }>("troubleshootings.json").map((t) => [t._id.$oid, text(t.trsfNumber)]))
 
 // ─── Convert ────────────────────────────────────────────────────────────────
 
@@ -156,6 +142,13 @@ const converted: Converted[] = []
 for (const q of oldQuotations) {
   const issues: string[] = []
   const notes: string[] = []
+  const notImported = (reason: string) =>
+    report.push({ quotationNumber: q.quotationNumber, imported: "no", status: "", grandTotal: "", oldTotal: "", issues: reason })
+
+  if (q.quoteType === "Service" || q.quoteType === "Warranty") {
+    notImported(`a ${q.quoteType.toLowerCase()} quotation: quotations are for sales only`)
+    continue
+  }
 
   let customerId = customerByCode.get(q.customerCode.trim())
   if (!customerId) {
@@ -168,14 +161,7 @@ for (const q of oldQuotations) {
   const salesManagerId = userIds.get(q.uploader.$oid)
   if (!customerId || !salesManagerId) {
     if (!salesManagerId) countUnmapped(q.uploader)
-    report.push({
-      quotationNumber: q.quotationNumber,
-      imported: "no",
-      status: "",
-      grandTotal: "",
-      oldTotal: "",
-      issues: !customerId ? `no customer with code or phone "${q.customerCode}"` : `creator ${oldUserNames.get(q.uploader.$oid)} isn't a user here`,
-    })
+    notImported(!customerId ? `no customer with code or phone "${q.customerCode}"` : `creator ${oldUserNames.get(q.uploader.$oid)} isn't a user here`)
     continue
   }
 
@@ -197,57 +183,39 @@ for (const q of oldQuotations) {
   const confirmedById = confirmer ? (userIds.get(confirmer.$oid) ?? null) : null
   if (confirmer && !confirmedById) countUnmapped(confirmer)
 
-  const type: SalesDocumentType = q.quoteType === "Warranty" ? "warranty" : q.quoteType === "Service" ? "service" : "sales"
-  if (type === "service") {
-    if (text(q.modelType)) notes.push(`Model: ${q.modelType!.trim()}`)
-    if (q.quotationProducts.length) {
-      notes.push(`Items received for service: ${q.quotationProducts.map((l) => `${l.sku} × ${num(l.quantity)}`).join(", ")}`)
-    }
-  }
-
-  // Lines (none on a service quotation: its price is the service charge).
   const items: Line[] = []
-  if (type !== "service") {
-    for (const [index, line] of q.quotationProducts.entries()) {
-      const product = productBySku.get(line.sku.trim().toUpperCase())
-      if (!product) {
-        issues.push(`line ${index + 1}: SKU ${line.sku} not found, left out`)
-        continue
-      }
-      const rawQuantity = num(line.quantity) ?? 0
-      const quantity = Math.max(1, Math.round(rawQuantity))
-      if (quantity !== rawQuantity) {
-        notes.push(`Line ${items.length + 1} (${line.sku}): quantity was ${rawQuantity} in the old system`)
-        issues.push(`line ${index + 1}: quantity ${rawQuantity} → ${quantity}`)
-      }
-      const discount = num(line.discount) ?? 0
-      const discountType: DiscountType = !discount ? "none" : line.discountType === "LKR" ? "fixed" : "percentage"
-      const pricing = {
-        quantity,
-        unitPrice: decimal(num(line.specialPrice) ?? num(line.price) ?? 0),
-        discountType,
-        discountValue: discountType === "none" ? new Prisma.Decimal(0) : decimal(discount),
-        taxRate: VAT_RATE,
-      }
-      items.push({ lineNo: items.length + 1, productId: product.id, description: product.title, unitCost: product.cost, ...pricing, ...lineAmounts(pricing) })
+  for (const [index, line] of q.quotationProducts.entries()) {
+    const product = productBySku.get(line.sku.trim().toUpperCase())
+    if (!product) {
+      issues.push(`line ${index + 1}: SKU ${line.sku} not found, left out`)
+      continue
     }
+    const rawQuantity = num(line.quantity) ?? 0
+    const quantity = Math.max(1, Math.round(rawQuantity))
+    if (quantity !== rawQuantity) {
+      notes.push(`Line ${items.length + 1} (${line.sku}): quantity was ${rawQuantity} in the old system`)
+      issues.push(`line ${index + 1}: quantity ${rawQuantity} → ${quantity}`)
+    }
+    const discount = num(line.discount) ?? 0
+    const discountType: DiscountType = !discount ? "none" : line.discountType === "LKR" ? "fixed" : "percentage"
+    const pricing = {
+      quantity,
+      unitPrice: decimal(num(line.specialPrice) ?? num(line.price) ?? 0),
+      discountType,
+      discountValue: discountType === "none" ? new Prisma.Decimal(0) : decimal(discount),
+      taxRate: VAT_RATE,
+    }
+    items.push({ lineNo: items.length + 1, productId: product.id, description: product.title, unitCost: product.cost, ...pricing, ...lineAmounts(pricing) })
   }
-
-  const serviceCharge = type === "service" ? decimal(num(q.serviceCharge) ?? 0) : null
-  const totals = serviceCharge
-    ? { ...serviceTotals(serviceCharge, VAT_RATE), serviceTaxRate: VAT_RATE }
-    : { ...quotationTotals(items), serviceTaxRate: null }
+  const totals = quotationTotals(items)
 
   // The old PDF: special price if set, discount per line (LKR = whole line), 18% VAT on the total.
-  const oldNet =
-    type === "service"
-      ? (num(q.serviceCharge) ?? 0)
-      : q.quotationProducts.reduce((sum, l) => {
-          const unit = num(l.specialPrice) ?? num(l.price) ?? 0
-          const qty = num(l.quantity) ?? 0
-          const off = l.discountType === "LKR" ? (num(l.discount) ?? 0) : (unit * qty * (num(l.discount) ?? 0)) / 100
-          return sum + unit * qty - off
-        }, 0)
+  const oldNet = q.quotationProducts.reduce((sum, l) => {
+    const unit = num(l.specialPrice) ?? num(l.price) ?? 0
+    const qty = num(l.quantity) ?? 0
+    const off = l.discountType === "LKR" ? (num(l.discount) ?? 0) : (unit * qty * (num(l.discount) ?? 0)) / 100
+    return sum + unit * qty - off
+  }, 0)
   const oldTotal = Math.round(oldNet * 1.18 * 100) / 100
   if (Math.abs(totals.grandTotal.toNumber() - oldTotal) > 1) issues.push(`total differs from the old PDF by more than 1: old ${oldTotal}`)
 
@@ -263,16 +231,9 @@ for (const q of oldQuotations) {
       status,
       ...totals,
       notes: notes.join("\n") || null,
-      type,
-      repairReceiveNoteId: type === "service" && q.rrnRef ? (repairNoteNumbers.get(q.rrnRef.$oid) ?? q.rrnRef.$oid) : null,
-      troubleshootId: type === "warranty" && q.troubleshootingRef ? (troubleshootNumbers.get(q.troubleshootingRef.$oid) ?? q.troubleshootingRef.$oid) : null,
-      // Old-system numbers as text, with no link (oldInvoiceId, oldSerialItemId) until the old invoices and serials are imported.
-      oldInvoiceNumber: type !== "sales" ? text(q.oldInvoiceNum) : null,
-      oldSerialNumber: type !== "sales" ? text(q.oldSN) : null,
-      productModel: type === "warranty" ? text(q.modelType) : null,
       paymentTerms: q.paymentTerms?.trim() === "On Delivery" ? "cashOnDelivery" : null,
       deliveryLocation: text(q.deliverTo),
-      isPreOrdered: type === "sales" && q.preOrder === true,
+      isPreOrdered: q.preOrder === true,
       confirmedById,
       branchId: mainBranchId,
       createdBy: salesManagerId,
@@ -293,7 +254,6 @@ const tally = <T>(rows: T[], pick: (r: T) => unknown) =>
 console.log("Old users matched:", Object.fromEntries([...userIds].filter(([, id]) => id).map(([old, id]) => [oldUserNames.get(old), id])))
 console.log(`Quotations: ${converted.length} of ${oldQuotations.length}, lines: ${converted.reduce((n, c) => n + c.items.length, 0)}`)
 console.log("  status:", tally(converted, (c) => c.quotation.status))
-console.log("  type:", tally(converted, (c) => c.quotation.type))
 console.log("  confirmed with a confirmer:", converted.filter((c) => c.quotation.confirmedById).length)
 console.log("  not imported:", report.filter((r) => r.imported === "no").map((r) => `${r.quotationNumber}: ${r.issues}`))
 console.log("  with issues:", report.filter((r) => r.imported === "yes" && r.issues).length)
@@ -323,8 +283,8 @@ if (mode !== "report") {
         await tx.$executeRawUnsafe(`SELECT setval('sales_order_number_seq', ${Math.max(quotations.length, 1)}, ${quotations.length > 0})`)
         await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"Quotation"', 'id'), ${Math.max(quotations.length, 1)}, ${quotations.length > 0})`)
         await tx.$executeRawUnsafe(`SELECT setval(pg_get_serial_sequence('"QuotationItem"', 'id'), ${Math.max(items.length, 1)}, ${items.length > 0})`)
-        // New quotations continue after the old system's last number.
-        const lastOld = Math.max(0, ...quotations.map((q) => Number(q.quotationNumber!.replace(/\D/g, ""))))
+        // New quotations continue after the old system's last number, a skipped service or warranty one's included.
+        const lastOld = Math.max(0, ...oldQuotations.map((q) => Number(q.quotationNumber.replace(/\D/g, ""))))
         await tx.$executeRawUnsafe(`SELECT setval('quotation_number_seq', ${Math.max(lastOld, 1)}, ${lastOld > 0})`)
         console.log(`Wrote ${quotations.length} quotations and ${items.length} lines; the next new quotation number follows GPQ-${lastOld}.`)
         if (mode === "dry-run") throw new RolledBack()

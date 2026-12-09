@@ -1,28 +1,9 @@
 import type { InvoicePaymentMethod, SalesDocumentType } from "#generated/prisma/client.js"
 
-// Plain rules with no database access, so invoices.rules.test.ts can check them directly. The type rules (which
-// reference fields each type has) are the quotations' (quotations.types.ts); these are the ones that differ.
+// Plain rules with no database access, so invoices.rules.test.ts can check them directly. Also used by repair and
+// warranty claims' invoices.
 
-/** What decides how an invoice is priced: like a quotation, a service invoice by its charge, the others by lines. */
-export interface InvoiceContent {
-  lineCount: number
-  hasServiceCharge: boolean
-}
-
-/** Why the content doesn't fit the type, as { field: message }. Empty when it does. */
-export function contentProblems(type: SalesDocumentType, { lineCount, hasServiceCharge }: InvoiceContent) {
-  const problems: Record<string, string> = {}
-  if (type === "service") {
-    if (lineCount > 0) problems.items = "A service invoice has no product lines"
-    if (!hasServiceCharge) problems.serviceCharge = "A service invoice needs a service charge"
-  } else {
-    if (lineCount === 0) problems.items = "Add at least one product"
-    if (hasServiceCharge) problems.serviceCharge = "Only a service invoice has a service charge"
-  }
-  return problems
-}
-
-/** Why the payment fields don't fit, as { field: message }. A warranty invoice may have no payment method. */
+/** Why the payment fields don't fit, as { field: message }. A warranty claim's invoice may have no payment method. */
 export function paymentProblems(type: SalesDocumentType, method: InvoicePaymentMethod | null, details: string | null) {
   const problems: Record<string, string> = {}
   if (!method && type !== "warranty") problems.paymentMethod = "Choose the payment method"

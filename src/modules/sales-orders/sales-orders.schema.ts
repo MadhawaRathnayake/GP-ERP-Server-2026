@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { money } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
-import { dateOnly, paymentTerms, quotationStatus, quotationType } from "#modules/quotations/quotations.schema.js"
+import { dateOnly, paymentTerms, quotationStatus, invoiceType } from "#modules/quotations/quotations.schema.js"
 import { invoiceStatus, paymentMethod } from "#modules/invoices/invoices.schema.js"
 import { deliveryNoteStatus } from "#modules/delivery-notes/delivery-notes.schema.js"
 import { SALES_STAGES, SALES_STEPS } from "./sales-orders.lifecycle.js"
@@ -76,7 +76,7 @@ export const salesOrderSummary = z.object({
   orderNumber: z.string().describe("GPSO-0000001"),
   createdAt: z.date().describe("When its first document was made"),
   branchId: z.number().int().describe("Its first document's branch (the quotation's, or the direct invoice's); GET /branches has its name"),
-  type: quotationType,
+  type: invoiceType,
   customer: party.extend({ code: z.string() }),
   quotation: quotationRef.nullable().describe("null for a direct invoice"),
   invoice: invoiceRef.nullable().describe("The current invoice: the one that isn't cancelled, else the latest cancelled one"),
@@ -138,7 +138,7 @@ export const salesOrder = salesOrderSummary.extend({
   lines: z.array(line).describe("The products: the current invoice's lines, else the quotation's"),
   linesFrom: z.enum(["invoice", "quotation"]),
   totals: z.object({
-    serviceCharge: money.nullable().describe("Service orders: the charge, instead of lines"),
+    serviceCharge: money.nullable().describe("Imported old service and warranty orders: the invoice's charge"),
     subtotal: money,
     discountTotal: money,
     taxTotal: money,

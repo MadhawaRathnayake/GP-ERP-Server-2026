@@ -149,6 +149,15 @@ describe("invoices", () => {
     expect(res.statusCode).toBe(403)
   })
 
+  it.each([
+    ["no lines", { paymentMethod: "cash", items: [] }],
+    ["no payment method", { items: [line(1)] }],
+    ["payment details with cash", { paymentMethod: "cash", paymentDetails: "HNB", items: [line(1)] }],
+  ])("refuses a sales invoice with %s", async (_, payload) => {
+    const res = await post(user, "", { quotationId, dueDate: "2026-12-01", ...payload })
+    expect(res.statusCode).toBe(400)
+  })
+
   it("refuses more than the available stock", async () => {
     const res = await post(user, "", { quotationId, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(6)] })
     expect(res.statusCode).toBe(409)
@@ -161,6 +170,7 @@ describe("invoices", () => {
     const invoice = res.json()
     id = invoice.id
     expect(invoice).toMatchObject({ status: "draft", invoiceNumber: null, customerId, salesManagerId: user.id, subtotal: 1800, branchId })
+    expect(invoice).toMatchObject({ type: "sales", serviceCharge: null, serviceTaxRate: null })
     expect(invoice.draftNumber).toMatch(/^IN\d{2}[A-Z]{3}01\d{6}-draft$/)
     expect(invoice.quotation).toMatchObject({ id: quotationId, items: [{ productId, unitPrice: 1000 }] })
     expect(invoice.items).toMatchObject([{ productId, unitPrice: 900, unitCost: 700 }])
