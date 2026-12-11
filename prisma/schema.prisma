@@ -964,6 +964,7 @@ model QuotationItem {
   description    String // product title at the time, editable per quotation
   quantity       Int // whole units, like Product stock
   unitPrice      Decimal      @db.Decimal(14, 2) // defaults to Product.price, can be changed
+  listPrice      Decimal?     @db.Decimal(14, 2) // Product.price at the time; unitPrice differs when a special price was given. Null on lines saved before it was kept
   unitCost       Decimal      @db.Decimal(14, 2) // Product.cost at the time; for margin, not printed
   discountType   DiscountType @default(none)
   discountValue  Decimal      @default(0) @db.Decimal(14, 2)

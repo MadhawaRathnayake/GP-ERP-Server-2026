@@ -126,7 +126,8 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
   return getQuotation(id)
 }
 
-// Sending `items` replaces every line and recalculates the totals, with the current product cost and VAT rate.
+// Sending `items` replaces every line and recalculates the totals, with the current product cost and VAT rate. A product
+// that was already on the quotation keeps its list price.
 // The customer and sales manager are checked only when they change, so an edit form can send them back unchanged after
 // the customer was deleted or the manager removed from the dropdown.
 // Each change needs its own permission (quotations.permissions.ts), checked against `permissions`, the actor's.
@@ -171,8 +172,18 @@ export async function updateQuotation(
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (lines) {
+      // A product already on the quotation keeps the list price it was quoted against (null on lines saved before list
+      // prices were kept), so an edit never makes today's product price look like the original one.
+      const savedLines = await tx.quotationItem.findMany({
+        where: { quotationId: id, isDeleted: false },
+        select: { productId: true, listPrice: true },
+      })
+      const savedListPrices = new Map(savedLines.map((line) => [line.productId, line.listPrice]))
+      const keptLines = lines.map((line) =>
+        savedListPrices.has(line.productId) ? { ...line, listPrice: savedListPrices.get(line.productId) ?? null } : line,
+      )
       await tx.quotationItem.updateMany({ where: { quotationId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
-      await tx.quotationItem.createMany({ data: lines.map((line) => ({ ...line, quotationId: id, createdBy: actor.id })) })
+      await tx.quotationItem.createMany({ data: keptLines.map((line) => ({ ...line, quotationId: id, createdBy: actor.id })) })
     }
     await tx.quotation.update({
       where: { id },
@@ -227,7 +238,7 @@ function confirmedBy(before: QuotationStatus, after: QuotationStatus, actor: Act
   return {}
 }
 
-/** Each line with the product's title, price and cost filled in, the VAT rate, and its amounts. */
+/** Each line with the product's title, price, list price and cost filled in, the VAT rate, and its amounts. */
 async function buildLines(items: QuotationItemInput[], vatRate: number) {
   const productIds = [...new Set(items.map((item) => item.productId))]
   const products = await db.product.findMany({
@@ -258,6 +269,8 @@ async function buildLines(items: QuotationItemInput[], vatRate: number) {
       lineNo,
       productId: product.id,
       description: item.description ?? product.title,
+      // Kept beside unitPrice, so a special price can be told from the product's own price later.
+      listPrice: product.price,
       unitCost: product.cost,
       ...pricing,
       ...amounts,

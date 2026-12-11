@@ -73,6 +73,9 @@ export const quotationItem = z.object({
   description: z.string(),
   quantity: z.number().int(),
   unitPrice: money,
+  listPrice: money
+    .nullable()
+    .describe("Product price when the line was saved; unitPrice differs when a special price was given. Null on older lines"),
   unitCost: money.describe("Product cost when the line was saved"),
   discountType,
   discountValue: money,
