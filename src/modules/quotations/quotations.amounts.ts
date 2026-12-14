@@ -1,7 +1,9 @@
 import { Prisma, type DiscountType } from "#generated/prisma/client.js"
 
-// Line and quotation amounts (the formulas are also in schema.prisma above QuotationItem). Plain functions with no
-// database access, so quotations.amounts.test.ts can check them directly.
+// Calculation version 1: every line's VAT rounded on its own, then added up. Quotations and sales invoices no longer
+// use it: they use version 2 (#money/documentAmounts.ts, docs/decisions/document-amounts.md). Purchase orders, repair
+// and warranty invoices still do, until each moves to version 2 in its own step (docs/plans/document-amounts.md).
+// Plain functions with no database access, so quotations.amounts.test.ts can check them directly.
 
 const ZERO = new Prisma.Decimal(0)
 

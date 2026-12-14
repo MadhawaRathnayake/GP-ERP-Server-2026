@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { money } from "#http/fields.js"
+import { vatMethod } from "#modules/settings/settings.schema.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
@@ -87,6 +88,11 @@ export const quotationItem = z.object({
 })
 
 // A list row: the quotation without its lines.
+export const calculationVersion = z
+  .number()
+  .int()
+  .describe("How its amounts were worked out: 1 = each line's VAT rounded on its own (older), 2 = docs/decisions/document-amounts.md")
+
 export const quotationSummary = z.object({
   id: z.number().int(),
   quotationNumber: z.string().describe("GPQ-0000001: set by the database, shown wherever the quotation is named"),
@@ -106,6 +112,8 @@ export const quotationSummary = z.object({
   discountTotal: money,
   taxTotal: money,
   grandTotal: money,
+  vatMethod: vatMethod.describe("How its lines' VAT rates were chosen (docs/decisions/document-amounts.md A2)"),
+  calculationVersion: calculationVersion,
   notes: z.string().nullable(),
   terms: z.string().nullable(),
   branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
@@ -202,6 +210,11 @@ const quotationFields = z.object({
     .describe("In display order; on update, replaces every line"),
 })
 
+// Not saved: a check that the figures the form showed are the server's (#money/cents.ts checkExpectedTotal).
+export const expectedGrandTotal = money
+  .optional()
+  .describe("The grand total the form showed. If the server's differs, nothing is saved: 409 TOTALS_CHANGED with its figures")
+
 export const createQuotationBody = quotationFields
   .extend({
     quotationDate: dateOnly.optional().describe("Defaults to today in the company timezone"),
@@ -211,6 +224,7 @@ export const createQuotationBody = quotationFields
     paymentTerms: quotationFields.shape.paymentTerms.default(null),
     deliveryLocation: quotationFields.shape.deliveryLocation.default(null),
     isPreOrdered: quotationFields.shape.isPreOrdered.default(false),
+    expectedGrandTotal,
   })
 
 // From the fields without defaults (see the pitfall in AGENTS.md).
@@ -218,6 +232,7 @@ export const updateQuotationBody = quotationFields
   .extend({
     status: settableStatus.describe("active, cancelled, creditConfirmed or paymentConfirmed"),
     isDeleted: z.boolean().describe("true = deleted: hidden from lists by default"),
+    expectedGrandTotal,
   })
   .partial()
 

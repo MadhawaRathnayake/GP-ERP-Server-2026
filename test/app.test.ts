@@ -69,12 +69,12 @@ afterAll(() => app.close())
 describe("app wiring", () => {
   it("mounts every module under /api/v1/<folder>", () => {
     const routes = app.printRoutes({ commonPrefix: false })
-    for (const path of ["/api/v1/products", "/api/v1/categories", "/api/v1/accessories", "/api/v1/serial-items", "/api/v1/customers", "/api/v1/suppliers", "/api/v1/quotations", "/api/v1/invoices", "/api/v1/delivery-notes", "/api/v1/sales-orders", "/api/v1/internal-requisitions", "/api/v1/purchase-orders", "/api/v1/goods-received-notes", "/api/v1/repair-received-notes", "/api/v1/repairs", "/api/v1/troubleshoots", "/api/v1/warranty-invoices", "/api/v1/procurement-orders","/api/v1/stock", "/api/v1/events", "/api/v1/dropdowns", "/api/v1/approvals", "/api/v1/users", "/api/v1/roles", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/permissions", "/api/v1/settings", "/api/v1/countries", "/api/v1/auth/login", "/api/v1/health"]) {
+    for (const path of ["/api/v1/products", "/api/v1/categories", "/api/v1/accessories", "/api/v1/serial-items", "/api/v1/customers", "/api/v1/suppliers", "/api/v1/quotations", "/api/v1/invoices", "/api/v1/delivery-notes", "/api/v1/sales-orders", "/api/v1/internal-requisitions", "/api/v1/purchase-orders", "/api/v1/goods-received-notes", "/api/v1/repair-received-notes", "/api/v1/repairs", "/api/v1/troubleshoots", "/api/v1/warranty-invoices", "/api/v1/procurement-orders","/api/v1/stock", "/api/v1/events", "/api/v1/dropdowns", "/api/v1/approvals", "/api/v1/users", "/api/v1/roles", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/permissions", "/api/v1/settings", "/api/v1/auth/login", "/api/v1/health"]) {
       expect(routes).toContain(path)
     }
   })
 
-  it.each(["/api/v1/products", "/api/v1/customers", "/api/v1/users", "/api/v1/settings", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/countries", "/api/v1/events", "/api/v1/auth/me"])("%s needs a session by default", async (url) => {
+  it.each(["/api/v1/products", "/api/v1/customers", "/api/v1/users", "/api/v1/settings", "/api/v1/branches", "/api/v1/warehouses", "/api/v1/events", "/api/v1/auth/me"])("%s needs a session by default", async (url) => {
     const res = await app.inject({ url })
     expect(res.statusCode).toBe(401)
     expect(res.json().error).toMatchObject({ code: "UNAUTHENTICATED", requestId: expect.any(String) })

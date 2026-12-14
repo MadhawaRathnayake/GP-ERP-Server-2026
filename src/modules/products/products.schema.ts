@@ -27,6 +27,9 @@ export const product = z.object({
   warrantyMonths: z.number().int(),
   price: money,
   cost: money,
+  vatRate: money
+    .nullable()
+    .describe("The product's own VAT percent, used when the company's VAT method is perProduct; null = the company's rate, 0 = exempt"),
   // The stock figures (docs/plans/warehouses.md §3), as GET /api/v1/stock and the live stock event send them. They change
   // only through GRNs, invoices, delivery notes and POST /products/:id/stock-adjustments.
   stockAvailable: stockLevel.shape.stockAvailable,
@@ -58,6 +61,7 @@ export const productRow = product.pick({
   imageUrl: true,
   warrantyMonths: true,
   price: true,
+  vatRate: true,
   stockAvailable: true,
   stockCommitted: true,
   stockInTransit: true,
@@ -88,6 +92,11 @@ export const listProductsQuery = pageQuery.extend({
 })
 
 const amount = money.refine((value) => value.gte(0), "Must be 0 or more")
+// A percent with up to 2 decimals, as Product.vatRate (Decimal(5, 2), CHECK 0–100) holds it.
+const vatPercent = money.refine(
+  (value) => value.gte(0) && value.lte(100) && value.decimalPlaces() <= 2,
+  "A percent from 0 to 100, with up to 2 decimals, e.g. 18 or 7.5",
+)
 
 // Changing price or cost also records a Price/CostMovement (products.service.ts). Stock isn't here: a new product starts
 // at 0, and stock changes through documents and stock adjustments only.
@@ -104,6 +113,9 @@ const productFields = z.object({
   warrantyMonths: z.number().int().nonnegative(),
   price: amount,
   cost: amount,
+  vatRate: vatPercent
+    .nullable()
+    .describe("The product's own VAT percent, used when the company's VAT method is perProduct; null = the company's rate, 0 = exempt"),
   additionalInfo: z.string().trim().min(1).max(5000).nullable(),
   trackingType,
 })
@@ -117,6 +129,7 @@ export const createProductBody = productFields.extend({
   slug: productFields.shape.slug.default(null),
   price: amount.prefault(0),
   cost: amount.prefault(0),
+  vatRate: productFields.shape.vatRate.default(null),
   additionalInfo: productFields.shape.additionalInfo.default(null),
 })
 

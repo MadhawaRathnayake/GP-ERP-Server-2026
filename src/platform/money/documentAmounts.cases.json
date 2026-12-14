@@ -1,0 +1,1459 @@
+{
+  "about": "Worked examples for docs/decisions/document-amounts.md (calculation version 2). Amounts and rates are decimal text; the same file is in GP-ERP-Client/src/lib/. Expected results were worked out independently with exact decimal arithmetic.",
+  "cases": [
+    {
+      "name": "one line, no discount",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "10000.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "10000.00",
+            "discount": "0.00",
+            "taxable": "10000.00",
+            "vat": "1800.00",
+            "total": "11800.00"
+          }
+        ],
+        "subtotal": "10000.00",
+        "discount": "0.00",
+        "taxable": "10000.00",
+        "vat": "1800.00",
+        "grandTotal": "11800.00"
+      }
+    },
+    {
+      "name": "the decisions file's example: three lines of 0.10 at 18%",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "0.10",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.10",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.10",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.10",
+            "discount": "0.00",
+            "taxable": "0.10",
+            "vat": "0.02",
+            "total": "0.12"
+          },
+          {
+            "subtotal": "0.10",
+            "discount": "0.00",
+            "taxable": "0.10",
+            "vat": "0.02",
+            "total": "0.12"
+          },
+          {
+            "subtotal": "0.10",
+            "discount": "0.00",
+            "taxable": "0.10",
+            "vat": "0.01",
+            "total": "0.11"
+          }
+        ],
+        "subtotal": "0.30",
+        "discount": "0.00",
+        "taxable": "0.30",
+        "vat": "0.05",
+        "grandTotal": "0.35"
+      }
+    },
+    {
+      "name": "fixed discount is for the whole line, not per unit",
+      "lines": [
+        {
+          "quantity": 2,
+          "unitPrice": "10000.00",
+          "discountType": "fixed",
+          "discountValue": "1000.00",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "20000.00",
+            "discount": "1000.00",
+            "taxable": "19000.00",
+            "vat": "3420.00",
+            "total": "22420.00"
+          }
+        ],
+        "subtotal": "20000.00",
+        "discount": "1000.00",
+        "taxable": "19000.00",
+        "vat": "3420.00",
+        "grandTotal": "22420.00"
+      }
+    },
+    {
+      "name": "percentage discount rounds half up to the cent",
+      "lines": [
+        {
+          "quantity": 3,
+          "unitPrice": "333.33",
+          "discountType": "percentage",
+          "discountValue": "12.50",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "999.99",
+            "discount": "125.00",
+            "taxable": "874.99",
+            "vat": "157.50",
+            "total": "1032.49"
+          }
+        ],
+        "subtotal": "999.99",
+        "discount": "125.00",
+        "taxable": "874.99",
+        "vat": "157.50",
+        "grandTotal": "1032.49"
+      }
+    },
+    {
+      "name": "100% discount leaves nothing to tax",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "500.00",
+          "discountType": "percentage",
+          "discountValue": "100.00",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "500.00",
+            "discount": "500.00",
+            "taxable": "0.00",
+            "vat": "0.00",
+            "total": "0.00"
+          }
+        ],
+        "subtotal": "500.00",
+        "discount": "500.00",
+        "taxable": "0.00",
+        "vat": "0.00",
+        "grandTotal": "0.00"
+      }
+    },
+    {
+      "name": "fixed discount equal to the subtotal",
+      "lines": [
+        {
+          "quantity": 2,
+          "unitPrice": "250.00",
+          "discountType": "fixed",
+          "discountValue": "500.00",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "500.00",
+            "discount": "500.00",
+            "taxable": "0.00",
+            "vat": "0.00",
+            "total": "0.00"
+          }
+        ],
+        "subtotal": "500.00",
+        "discount": "500.00",
+        "taxable": "0.00",
+        "vat": "0.00",
+        "grandTotal": "0.00"
+      }
+    },
+    {
+      "name": "exempt line (0%) beside an 18% line",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "1000.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "0.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "1000.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "1000.00",
+            "discount": "0.00",
+            "taxable": "1000.00",
+            "vat": "0.00",
+            "total": "1000.00"
+          },
+          {
+            "subtotal": "1000.00",
+            "discount": "0.00",
+            "taxable": "1000.00",
+            "vat": "180.00",
+            "total": "1180.00"
+          }
+        ],
+        "subtotal": "2000.00",
+        "discount": "0.00",
+        "taxable": "2000.00",
+        "vat": "180.00",
+        "grandTotal": "2180.00"
+      }
+    },
+    {
+      "name": "mixed rates",
+      "lines": [
+        {
+          "quantity": 2,
+          "unitPrice": "1234.56",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "999.99",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "8.00"
+        },
+        {
+          "quantity": 5,
+          "unitPrice": "10.01",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "15.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "2469.12",
+            "discount": "0.00",
+            "taxable": "2469.12",
+            "vat": "444.44",
+            "total": "2913.56"
+          },
+          {
+            "subtotal": "999.99",
+            "discount": "0.00",
+            "taxable": "999.99",
+            "vat": "80.00",
+            "total": "1079.99"
+          },
+          {
+            "subtotal": "50.05",
+            "discount": "0.00",
+            "taxable": "50.05",
+            "vat": "7.51",
+            "total": "57.56"
+          }
+        ],
+        "subtotal": "3519.16",
+        "discount": "0.00",
+        "taxable": "3519.16",
+        "vat": "531.95",
+        "grandTotal": "4051.11"
+      }
+    },
+    {
+      "name": "rate with decimals",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "100.01",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "7.50"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "100.01",
+            "discount": "0.00",
+            "taxable": "100.01",
+            "vat": "7.50",
+            "total": "107.51"
+          }
+        ],
+        "subtotal": "100.01",
+        "discount": "0.00",
+        "taxable": "100.01",
+        "vat": "7.50",
+        "grandTotal": "107.51"
+      }
+    },
+    {
+      "name": "half a cent of VAT rounds up",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "0.25",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "2.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.25",
+            "discount": "0.00",
+            "taxable": "0.25",
+            "vat": "0.01",
+            "total": "0.26"
+          }
+        ],
+        "subtotal": "0.25",
+        "discount": "0.00",
+        "taxable": "0.25",
+        "vat": "0.01",
+        "grandTotal": "0.26"
+      }
+    },
+    {
+      "name": "just under half a cent rounds down",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "0.24",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "2.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.24",
+            "discount": "0.00",
+            "taxable": "0.24",
+            "vat": "0.00",
+            "total": "0.24"
+          }
+        ],
+        "subtotal": "0.24",
+        "discount": "0.00",
+        "taxable": "0.24",
+        "vat": "0.00",
+        "grandTotal": "0.24"
+      }
+    },
+    {
+      "name": "every line gets a cent when the leftover covers them all",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "0.05",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.05",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.05",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.05",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.05",
+            "discount": "0.00",
+            "taxable": "0.05",
+            "vat": "0.01",
+            "total": "0.06"
+          },
+          {
+            "subtotal": "0.05",
+            "discount": "0.00",
+            "taxable": "0.05",
+            "vat": "0.01",
+            "total": "0.06"
+          },
+          {
+            "subtotal": "0.05",
+            "discount": "0.00",
+            "taxable": "0.05",
+            "vat": "0.01",
+            "total": "0.06"
+          },
+          {
+            "subtotal": "0.05",
+            "discount": "0.00",
+            "taxable": "0.05",
+            "vat": "0.01",
+            "total": "0.06"
+          }
+        ],
+        "subtotal": "0.20",
+        "discount": "0.00",
+        "taxable": "0.20",
+        "vat": "0.04",
+        "grandTotal": "0.24"
+      }
+    },
+    {
+      "name": "many tiny lines",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.00",
+            "total": "0.03"
+          }
+        ],
+        "subtotal": "1.50",
+        "discount": "0.00",
+        "taxable": "1.50",
+        "vat": "0.27",
+        "grandTotal": "1.77"
+      }
+    },
+    {
+      "name": "a remainder that wins over earlier smaller ones",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "0.01",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.02",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "0.03",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.01",
+            "discount": "0.00",
+            "taxable": "0.01",
+            "vat": "0.00",
+            "total": "0.01"
+          },
+          {
+            "subtotal": "0.02",
+            "discount": "0.00",
+            "taxable": "0.02",
+            "vat": "0.00",
+            "total": "0.02"
+          },
+          {
+            "subtotal": "0.03",
+            "discount": "0.00",
+            "taxable": "0.03",
+            "vat": "0.01",
+            "total": "0.04"
+          }
+        ],
+        "subtotal": "0.06",
+        "discount": "0.00",
+        "taxable": "0.06",
+        "vat": "0.01",
+        "grandTotal": "0.07"
+      }
+    },
+    {
+      "name": "realistic quotation",
+      "lines": [
+        {
+          "quantity": 4,
+          "unitPrice": "185000.00",
+          "discountType": "percentage",
+          "discountValue": "5.00",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "42500.00",
+          "discountType": "fixed",
+          "discountValue": "2500.00",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 12,
+          "unitPrice": "1450.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 2,
+          "unitPrice": "8999.99",
+          "discountType": "percentage",
+          "discountValue": "7.25",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "740000.00",
+            "discount": "37000.00",
+            "taxable": "703000.00",
+            "vat": "126540.00",
+            "total": "829540.00"
+          },
+          {
+            "subtotal": "42500.00",
+            "discount": "2500.00",
+            "taxable": "40000.00",
+            "vat": "7200.00",
+            "total": "47200.00"
+          },
+          {
+            "subtotal": "17400.00",
+            "discount": "0.00",
+            "taxable": "17400.00",
+            "vat": "3132.00",
+            "total": "20532.00"
+          },
+          {
+            "subtotal": "17999.98",
+            "discount": "1305.00",
+            "taxable": "16694.98",
+            "vat": "3005.10",
+            "total": "19700.08"
+          }
+        ],
+        "subtotal": "817899.98",
+        "discount": "40805.00",
+        "taxable": "777094.98",
+        "vat": "139877.10",
+        "grandTotal": "916972.08"
+      }
+    },
+    {
+      "name": "largest unit price the database holds",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "999999999999.99",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "999999999999.99",
+            "discount": "0.00",
+            "taxable": "999999999999.99",
+            "vat": "180000000000.00",
+            "total": "1179999999999.99"
+          }
+        ],
+        "subtotal": "999999999999.99",
+        "discount": "0.00",
+        "taxable": "999999999999.99",
+        "vat": "180000000000.00",
+        "grandTotal": "1179999999999.99"
+      }
+    },
+    {
+      "name": "zero price",
+      "lines": [
+        {
+          "quantity": 3,
+          "unitPrice": "0.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lines": [
+          {
+            "subtotal": "0.00",
+            "discount": "0.00",
+            "taxable": "0.00",
+            "vat": "0.00",
+            "total": "0.00"
+          }
+        ],
+        "subtotal": "0.00",
+        "discount": "0.00",
+        "taxable": "0.00",
+        "vat": "0.00",
+        "grandTotal": "0.00"
+      }
+    }
+  ],
+  "errors": [
+    {
+      "name": "discount more than the subtotal",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "100.00",
+          "discountType": "fixed",
+          "discountValue": "100.01",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lineNo": 1,
+        "problem": "discountMoreThanSubtotal"
+      }
+    },
+    {
+      "name": "percentage over 100",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "100.00",
+          "discountType": "percentage",
+          "discountValue": "100.01",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lineNo": 1,
+        "problem": "percentageOver100"
+      }
+    },
+    {
+      "name": "quantity 0",
+      "lines": [
+        {
+          "quantity": 0,
+          "unitPrice": "100.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lineNo": 1,
+        "problem": "notWholeUnits"
+      }
+    },
+    {
+      "name": "second line is the bad one",
+      "lines": [
+        {
+          "quantity": 1,
+          "unitPrice": "100.00",
+          "discountType": "none",
+          "discountValue": "0",
+          "vatRate": "18.00"
+        },
+        {
+          "quantity": 1,
+          "unitPrice": "50.00",
+          "discountType": "fixed",
+          "discountValue": "60.00",
+          "vatRate": "18.00"
+        }
+      ],
+      "expected": {
+        "lineNo": 2,
+        "problem": "discountMoreThanSubtotal"
+      }
+    }
+  ],
+  "vatRates": [
+    {
+      "name": "flat: the company's rate, though the product has its own",
+      "method": "flat",
+      "companyRate": "18.00",
+      "productRate": "8.00",
+      "expected": "18.00"
+    },
+    {
+      "name": "flat: the company's rate for a product without one",
+      "method": "flat",
+      "companyRate": "18.00",
+      "productRate": null,
+      "expected": "18.00"
+    },
+    {
+      "name": "per product: the product's own rate",
+      "method": "perProduct",
+      "companyRate": "18.00",
+      "productRate": "8.00",
+      "expected": "8.00"
+    },
+    {
+      "name": "per product: an exempt product (0%) stays exempt",
+      "method": "perProduct",
+      "companyRate": "18.00",
+      "productRate": "0.00",
+      "expected": "0.00"
+    },
+    {
+      "name": "per product: the company's rate for a product without one",
+      "method": "perProduct",
+      "companyRate": "18.00",
+      "productRate": null,
+      "expected": "18.00"
+    }
+  ]
+}

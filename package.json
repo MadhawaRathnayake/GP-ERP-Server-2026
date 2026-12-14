@@ -24,6 +24,10 @@
       "development": "./src/platform/http/*",
       "default": "./dist/src/platform/http/*"
     },
+    "#money/*": {
+      "development": "./src/platform/money/*",
+      "default": "./dist/src/platform/money/*"
+    },
     "#security/*": {
       "development": "./src/platform/security/*",
       "default": "./dist/src/platform/security/*"

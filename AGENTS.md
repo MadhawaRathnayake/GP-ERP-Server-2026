@@ -42,8 +42,13 @@ GP ERP holds the company's money and stock. Every design and every change follow
 
 - This server is the only source of an amount that is saved. Money is `Decimal @db.Decimal(14, 2)`, calculated with
   `Prisma.Decimal` only: never with JS numbers (`toNumber()` is for the JSON response, never for arithmetic).
-- Totals, VAT, discounts and line amounts are calculated here from the lines (`quotations.amounts.ts` is the
-  reference). Totals sent by a client are never trusted or stored.
+- Totals, VAT, discounts and line amounts are calculated here from the lines. Quotations and sales invoices follow
+  `docs/decisions/document-amounts.md` (calculation version 2: VAT per line, exact, rounded once and shared out) with
+  `#money/documentAmounts.ts`; the client holds a character-for-character copy of that file and its examples
+  (`documentAmounts.cases.json`), checked by its `npm run check:amounts`: change both together, never one. Purchase
+  orders, repair and warranty invoices still use version 1 (`quotations.amounts.ts`). Totals sent by a client are never
+  trusted or stored; `expectedGrandTotal` is only compared (`checkExpectedTotal`: any difference refuses with 409
+  TOTALS_CHANGED and the server's figures).
 - Reading, listing, syncing, caching and migrating data never round, convert or recalculate a stored amount. An import
   or migration proves that totals match before and after.
 - Income (sales, repair parts, repair charges, warranty fees) is defined once, in `modules/revenue` (`revenue()`,

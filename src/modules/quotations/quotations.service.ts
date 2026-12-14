@@ -6,14 +6,17 @@ import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
-import { getSettings, today } from "#modules/settings/settings.service.js"
-import { lineAmounts, quotationTotals, roundMoney } from "./quotations.amounts.js"
+import { getSettings, today, type Settings } from "#modules/settings/settings.service.js"
+import { calculateAmounts, checkExpectedTotal, fromHundredths, toHundredths } from "#money/cents.js"
+import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
+import { roundMoney } from "./quotations.amounts.js"
 import { QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
 import { permissionsForChange } from "./quotations.permissions.js"
 import { searchWords, type CreateQuotationBody, type ListQuotationsQuery, type QuotationItemInput, type UpdateQuotationBody } from "./quotations.schema.js"
 
-// A quotation and its lines are saved together. The server works out every amount from the lines (quotations.amounts.ts)
-// and copies the product's cost and the VAT rate onto each line, so a saved quotation never changes when they do.
+// A quotation and its lines are saved together. The server works out every amount from the lines
+// (platform/money/documentAmounts.ts, rules in docs/decisions/document-amounts.md) and copies the product's price, cost
+// and the line's VAT rate onto each line, so a saved quotation never changes when they do.
 // Saving new lines soft-deletes the old ones. Only an active quotation can be edited or deleted; its status can change
 // until it's invoiceCreated, after which nothing can.
 
@@ -96,13 +99,14 @@ export async function getQuotation(id: number): Promise<QuotationDetail> {
 /** The users who can be picked as a quotation's sales manager (Admin → Dropdowns). */
 export const listSalesManagers = () => dropdownUsers("SALES_MANAGER")
 
-export async function createQuotation({ items, ...data }: CreateQuotationBody, actor: Actor) {
-  const { timezone, vatRate } = await getSettings()
-  const quotationDate = data.quotationDate ?? today(timezone)
+export async function createQuotation({ items, expectedGrandTotal, ...data }: CreateQuotationBody, actor: Actor) {
+  const settings = await getSettings()
+  const quotationDate = data.quotationDate ?? today(settings.timezone)
   assertValidUntil(quotationDate, data.validUntil)
   await assertActiveCustomer(data.customerId)
   await assertSalesManager(data.salesManagerId)
-  const lines = await buildLines(items, vatRate)
+  const { lines, totals } = await buildLines(items, settings)
+  checkExpectedTotal("quotation", expectedGrandTotal, { lines, totals })
 
   const { id } = await db.$transaction(async (tx) => {
     // A quotation starts a sales order, in its branch; its invoices join that order (modules/sales-orders).
@@ -115,7 +119,7 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
         quotationNumber: await nextDocumentNumber(tx, "QT", actor.branchId),
         salesOrderId: order.id,
         quotationDate,
-        ...quotationTotals(lines),
+        ...totals,
         branchId: actor.branchId,
         createdBy: actor.id,
       },
@@ -133,14 +137,14 @@ export async function createQuotation({ items, ...data }: CreateQuotationBody, a
 // Each change needs its own permission (quotations.permissions.ts), checked against `permissions`, the actor's.
 export async function updateQuotation(
   id: number,
-  { items, ...data }: UpdateQuotationBody,
+  { items, expectedGrandTotal, ...data }: UpdateQuotationBody,
   actor: Actor,
   permissions: readonly PermissionKey[],
 ) {
   const changesContent =
     items !== undefined || Object.entries(data).some(([key, value]) => value !== undefined && key !== "status" && key !== "isDeleted")
-  const { vatRate } = await getSettings()
-  const lines = items && (await buildLines(items, vatRate))
+  const built = items && (await buildLines(items, await getSettings()))
+  if (built) checkExpectedTotal("quotation", expectedGrandTotal, built)
 
   await db.$transaction(async (tx) => {
     // Locks the row, so two edits at once can't both replace the lines.
@@ -171,7 +175,7 @@ export async function updateQuotation(
     if (data.salesManagerId && data.salesManagerId !== before.salesManagerId) await assertSalesManager(data.salesManagerId)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
-    if (lines) {
+    if (built) {
       // A product already on the quotation keeps the list price it was quoted against (null on lines saved before list
       // prices were kept), so an edit never makes today's product price look like the original one.
       const savedLines = await tx.quotationItem.findMany({
@@ -179,7 +183,7 @@ export async function updateQuotation(
         select: { productId: true, listPrice: true },
       })
       const savedListPrices = new Map(savedLines.map((line) => [line.productId, line.listPrice]))
-      const keptLines = lines.map((line) =>
+      const keptLines = built.lines.map((line) =>
         savedListPrices.has(line.productId) ? { ...line, listPrice: savedListPrices.get(line.productId) ?? null } : line,
       )
       await tx.quotationItem.updateMany({ where: { quotationId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
@@ -190,7 +194,7 @@ export async function updateQuotation(
       data: {
         ...data,
         status,
-        ...(lines && quotationTotals(lines)),
+        ...built?.totals,
         ...confirmedBy(before.status, after.status, actor),
         ...modified,
       },
@@ -238,44 +242,66 @@ function confirmedBy(before: QuotationStatus, after: QuotationStatus, actor: Act
   return {}
 }
 
-/** Each line with the product's title, price, list price and cost filled in, the VAT rate, and its amounts. */
-async function buildLines(items: QuotationItemInput[], vatRate: number) {
+/**
+ * Each line ready to save (the product's title, price, cost and the line's VAT rate filled in, and its amounts), and
+ * the quotation's totals and how they were worked out. The amounts come from documentAmounts, in whole cents.
+ */
+async function buildLines(items: QuotationItemInput[], settings: Settings) {
   const productIds = [...new Set(items.map((item) => item.productId))]
   const products = await db.product.findMany({
     where: { id: { in: productIds } },
-    select: { id: true, sku: true, title: true, price: true, cost: true, trackingType: true, isDeleted: true },
+    select: { id: true, sku: true, title: true, price: true, cost: true, vatRate: true, trackingType: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
-  const taxRate = new Prisma.Decimal(vatRate)
   // A serial-tracked product is on one line, as its invoice needs it (invoices.service.ts buildLines).
   const serialProducts = items.map((item) => byId.get(item.productId)).filter((product) => product?.trackingType === "serial")
   const twice = serialProducts.find((product, index) => serialProducts.indexOf(product) !== index)
   if (twice) throw new BadRequestError(`${twice.sku} is tracked by serial number: put all of it on one line`)
 
-  return items.map((item, index) => {
-    const lineNo = index + 1
+  const companyRate = toHundredths(new Prisma.Decimal(settings.vatRate))
+  const inputs = items.map((item, index) => {
     const product = byId.get(item.productId)
-    if (!product || product.isDeleted) throw new BadRequestError(`Line ${lineNo}: product ${item.productId} doesn't exist or is deleted`)
-    const pricing = {
-      quantity: item.quantity,
-      unitPrice: roundMoney(item.unitPrice ?? product.price),
-      discountType: item.discountType,
-      discountValue: roundMoney(item.discountValue),
-      taxRate,
-    }
-    const amounts = lineAmounts(pricing)
-    if (amounts.discountAmount.gt(amounts.subtotal)) throw new BadRequestError(`Line ${lineNo}: the discount is more than the line subtotal`)
+    if (!product || product.isDeleted) throw new BadRequestError(`Line ${index + 1}: product ${item.productId} doesn't exist or is deleted`)
+    const discountValue = roundMoney(item.discountValue)
     return {
-      lineNo,
-      productId: product.id,
-      description: item.description ?? product.title,
-      // Kept beside unitPrice, so a special price can be told from the product's own price later.
-      listPrice: product.price,
-      unitCost: product.cost,
-      ...pricing,
-      ...amounts,
+      item,
+      product,
+      // What documentAmounts calculates with, in hundredths (cents, or hundredths of a %).
+      quantity: BigInt(item.quantity),
+      unitPrice: toHundredths(roundMoney(item.unitPrice ?? product.price)),
+      discountType: item.discountType,
+      discountValue: toHundredths(discountValue),
+      vatRate: lineVatRate(settings.vatMethod, companyRate, product.vatRate === null ? null : toHundredths(product.vatRate)),
     }
   })
+
+  const amounts = calculateAmounts(inputs)
+  const lines = amounts.lines.map((line, index) => ({
+    lineNo: index + 1,
+    productId: line.product.id,
+    description: line.item.description ?? line.product.title,
+    quantity: line.item.quantity,
+    unitPrice: fromHundredths(line.unitPrice),
+    // Kept beside unitPrice, so a special price can be told from the product's own price later.
+    listPrice: line.product.price,
+    unitCost: line.product.cost,
+    discountType: line.discountType,
+    discountValue: fromHundredths(line.discountValue),
+    taxRate: fromHundredths(line.vatRate),
+    subtotal: fromHundredths(line.subtotal),
+    discountAmount: fromHundredths(line.discount),
+    taxAmount: fromHundredths(line.vat),
+    lineTotal: fromHundredths(line.total),
+  }))
+  const totals = {
+    subtotal: fromHundredths(amounts.subtotal),
+    discountTotal: fromHundredths(amounts.discount),
+    taxTotal: fromHundredths(amounts.vat),
+    grandTotal: fromHundredths(amounts.grandTotal),
+    vatMethod: settings.vatMethod,
+    calculationVersion: CALCULATION_VERSION,
+  }
+  return { lines, totals }
 }
 
 function assertValidUntil(quotationDate: Date, validUntil: Date | null | undefined) {

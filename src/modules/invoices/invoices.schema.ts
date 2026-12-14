@@ -11,7 +11,10 @@ import {
   quotationItemInput,
   invoiceType,
   quotationStatus,
+  calculationVersion,
+  expectedGrandTotal,
 } from "#modules/quotations/quotations.schema.js"
+import { vatMethod } from "#modules/settings/settings.schema.js"
 import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 import { deliveryNoteStatus } from "#modules/delivery-notes/delivery-notes.schema.js"
 import { paymentProblems } from "./invoices.rules.js"
@@ -109,6 +112,8 @@ export const invoiceSummary = z.object({
   discountTotal: money,
   taxTotal: money,
   grandTotal: money,
+  vatMethod: vatMethod.describe("How its lines' VAT rates were chosen (docs/decisions/document-amounts.md A2)"),
+  calculationVersion,
   notes: z.string().nullable(),
   finalizedBy: z.string().nullable(),
   finalizedAt: z.date().nullable(),
@@ -145,6 +150,7 @@ const quotationLine = z.object({
   unitCost: money,
   discountAmount: money,
   lineTotal: money,
+  taxRate: money.describe("The VAT percent an invoice line for this product keeps (docs/plans/document-amounts.md D8)"),
 })
 
 export const invoice = invoiceSummary.extend({
@@ -157,6 +163,7 @@ export const invoice = invoiceSummary.extend({
       quotationNumber: z.string(),
       status: quotationStatus,
       grandTotal: money,
+      vatMethod: vatMethod.describe("The method a product added to the invoice that wasn't quoted follows"),
       createdAt: z.date(),
       items: z.array(quotationLine),
     })
@@ -206,6 +213,7 @@ const invoiceFields = z.object({
     .min(1, "Add at least one product")
     .max(200)
     .describe("In display order; on update, replaces every line"),
+  expectedGrandTotal,
 })
 
 // Payment details only go with a cheque or a transfer. An update is checked in the service, against the saved draft.

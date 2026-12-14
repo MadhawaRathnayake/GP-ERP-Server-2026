@@ -107,4 +107,5 @@ zod removes every key a request schema doesn't list. The create and update schem
 - **References to users:** the audit columns are `onDelete: SetNull`; every other user reference (sales manager, who
   confirmed, finalized, cancelled, …) is `onDelete: Restrict`.
 - **Countries** are ISO 3166-1 alpha-3 codes (`LKA`), `@db.Char(3)`, validated with `countryCode` from
-  `#modules/countries/countries.schema.js`; `GET /api/v1/countries` lists them with their names.
+  `#modules/countries/countries.schema.js` against `COUNTRIES` (code → name). The client has the same list
+  (`src/app/countries.ts`); there is no endpoint. `Setting.country` is the company's own country, from the same list.

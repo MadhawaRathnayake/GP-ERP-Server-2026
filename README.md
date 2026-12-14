@@ -317,7 +317,7 @@ unit carries its `warehouseId`.
 ## Business settings
 
 - A single `Setting` row holds currency, country, timezone and the VAT rate (`vatRate`, a percent), created from `DEFAULT_*` on first use. The VAT rate is copied onto each quotation line when the line is saved.
-- `GET /api/v1/settings` (any signed-in user) returns the settings plus `serverTime` in UTC. `PATCH /api/v1/settings` needs `SETTINGS.EDIT` (the admin screen shows them with `SETTINGS.VIEW`), and values are validated: ISO currency, ISO 3166-1 alpha-3 country (`LKA`; `GET /api/v1/countries` lists them with names), IANA timezone, VAT rate 0–100 with at most 2 decimals.
+- `GET /api/v1/settings` (any signed-in user) returns the settings plus `serverTime` in UTC. `PATCH /api/v1/settings` needs `SETTINGS.EDIT` (the admin screen shows them with `SETTINGS.VIEW`), and values are validated: ISO currency, ISO 3166-1 alpha-3 country (`LKA`, from `modules/countries`; the client has the same list), which customers and suppliers count as local, IANA timezone, VAT rate 0–100 with at most 2 decimals.
 - In code: `const { currency, timezone } = await getSettings()`.
 
 ## User dropdowns

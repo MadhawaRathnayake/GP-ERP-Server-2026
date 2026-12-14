@@ -31,6 +31,7 @@ model Setting {
   country           String    @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
   timezone          String // IANA, e.g. Asia/Colombo
   vatRate           Decimal   @default(18) @db.Decimal(5, 2) // percent; copied onto each quotation line when the line is saved
+  vatMethod         VatMethod @default(flat) // which VAT rate a line uses (docs/decisions/document-amounts.md A2)
   // Copied on every warranty replacement email (after-sales plan D23); lower-case addresses
   afterSalesEmailCc String[]  @default([])
   creator           User?     @relation("SettingCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -416,6 +417,7 @@ model Product {
   warrantyMonths           Int
   price                    Decimal                         @default(0) @db.Decimal(14, 2)
   cost                     Decimal                         @default(0) @db.Decimal(14, 2)
+  vatRate                  Decimal?                        @db.Decimal(5, 2) // percent, 0–100; used only when Setting.vatMethod is perProduct; null = the company's rate, 0 = exempt
   // The stock figures (docs/plans/warehouses.md §3), changed only by modules/stock. On hand per warehouse: StockLevel.
   stockAvailable           Int                             @default(0) // can still be sold: on hand − committed − reserved
   stockCommitted           Int                             @default(0) // sold on a finalized invoice, not yet issued on its delivery note
@@ -880,6 +882,13 @@ enum DiscountType {
   fixed // 0–subtotal
 }
 
+// Which VAT rate a quotation or invoice line uses (docs/decisions/document-amounts.md A2): flat = the company's rate
+// (Setting.vatRate) on every line; perProduct = the product's own rate (Product.vatRate), else the company's.
+enum VatMethod {
+  flat
+  perProduct
+}
+
 // How the customer pays, printed on the quotation or invoice if set. Optional.
 enum PaymentTerms {
   cashOnDelivery
@@ -918,6 +927,8 @@ model Quotation {
   discountTotal       Decimal           @default(0) @db.Decimal(14, 2) // Σ line discountAmount
   taxTotal            Decimal           @default(0) @db.Decimal(14, 2) // Σ line taxAmount
   grandTotal          Decimal           @default(0) @db.Decimal(14, 2) // Σ line lineTotal
+  vatMethod           VatMethod         @default(flat) // how its lines' VAT rates were chosen
+  calculationVersion  Int               @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
   notes               String? // internal, not printed
   terms               String? // printed on the quotation
   paymentTerms        PaymentTerms? // null = not set
@@ -1066,6 +1077,8 @@ model Invoice {
   discountTotal         Decimal               @default(0) @db.Decimal(14, 2)
   taxTotal              Decimal               @default(0) @db.Decimal(14, 2)
   grandTotal            Decimal               @default(0) @db.Decimal(14, 2)
+  vatMethod             VatMethod             @default(flat) // how its lines' VAT rates were chosen
+  calculationVersion    Int                   @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
   notes                 String? // internal, not printed
   confirmer             User?                 @relation("InvoiceConfirmedBy", fields: [confirmedBy], references: [id], onDelete: Restrict)
   confirmedBy           String? // repair and warranty claims' invoices: who confirmed payment or credit; kept when cancelled, cleared when undone

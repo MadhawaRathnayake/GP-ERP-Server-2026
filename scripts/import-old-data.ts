@@ -338,7 +338,7 @@ const customers = lines<OldCustomer>("customers.json")
 
 // The old system has country names; the database stores the ISO alpha-3 code (modules/countries). undefined = unknown.
 function countryOf(name: string) {
-  return COUNTRIES.find((country) => country.name.toLowerCase() === name.toLowerCase())?.code
+  return Object.keys(COUNTRIES).find((code) => COUNTRIES[code]?.toLowerCase() === name.toLowerCase())
 }
 
 // ─── Suppliers ──────────────────────────────────────────────────────────────

@@ -1,13 +1,15 @@
-import { Prisma, type InvoicePaymentMethod, type InvoiceStatus } from "#generated/prisma/client.js"
+import { Prisma, type InvoicePaymentMethod, type InvoiceStatus, type VatMethod } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
-import { lineAmounts, quotationTotals, roundMoney } from "#modules/quotations/quotations.amounts.js"
+import { calculateAmounts, checkExpectedTotal, fromHundredths, toHundredths } from "#money/cents.js"
+import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
+import { roundMoney } from "#modules/quotations/quotations.amounts.js"
 import type { QuotationItemInput } from "#modules/quotations/quotations.schema.js"
-import { getSettings, today } from "#modules/settings/settings.service.js"
+import { getSettings, today, type Settings } from "#modules/settings/settings.service.js"
 import { commit, release, returnIssued } from "#modules/stock/stock.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
@@ -95,11 +97,12 @@ const detailInclude = {
       quotationNumber: true,
       status: true,
       grandTotal: true,
+      vatMethod: true,
       createdAt: true,
       items: {
         where: { isDeleted: false },
         orderBy: { lineNo: "asc" },
-        select: { productId: true, quantity: true, unitPrice: true, unitCost: true, discountAmount: true, lineTotal: true },
+        select: { productId: true, quantity: true, unitPrice: true, unitCost: true, discountAmount: true, lineTotal: true, taxRate: true },
       },
     },
   },
@@ -165,13 +168,12 @@ export async function getInvoice(id: number) {
 /** The users who can be picked as the sales manager of an invoice made without a quotation (Admin → Dropdowns). */
 export const listSalesManagers = () => dropdownUsers("SALES_MANAGER")
 
-export async function createInvoice({ quotationId, items, ...data }: CreateInvoiceBody, actor: Actor) {
+export async function createInvoice({ quotationId, items, expectedGrandTotal, ...data }: CreateInvoiceBody, actor: Actor) {
   const settings = await getSettings()
-  const lines = await buildLines(items, settings.vatRate)
-  await assertStock(lines)
 
   const { id } = await db.$transaction(async (tx) => {
-    // Locks the quotation, so two invoices for it can't be made at once (the partial unique index also stops that).
+    // Locks the quotation, so two invoices for it can't be made at once (the partial unique index also stops that),
+    // and its VAT rates can't change while the invoice's lines are worked out from them.
     await tx.$executeRaw`SELECT 1 FROM "Quotation" WHERE id = ${quotationId} FOR UPDATE`
     const quotation = await tx.quotation.findUnique({ where: { id: quotationId } })
     if (!quotation || quotation.isDeleted) throw new NotFoundError("Quotation", String(quotationId))
@@ -180,6 +182,9 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
     if (quotation.status !== "paymentConfirmed" && quotation.status !== "creditConfirmed") {
       throw new QuotationNotConfirmedError(quotationId)
     }
+    const { lines, totals } = await buildLines(tx, items, await quotationVat(tx, quotationId, settings))
+    checkExpectedTotal("invoice", expectedGrandTotal, { lines, totals })
+    await assertStock(lines, tx)
 
     const invoice = await tx.invoice.create({
       data: {
@@ -192,7 +197,7 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
         salesManagerId: quotation.salesManagerId,
         paymentTerms: quotation.paymentTerms,
         deliveryLocation: quotation.deliveryLocation,
-        ...quotationTotals(lines),
+        ...totals,
         branchId: actor.branchId,
         createdBy: actor.id,
       },
@@ -208,16 +213,17 @@ export async function createInvoice({ quotationId, items, ...data }: CreateInvoi
   return getInvoice(id)
 }
 
-export async function createDirectInvoice({ items, ...data }: CreateDirectInvoiceBody, actor: Actor) {
+export async function createDirectInvoice({ items, expectedGrandTotal, ...data }: CreateDirectInvoiceBody, actor: Actor) {
   const settings = await getSettings()
   await assertActiveCustomer(data.customerId)
   if (!(await isDropdownUser("SALES_MANAGER", data.salesManagerId))) {
     throw new BadRequestError(`User ${data.salesManagerId} isn't one of the sales managers (Admin → Dropdowns)`)
   }
-  const lines = await buildLines(items, settings.vatRate)
-  await assertStock(lines)
 
   const { id } = await db.$transaction(async (tx) => {
+    const { lines, totals } = await buildLines(tx, items, settingsVat(settings))
+    checkExpectedTotal("invoice", expectedGrandTotal, { lines, totals })
+    await assertStock(lines, tx)
     // Without a quotation, the invoice starts its own sales order, in its branch (modules/sales-orders).
     const order = await tx.salesOrder.create({
       data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
@@ -227,7 +233,7 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
         ...data,
         salesOrderId: order.id,
         draftNumber: await nextDocumentNumber(tx, "IN", actor.branchId, { draft: true }),
-        ...quotationTotals(lines),
+        ...totals,
         branchId: actor.branchId,
         createdBy: actor.id,
       },
@@ -238,18 +244,17 @@ export async function createDirectInvoice({ items, ...data }: CreateDirectInvoic
   return getInvoice(id)
 }
 
-// Drafts only. Sending `items` replaces every line, with the current product cost and VAT rate.
-export async function updateInvoice(id: number, { items, ...data }: UpdateInvoiceBody, actor: Actor) {
-  const { vatRate } = await getSettings()
-  const lines = items && (await buildLines(items, vatRate))
-  if (lines) await assertStock(lines)
+// Drafts only. Sending `items` replaces every line, with the current product cost; a product on the invoice's quotation
+// keeps the quotation's VAT rate, any other gets the rate that applies now.
+export async function updateInvoice(id: number, { items, expectedGrandTotal, ...data }: UpdateInvoiceBody, actor: Actor) {
+  const settings = await getSettings()
 
   await db.$transaction(async (tx) => {
     // Locks the row, so an edit can't cross a finalize or another edit.
     await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
     const before = await tx.invoice.findUnique({
       where: { id },
-      select: { status: true, repairId: true, warrantyClaimId: true, paymentMethod: true, paymentDetails: true },
+      select: { status: true, quotationId: true, repairId: true, warrantyClaimId: true, paymentMethod: true, paymentDetails: true },
     })
     if (!before) throw new NotFoundError("Invoice", String(id))
     if (before.repairId !== null) throw new RepairInvoiceError(id)
@@ -258,12 +263,18 @@ export async function updateInvoice(id: number, { items, ...data }: UpdateInvoic
     assertPayment(data.paymentMethod ?? before.paymentMethod, data.paymentDetails === undefined ? before.paymentDetails : data.paymentDetails)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
-    if (lines) {
+    let totals
+    if (items) {
+      const vat = before.quotationId === null ? settingsVat(settings) : await quotationVat(tx, before.quotationId, settings)
+      const built = await buildLines(tx, items, vat)
+      checkExpectedTotal("invoice", expectedGrandTotal, built)
+      await assertStock(built.lines, tx)
       await tx.invoiceItem.updateMany({ where: { invoiceId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
-      await tx.invoiceItem.createMany({ data: lines.map((line) => ({ ...line, invoiceId: id, createdBy: actor.id })) })
-      await releasePicksBeyondLines(tx, id, lines, actor)
+      await tx.invoiceItem.createMany({ data: built.lines.map((line) => ({ ...line, invoiceId: id, createdBy: actor.id })) })
+      await releasePicksBeyondLines(tx, id, built.lines, actor)
+      totals = built.totals
     }
-    await tx.invoice.update({ where: { id }, data: { ...data, ...(lines && quotationTotals(lines)), ...modified } })
+    await tx.invoice.update({ where: { id }, data: { ...data, ...totals, ...modified } })
   })
   return getInvoice(id)
 }
@@ -441,43 +452,95 @@ export async function cancelStock(
   })
 }
 
-/** Each line with the product's title, price and cost filled in, the VAT rate, and its amounts (as on quotations). */
-async function buildLines(items: QuotationItemInput[], vatRate: number) {
+/**
+ * How an invoice's lines get their VAT rates (docs/plans/document-amounts.md D8): an invoice made from a quotation
+ * follows the quotation's method, and a product on the quotation keeps the quotation's rate, so the customer pays what
+ * was quoted; a direct invoice uses the company's setting now.
+ */
+interface InvoiceVat {
+  method: VatMethod
+  companyRate: number
+  quotedRates: Map<string, Prisma.Decimal>
+}
+
+const settingsVat = (settings: Settings): InvoiceVat => ({
+  method: settings.vatMethod,
+  companyRate: settings.vatRate,
+  quotedRates: new Map(),
+})
+
+async function quotationVat(tx: Prisma.TransactionClient, quotationId: number, settings: Settings): Promise<InvoiceVat> {
+  const quotation = await tx.quotation.findUniqueOrThrow({
+    where: { id: quotationId },
+    select: { vatMethod: true, items: { where: { isDeleted: false }, select: { productId: true, taxRate: true } } },
+  })
+  return {
+    method: quotation.vatMethod,
+    companyRate: settings.vatRate,
+    quotedRates: new Map(quotation.items.map((item) => [item.productId, item.taxRate])),
+  }
+}
+
+/**
+ * Each line ready to save (the product's title, cost, warranty and the line's VAT rate filled in, and its amounts), and
+ * the invoice's totals and how they were worked out. The amounts come from documentAmounts, in whole cents.
+ */
+async function buildLines(tx: Prisma.TransactionClient, items: QuotationItemInput[], vat: InvoiceVat) {
   const productIds = [...new Set(items.map((item) => item.productId))]
-  const products = await db.product.findMany({
+  const products = await tx.product.findMany({
     where: { id: { in: productIds } },
-    select: { id: true, sku: true, title: true, price: true, cost: true, warrantyMonths: true, trackingType: true, isDeleted: true },
+    select: { id: true, sku: true, title: true, price: true, cost: true, vatRate: true, warrantyMonths: true, trackingType: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
-  const taxRate = new Prisma.Decimal(vatRate)
   // A serial-tracked product is on one line, so each scanned unit belongs to exactly one line.
   const serialProducts = items.map((item) => byId.get(item.productId)).filter((product) => product?.trackingType === "serial")
   const twice = serialProducts.find((product, index) => serialProducts.indexOf(product) !== index)
   if (twice) throw new BadRequestError(`${twice.sku} is tracked by serial number: put all of it on one line`)
 
-  return items.map((item, index) => {
-    const lineNo = index + 1
+  const companyRate = toHundredths(new Prisma.Decimal(vat.companyRate))
+  const inputs = items.map((item, index) => {
     const product = byId.get(item.productId)
-    if (!product || product.isDeleted) throw new BadRequestError(`Line ${lineNo}: product ${item.productId} doesn't exist or is deleted`)
-    const linePricing = {
-      quantity: item.quantity,
-      unitPrice: roundMoney(item.unitPrice ?? product.price),
-      discountType: item.discountType,
-      discountValue: roundMoney(item.discountValue),
-      taxRate,
-    }
-    const amounts = lineAmounts(linePricing)
-    if (amounts.discountAmount.gt(amounts.subtotal)) throw new BadRequestError(`Line ${lineNo}: the discount is more than the line subtotal`)
+    if (!product || product.isDeleted) throw new BadRequestError(`Line ${index + 1}: product ${item.productId} doesn't exist or is deleted`)
+    const quotedRate = vat.quotedRates.get(product.id)
+    const productRate = product.vatRate === null ? null : toHundredths(product.vatRate)
     return {
-      lineNo,
-      productId: product.id,
-      description: item.description ?? product.title,
-      unitCost: product.cost,
-      warrantyMonths: product.warrantyMonths,
-      ...linePricing,
-      ...amounts,
+      item,
+      product,
+      // What documentAmounts calculates with, in hundredths (cents, or hundredths of a %).
+      quantity: BigInt(item.quantity),
+      unitPrice: toHundredths(roundMoney(item.unitPrice ?? product.price)),
+      discountType: item.discountType,
+      discountValue: toHundredths(roundMoney(item.discountValue)),
+      vatRate: quotedRate === undefined ? lineVatRate(vat.method, companyRate, productRate) : toHundredths(quotedRate),
     }
   })
+  const amounts = calculateAmounts(inputs)
+
+  const lines = amounts.lines.map((line, index) => ({
+    lineNo: index + 1,
+    productId: line.product.id,
+    description: line.item.description ?? line.product.title,
+    quantity: line.item.quantity,
+    unitPrice: fromHundredths(line.unitPrice),
+    unitCost: line.product.cost,
+    warrantyMonths: line.product.warrantyMonths,
+    discountType: line.discountType,
+    discountValue: fromHundredths(line.discountValue),
+    taxRate: fromHundredths(line.vatRate),
+    subtotal: fromHundredths(line.subtotal),
+    discountAmount: fromHundredths(line.discount),
+    taxAmount: fromHundredths(line.vat),
+    lineTotal: fromHundredths(line.total),
+  }))
+  const totals = {
+    subtotal: fromHundredths(amounts.subtotal),
+    discountTotal: fromHundredths(amounts.discount),
+    taxTotal: fromHundredths(amounts.vat),
+    grandTotal: fromHundredths(amounts.grandTotal),
+    vatMethod: vat.method,
+    calculationVersion: CALCULATION_VERSION,
+  }
+  return { lines, totals }
 }
 
 function assertPayment(method: InvoicePaymentMethod | null, details: string | null) {
