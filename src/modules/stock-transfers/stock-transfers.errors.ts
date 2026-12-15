@@ -43,13 +43,6 @@ export class StockTransferInvoiceError extends AppError {
   }
 }
 
-/** The serial numbers sent or received don't match the units the line can take. */
-export class StockTransferSerialsError extends AppError {
-  constructor(message: string, serialNumbers: string[] = []) {
-    super(409, "STOCK_TRANSFER_SERIALS", message, { serialNumbers })
-  }
-}
-
 /** An invoice whose stock is on a transfer can't be issued until it has been received. */
 export class InvoiceStockOnTransferError extends AppError {
   constructor(transfers: { stockTransferNumber: string; quantity: number }[]) {

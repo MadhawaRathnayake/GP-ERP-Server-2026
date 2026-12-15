@@ -247,9 +247,9 @@ sales` with no charge, and the CHECK "Invoice_sales_only_check" lets a service o
 (`repairId`), a warranty claim's (`warrantyClaimId`) or an imported old one (`isImported`). The invoice's type fields
 (`repairReceiveNoteId`, `troubleshootId` as old-system text, the `oldInvoiceId` / `oldSerialItemId` links with their
 numbers, `productModel`) are only on those; `quotations.references.ts` checks the links for the after-sales modules.
-Serial numbers are being built from `docs/plans/serial-numbers.md` (steps 1–4 done: one stock figure, stock
-adjustments, `modules/serial-items`, `modules/accessories`, GRN deliveries, invoice serials (`invoices.serials.ts`) and
-warranty). Delivery notes exist (`src/modules/delivery-notes/`) up to issuing: draft on finalize, item
+Serial numbers follow `docs/plans/serial-numbers.md` §C: stock is counted in quantities, a serial is optional at the
+GRN and recorded at sale, and every rule about units is in `modules/serial-items/serial-items.units.ts` (read it before
+changing anything about units). Delivery notes exist (`src/modules/delivery-notes/`) up to issuing: draft on finalize, item
 verifier, then item issuer; "Delivered", dispatch date, delivery method and the PDF aren't built yet.
 
 ## Known pitfalls

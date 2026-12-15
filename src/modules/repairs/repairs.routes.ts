@@ -111,7 +111,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description:
           "In progress only (409 `REPAIR_STATUS`). `parts` replaces every part: added or increased ones are held (checked " +
           "as on create), decreased or removed ones given back; units scanned for a part that no longer fits them (gone, " +
-          "another warehouse, fewer units) are taken off. Setting a non-GP repair's `serviceCharge` to 0 needs " +
+          "fewer units) are taken off. Setting a non-GP repair's `serviceCharge` to 0 needs " +
           "`REPAIRS.NO_CHARGE` (403).",
       },
       config: { permission: "REPAIRS.EDIT" },
@@ -127,13 +127,15 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: scanRepairSerialBody,
         response: { 200: scannedRepairUnit },
         description:
-          "In progress only. Scans a unit (its serial or an accessory's) for a serial-tracked part: held for the repair, " +
-          "still in stock. 404 when no unit has it; 409 `SERIAL_NOT_AVAILABLE` with the reason (not a part of this repair, " +
-          "already scanned, held for another repair or on an invoice, not in stock, in another warehouse, all scanned).",
+          "In progress only. Scans a unit (its serial or an accessory's) for a part: held for the repair, still in stock. " +
+          "Serial-tracked parts need one per unit before Complete, quantity-tracked ones may have some. 404 `SERIAL_NOT_FOUND` " +
+          "when no unit has it: send it again with `newSerialProductId` to register it as a new serial of that part " +
+          "(409 `NO_STOCK_WITHOUT_SERIAL` when all the product's stock has serials). 409 `SERIAL_NOT_AVAILABLE` with the " +
+          "reason (not a part of this repair, already scanned, held for another repair or on an invoice, not in stock, all scanned).",
       },
       config: { permission: "REPAIRS.EDIT" },
     },
-    (req) => scanRepairSerial(req.params.id, req.body.code, actorOf(req)),
+    (req) => scanRepairSerial(req.params.id, req.body, actorOf(req)),
   )
 
   app.delete(

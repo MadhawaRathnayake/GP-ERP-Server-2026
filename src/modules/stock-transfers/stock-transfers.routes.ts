@@ -62,8 +62,6 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "StockTransferShipmentItem",
           "StockTransferReceipt",
           "StockTransferReceiptItem",
-          "StockTransferSerialItem",
-          "SerialItem",
           "Invoice",
           "Product",
           "User",
@@ -154,8 +152,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         response: { 201: stockTransfer },
         description:
           "Approved or in transit only (409 `STOCK_TRANSFER_STATUS`). Per line, at most what is left to send (409 " +
-          "`STOCK_TRANSFER_QUANTITY`); serial products list a serial per unit, in stock in the source and not on a draft " +
-          "invoice, or the line's invoice's units (409 `STOCK_TRANSFER_SERIALS`, `SERIAL_ITEMS_NOT_AVAILABLE`, `SERIAL_ITEMS_PICKED`).",
+          "`STOCK_TRANSFER_QUANTITY`). Quantities only: no serial numbers.",
       },
       config: { permission: "STOCK_TRANSFERS.SEND" },
     },
@@ -170,8 +167,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: createReceiptBody,
         response: { 201: stockTransfer },
         description:
-          "In transit only (409 `STOCK_TRANSFER_STATUS`). Per line, at most what is in transit (409 `STOCK_TRANSFER_QUANTITY`); " +
-          "serial products list a serial per unit, only this line's units in transit (409 `STOCK_TRANSFER_SERIALS`). " +
+          "In transit only (409 `STOCK_TRANSFER_STATUS`). Per line, at most what is in transit (409 `STOCK_TRANSFER_QUANTITY`). " +
           "Completed once everything has been received.",
       },
       config: { permission: "STOCK_TRANSFERS.RECEIVE" },

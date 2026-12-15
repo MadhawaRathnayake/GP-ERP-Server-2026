@@ -1,4 +1,4 @@
-import type { Prisma } from "#generated/prisma/client.js"
+import type { Prisma, TrackingType } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
@@ -27,10 +27,10 @@ import {
 } from "./repairs.parts.js"
 import { LIVE_STATUSES as LIVE_INVOICE_STATUSES } from "#modules/repair-invoices/repair-invoices.rules.js"
 import { allows, makesFree, OPEN_STATUSES, partChanges, picksToRelease, type PartLine } from "./repairs.rules.js"
-import type { CreateRepairBody, ListRepairsQuery, UpdateRepairBody } from "./repairs.schema.js"
+import type { CreateRepairBody, ListRepairsQuery, ScanRepairSerialBody, UpdateRepairBody } from "./repairs.schema.js"
 
 // Repairs (docs/plans/after-sales.md step 3, D19–D21): the old GPR, made from a repair received note confirmed for
-// repair, at most one per note, ever. In progress, its spare parts are held and their serial units scanned; Complete
+// repair, at most one per note, ever. In progress, its spare parts are held and their units scanned; Complete
 // (needs a service charge and every unit) uses the parts; Reopen brings a completed one back in progress. Cancelling
 // and reopening the whole job are the note's (repair-received-notes.service.ts). Every change moves the note's status
 // with it and is written to the job's history, in one transaction (D9). Locks, in this order: the note, the repair,
@@ -74,7 +74,7 @@ const detailInclude = {
   parts: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
-    include: { product: { select: { sku: true, title: true, trackingType: true } }, warehouse: { select: { name: true } } },
+    include: { product: { select: { sku: true, title: true } }, warehouse: { select: { name: true } } },
   },
   picks: { where: livePick, orderBy: { id: "asc" }, select: { productId: true, serialItem: { select: { id: true, serialNumber: true } } } },
   completer: person,
@@ -168,7 +168,7 @@ export async function createRepair(
         createdBy: actor.id,
       },
     })
-    await tx.repairPart.createMany({ data: partRows(repair.id, parts, actor) })
+    await tx.repairPart.createMany({ data: await partRows(tx, repair.id, parts, [], actor) })
     await holdParts(tx, repair, parts, "Part of the repair", actor)
     await setNoteStatus(tx, note.id, "repairCreated", actor)
     await recordJobEvent(tx, { repairReceivedNoteId, repairId: repair.id, action: "repairCreated", fromStatus: note.status, toStatus: "repairCreated" }, actor)
@@ -196,23 +196,23 @@ export async function updateRepair(id: number, { parts, ...data }: UpdateRepairB
       await lockProducts(tx, [...hold, ...release])
       await holdParts(tx, repair, hold, "Part added to the repair", actor)
       await releaseParts(tx, repair, release, "Part taken off the repair", actor)
-      const picks = await tx.repairSerialItem.findMany({ where: { repairId: id, ...livePick }, select: { productId: true, serialItem: { select: { warehouseId: true } } } })
-      const unpick = picksToRelease(parts, picks.map((pick) => ({ productId: pick.productId, warehouseId: pick.serialItem.warehouseId })))
+      const picks = await tx.repairSerialItem.findMany({ where: { repairId: id, ...livePick }, select: { productId: true } })
+      const unpick = picksToRelease(parts, picks)
       if (unpick.length > 0) await releasePicks(tx, id, actor, unpick)
       await tx.repairPart.updateMany({ where: { repairId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
-      await tx.repairPart.createMany({ data: partRows(id, parts, actor) })
+      await tx.repairPart.createMany({ data: await partRows(tx, id, parts, before, actor) })
     }
     await tx.repair.update({ where: { id }, data: { ...data, ...modified } })
   })
   return getRepair(id)
 }
 
-/** Scans a unit for one of the repair's serial-tracked parts (repairs.parts.ts, scanPart). */
-export async function scanRepairSerial(id: number, code: string, actor: Actor) {
+/** Scans a unit for one of the repair's parts, or a new serial for it (repairs.parts.ts, scanPart). */
+export async function scanRepairSerial(id: number, { code, newSerialProductId }: ScanRepairSerialBody, actor: Actor) {
   return db.$transaction(async (tx) => {
     const { repair } = await lockJob(tx, id)
     if (!allows("scan", repair.status)) throw new RepairStatusError(repair.repairNumber, repair.status, "changed")
-    const unit = await scanPart(tx, repair, code, actor)
+    const unit = await scanPart(tx, repair, code, newSerialProductId, actor)
     await touch(tx, id, actor) // so the live event tells open pages
     return unit
   })
@@ -330,8 +330,15 @@ function touch(tx: Tx, id: number, actor: Actor) {
   return tx.repair.update({ where: { id }, data: { modifiedBy: actor.id, modifiedAt: new Date() } })
 }
 
-function partRows(repairId: number, parts: readonly PartLine[], actor: Actor) {
-  return parts.map((part, index) => ({ repairId, lineNo: index + 1, ...part, createdBy: actor.id }))
+/**
+ * The parts' rows to save. Each keeps the tracking type it had on the repair (`before`), else takes its product's, so a
+ * repair keeps its rule if a product's tracking type changes (docs/plans/serial-numbers.md §C).
+ */
+async function partRows(tx: Tx, repairId: number, parts: readonly PartLine[], before: readonly { productId: string; trackingType: TrackingType }[], actor: Actor) {
+  const products = await tx.product.findMany({ where: { id: { in: parts.map((part) => part.productId) } }, select: { id: true, trackingType: true } })
+  const trackingTypeOf = (productId: string) =>
+    before.find((part) => part.productId === productId)?.trackingType ?? products.find((product) => product.id === productId)!.trackingType
+  return parts.map((part, index) => ({ repairId, lineNo: index + 1, ...part, trackingType: trackingTypeOf(part.productId), createdBy: actor.id }))
 }
 
 /**

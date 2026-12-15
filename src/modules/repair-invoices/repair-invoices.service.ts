@@ -363,7 +363,7 @@ function assertPayment(method: Parameters<typeof paymentProblems>[1], details: s
 
 /**
  * One line per spare part of the repair, in its order: the quantity used, the price (partPrices), the product's title,
- * cost and warranty, the VAT rate, no discount, and its amounts as a sales line has them. 403 when they or the service
+ * cost and warranty, the part's tracking type, the VAT rate, no discount, and its amounts as a sales line has them. 403 when they or the service
  * charge change the prices and the user may not (changesPrices).
  */
 async function buildLines(
@@ -377,7 +377,7 @@ async function buildLines(
   const parts = await tx.repairPart.findMany({
     where: { repairId, isDeleted: false },
     orderBy: { lineNo: "asc" },
-    select: { productId: true, quantity: true, product: { select: { title: true, price: true, cost: true, warrantyMonths: true } } },
+    select: { productId: true, quantity: true, trackingType: true, product: { select: { title: true, price: true, cost: true, warrantyMonths: true } } },
   })
   const productPrices = parts.map((part) => ({ productId: part.productId, price: part.product.price }))
   const priced = partPrices(productPrices, sent, current)
@@ -403,6 +403,7 @@ async function buildLines(
       description: part.product.title,
       unitCost: part.product.cost,
       warrantyMonths: part.product.warrantyMonths,
+      trackingType: part.trackingType,
       ...linePricing,
       ...lineAmounts(linePricing),
     }

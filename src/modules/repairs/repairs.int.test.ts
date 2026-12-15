@@ -79,8 +79,9 @@ afterAll(async () => {
   await db.repair.deleteMany({ where: { id: { in: repairIds } } })
   await db.repairReceivedNoteItem.deleteMany({ where: { repairReceivedNoteId: noteId } })
   await db.repairReceivedNote.deleteMany({ where: { id: noteId } })
-  await db.serialItemMovement.deleteMany({ where: { serialItemId: { in: unitIds } } })
-  await db.serialItem.deleteMany({ where: { id: { in: unitIds } } })
+  // Every unit of the test products, the ones a scan registered too.
+  await db.serialItemMovement.deleteMany({ where: { serialItem: { productId: { in: [partId, serialPartId] } } } })
+  await db.serialItem.deleteMany({ where: { productId: { in: [partId, serialPartId] } } })
   await db.stockMovement.deleteMany({ where: { productId: { in: [partId, serialPartId] } } })
   await db.stockLevel.deleteMany({ where: { productId: { in: [partId, serialPartId] } } })
   await db.product.deleteMany({ where: { id: { in: [partId, serialPartId] } } })
@@ -166,10 +167,20 @@ describe("a repair job's life", () => {
 
   it("scans a unit for a serial part, refusing a second scan and more units than the part has", async () => {
     const res = await call("POST", `/repairs/${repairId}/serials`, { code: serials[0]!.toLowerCase() })
-    expect(res.json()).toEqual({ serialItemId: unitIds[0], serialNumber: serials[0], sku: `TEST-${stamp}-S` })
+    expect(res.json()).toEqual({ serialItemId: unitIds[0], serialNumber: serials[0], sku: `TEST-${stamp}-S`, isNew: false })
     expect((await call("POST", `/repairs/${repairId}/serials`, { code: serials[0] })).json().error.message).toContain("already scanned")
     expect((await call("POST", `/repairs/${repairId}/serials`, { code: serials[1] })).json().error.message).toContain("are scanned")
     expect((await call("POST", `/repairs/${repairId}/serials`, { code: "NOT-A-UNIT-123" })).statusCode).toBe(404)
+  })
+
+  it("registers a new serial for a part only when asked, and takes it off again", async () => {
+    const code = `TEST-RP-NEW-${stamp}`
+    expect((await call("POST", `/repairs/${repairId}/serials`, { code })).json().error.code).toBe("SERIAL_NOT_FOUND")
+    const res = await call("POST", `/repairs/${repairId}/serials`, { code, newSerialProductId: partId })
+    expect(res.json()).toMatchObject({ serialNumber: code, isNew: true })
+    expect(await unitStatus(res.json().serialItemId)).toEqual({ status: "inStock", warehouseId: mainId })
+    expect((await call("DELETE", `/repairs/${repairId}/serials/${res.json().serialItemId}`)).statusCode).toBe(204)
+    expect(await stockOf(partId)).toEqual({ available: 3, committed: 2, onHand: 5 })
   })
 
   it("gives back a part taken off, with its scanned units", async () => {
@@ -182,8 +193,11 @@ describe("a repair job's life", () => {
     await call("POST", `/repairs/${repairId}/serials`, { code: serials[1] })
   })
 
-  it("completes: the parts leave stock and the unit is used", async () => {
+  it("completes: the parts leave stock and the unit is used, each part by the tracking type it was added with", async () => {
+    // The counted part's product is now serial-tracked: the repair still completes without its units.
+    await db.product.update({ where: { id: partId }, data: { trackingType: "serial" } })
     const res = await call("POST", `/repairs/${repairId}/complete`)
+    await db.product.update({ where: { id: partId }, data: { trackingType: "quantity" } })
     expect(res.json()).toMatchObject({ status: "completed", completer: { id: user.id }, serviceCharge: 1500, repairReceivedNote: { status: "repairCompleted" } })
     expect(await stockOf(partId)).toEqual({ available: 4, committed: 0, onHand: 4 })
     expect(await stockOf(serialPartId)).toEqual({ available: 1, committed: 0, onHand: 1 })

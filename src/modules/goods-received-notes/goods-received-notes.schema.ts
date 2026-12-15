@@ -15,10 +15,10 @@ export const goodsReceivedNoteIdParams = z.object({ id: intId })
 export const orderParams = z.object({ internalRequisitionId: intId })
 
 export const goodsReceivedNoteStatus = z
-  .enum(["partiallyCompleted", "needSerialNumbers", "completed"])
+  .enum(["partiallyCompleted", "finalizedWithoutSerials", "completed"])
   .describe(
-    "Worked out by the server: needSerialNumbers while a serial-tracked line has fewer units than it received, else " +
-      "partiallyCompleted while something ordered is still to come, else completed",
+    "Worked out by the server: partiallyCompleted while something ordered is still to come, else " +
+      "finalizedWithoutSerials while a serial-tracked line has fewer serials than it received (optional), else completed",
   )
 
 const party = z.object({ id: z.string(), name: z.string() })
@@ -41,7 +41,7 @@ export const goodsReceivedNoteItem = z.object({
   serialsMissing: z
     .number()
     .int()
-    .describe("Serial-tracked: the serials still to add, receivedQuantity − serialsEntered, leaving out imported deliveries"),
+    .describe("Serial-tracked: the serials that can still be added (optional), receivedQuantity − serialsEntered, leaving out imported deliveries"),
 })
 
 export const goodsReceivedNoteDelivery = z.object({
@@ -195,7 +195,7 @@ export const addSerialsBody = z.object({
     .array(unitInput)
     .min(1)
     .max(500)
-    .describe("New units of a serial-tracked line, at most its serials still missing; each goes into stock"),
+    .describe("Serials for units of a serial-tracked line, at most its serials still missing; the goods are in stock already"),
 })
 
 export type ListGoodsReceivedNotesQuery = z.infer<typeof listGoodsReceivedNotesQuery>

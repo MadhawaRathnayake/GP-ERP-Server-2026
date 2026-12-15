@@ -68,20 +68,20 @@ describe("partChanges", () => {
 })
 
 describe("picksToRelease", () => {
-  const pick = (productId: string, warehouseId: number | null = 2) => ({ productId, warehouseId })
+  const pick = (productId: string) => ({ productId })
 
   it("keeps units that still fit their part", () => {
     expect(picksToRelease([part("A", 2)], [pick("A"), pick("A")])).toEqual([])
   })
 
-  it("takes off the units of a part that is gone, moved to another warehouse or has fewer units", () => {
-    expect(picksToRelease([part("B", 1, 1), part("C", 1)], [pick("A"), pick("B"), pick("C"), pick("C")])).toEqual(["A", "B", "C"])
+  it("takes off the units of a part that is gone or has fewer units, and keeps those of a part moved to another warehouse", () => {
+    expect(picksToRelease([part("B", 1, 1), part("C", 1)], [pick("A"), pick("B"), pick("C"), pick("C")])).toEqual(["A", "C"])
   })
 })
 
 describe("missingSerials", () => {
-  const serial = (productId: string, quantity: number) => ({ productId, quantity, product: { sku: `SKU-${productId}`, trackingType: "serial" } })
-  const counted = (productId: string, quantity: number) => ({ productId, quantity, product: { sku: `SKU-${productId}`, trackingType: "quantity" } })
+  const serial = (productId: string, quantity: number) => ({ productId, quantity, trackingType: "serial" as const, product: { sku: `SKU-${productId}` } })
+  const counted = (productId: string, quantity: number) => ({ productId, quantity, trackingType: "quantity" as const, product: { sku: `SKU-${productId}` } })
 
   it("needs a unit for every unit of a serial-tracked part only", () => {
     expect(missingSerials([serial("A", 2), counted("B", 5)], [{ productId: "A" }, { productId: "A" }])).toEqual([])

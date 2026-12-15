@@ -278,8 +278,8 @@ export interface StockProblem {
 
 /**
  * The products whose figures break the rule of the stock model (§3): available isn't on hand − committed − reserved,
- * in transit isn't what open transfer lines have sent and not received, or a warehouse holds more serial units than its
- * stock. Empty when stock is right. `productIds` limits the check to those products.
+ * in transit isn't what open transfer lines have sent and not received, or more units are recorded with the company than
+ * its stock. Empty when stock is right. `productIds` limits the check to those products.
  */
 export async function checkStock(productIds?: readonly string[]): Promise<StockProblem[]> {
   const only = productIds?.length ? Prisma.sql`AND p.id IN (${Prisma.join(productIds)})` : Prisma.empty
@@ -298,16 +298,16 @@ export async function checkStock(productIds?: readonly string[]): Promise<StockP
     WHERE (p."stockAvailable" <> COALESCE(o."onHand", 0) - p."stockCommitted" - COALESCE(o.reserved, 0)
        OR p."stockInTransit" <> COALESCE(t.travelling, 0)) ${only}
     ORDER BY p.id`
-  const crowded = await db.$queryRaw<{ productId: string; sku: string; warehouse: string; units: number; onHand: number }[]>`
-    SELECT p.id AS "productId", p.sku, w.name AS warehouse, COUNT(*)::int AS units, COALESCE(MAX(l."onHand"), 0)::int AS "onHand"
-    FROM "SerialItem" s
-    JOIN "Product" p ON p.id = s."productId"
-    JOIN "Warehouse" w ON w.id = s."warehouseId"
-    LEFT JOIN "StockLevel" l ON l."productId" = s."productId" AND l."warehouseId" = s."warehouseId"
-    WHERE NOT s."isDeleted" ${only}
-    GROUP BY p.id, p.sku, w.name
-    HAVING COUNT(*) > COALESCE(MAX(l."onHand"), 0)
-    ORDER BY p.id, w.name`
+  // A product can't have more units with the company than stock (on hand anywhere and in transit): units carry no
+  // reliable warehouse, so this is counted per product (docs/plans/serial-numbers.md §C).
+  const crowded = await db.$queryRaw<{ productId: string; sku: string; units: number; stock: number }[]>`
+    SELECT p.id AS "productId", p.sku, u.units::int AS units, (COALESCE(o."onHand", 0) + p."stockInTransit")::int AS stock
+    FROM "Product" p
+    JOIN (SELECT "productId", COUNT(*) AS units FROM "SerialItem" WHERE "warehouseId" IS NOT NULL AND NOT "isDeleted" GROUP BY "productId") u
+      ON u."productId" = p.id
+    LEFT JOIN (SELECT "productId", SUM("onHand") AS "onHand" FROM "StockLevel" GROUP BY "productId") o ON o."productId" = p.id
+    WHERE u.units > COALESCE(o."onHand", 0) + p."stockInTransit" ${only}
+    ORDER BY p.id`
   return [
     ...figures.map(({ productId, sku, available, committed, inTransit, onHand, reserved, travelling }) => ({
       productId,
@@ -317,10 +317,10 @@ export async function checkStock(productIds?: readonly string[]): Promise<StockP
           ? `${inTransit} in transit, but stock transfers have ${travelling} sent and not received`
           : `${available} available, but ${onHand} on hand − ${committed} committed − ${reserved} reserved = ${onHand - committed - reserved}`,
     })),
-    ...crowded.map(({ productId, sku, warehouse, units, onHand }) => ({
+    ...crowded.map(({ productId, sku, units, stock }) => ({
       productId,
       sku,
-      problem: `${units} units in ${warehouse}, but only ${onHand} on hand there`,
+      problem: `${units} units recorded with the company, but only ${stock} in stock (on hand and in transit)`,
     })),
   ]
 }

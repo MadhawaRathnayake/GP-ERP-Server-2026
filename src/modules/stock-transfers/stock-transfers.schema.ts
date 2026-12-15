@@ -2,7 +2,6 @@ import { z } from "zod"
 import { pageQuery, pageResult } from "#http/pagination.js"
 import { approvalList } from "#modules/approvals/approvals.schema.js"
 import { dateOnly, documentListLimit, onlySearchesAbove100, searchText } from "#modules/quotations/quotations.schema.js"
-import { serialNumberText } from "#modules/serial-items/serial-items.schema.js"
 import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -30,16 +29,6 @@ export const stockTransferItem = z.object({
   receivedQuantity: z.number().int().describe("In transit = sentQuantity − receivedQuantity"),
   invoiceId: z.number().int().nullable().describe("The finalized invoice whose committed stock this line moves"),
   invoice: z.object({ id: z.number().int(), invoiceNumber: z.string().nullable() }).nullable(),
-  serialItems: z
-    .array(
-      z.object({
-        serialItemId: z.number().int(),
-        serialItem: z.object({ serialNumber: z.string() }),
-        shipmentId: z.number().int(),
-        receiptId: z.number().int().nullable().describe("null while in transit"),
-      }),
-    )
-    .describe("The units sent on this line, with the shipment and receipt of each"),
 })
 
 const movedItem = z.object({ id: z.number().int(), stockTransferItemId: z.number().int(), quantity: z.number().int() })
@@ -143,15 +132,10 @@ export const updateStockTransferBody = stockTransferFields.partial()
 
 export const cancelStockTransferBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
 
-/** One line of a shipment or receipt: how many now, and for a serial product the serial of each unit. */
-const batchItemInput = z.object({
+/** One line of a shipment or receipt: how many now. Transfers move quantities only: serial numbers sent are refused (400). */
+const batchItemInput = z.strictObject({
   stockTransferItemId: z.number().int().positive().max(2147483647),
   quantity: z.number().int().min(1).max(1_000_000),
-  serialNumbers: z
-    .array(serialNumberText)
-    .max(1000)
-    .default([])
-    .describe("Serial-tracked products: one serial (or accessory serial) per unit, as many as quantity"),
 })
 
 const batchBody = z.object({

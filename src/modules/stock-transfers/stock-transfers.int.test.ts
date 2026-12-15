@@ -248,7 +248,7 @@ describe("a stock transfer's life", () => {
   })
 })
 
-describe("serial units on a transfer", () => {
+describe("a serial product on a transfer", () => {
   let id: number
   let lineId: number
 
@@ -259,36 +259,30 @@ describe("serial units on a transfer", () => {
     await call("POST", `/${id}/approve`)
   })
 
-  it("sends only units scanned one per unit, in stock in the source", async () => {
-    const short = await call("POST", `/${id}/shipments`, { items: [{ stockTransferItemId: lineId, quantity: 2, serialNumbers: [serial(1)] }] })
-    expect(short.json().error.code).toBe("STOCK_TRANSFER_SERIALS")
-    const unknown = await call("POST", `/${id}/shipments`, { items: [{ stockTransferItemId: lineId, quantity: 2, serialNumbers: [serial(1), "TEST-NOPE"] }] })
-    expect(unknown.json().error).toMatchObject({ code: "STOCK_TRANSFER_SERIALS", details: { serialNumbers: ["TEST-NOPE"] } })
+  // Transfers move quantities only: the units keep the warehouse they were last seen in until a scan records another.
+  it("sends and receives a count, leaving the units as they are", async () => {
+    const unitsBefore = await db.serialItem.findMany({ where: { productId: serialProductId }, orderBy: { id: "asc" }, select: { status: true, warehouseId: true } })
 
-    const res = await call("POST", `/${id}/shipments`, { items: [{ stockTransferItemId: lineId, quantity: 2, serialNumbers: [serial(1), serial(2).toLowerCase()] }] })
-    expect(res.statusCode).toBe(201)
-    expect(res.json().items[0].serialItems.map((unit: { serialItem: { serialNumber: string } }) => unit.serialItem.serialNumber)).toEqual([serial(1), serial(2)])
-    const units = await db.serialItem.findMany({ where: { productId: serialProductId }, orderBy: { serialNumber: "asc" }, select: { status: true, warehouseId: true } })
-    expect(units).toEqual([
-      { status: "inTransit", warehouseId: null },
-      { status: "inTransit", warehouseId: null },
-      { status: "inStock", warehouseId: mainId },
-    ])
+    const sent = await call("POST", `/${id}/shipments`, { items: [{ stockTransferItemId: lineId, quantity: 2 }] })
+    expect(sent.statusCode).toBe(201)
+    expect(await figures(serialProductId)).toMatchObject({ main: { onHand: 1 }, inTransit: 2 })
     await expectStockRight()
-  })
 
-  it("receives only this line's units in transit, into the destination", async () => {
-    const wrong = await call("POST", `/${id}/receipts`, { items: [{ stockTransferItemId: lineId, quantity: 1, serialNumbers: [serial(3)] }] })
-    expect(wrong.json().error).toMatchObject({ code: "STOCK_TRANSFER_SERIALS", details: { serialNumbers: [serial(3)] } })
-    const res = await call("POST", `/${id}/receipts`, { items: [{ stockTransferItemId: lineId, quantity: 2, serialNumbers: [serial(2), serial(1)] }] })
-    expect(res.json().status).toBe("completed")
-    const moved = await db.serialItem.findMany({ where: { serialNumber: { in: [serial(1), serial(2)] } }, select: { status: true, warehouseId: true } })
-    expect(moved).toEqual([
-      { status: "inStock", warehouseId: replacementId },
-      { status: "inStock", warehouseId: replacementId },
-    ])
+    const received = await call("POST", `/${id}/receipts`, { items: [{ stockTransferItemId: lineId, quantity: 2 }] })
+    expect(received.json().status).toBe("completed")
     expect(await figures(serialProductId)).toMatchObject({ available: 3, main: { onHand: 1 }, replacement: { onHand: 2 } })
     await expectStockRight()
+
+    const unitsAfter = await db.serialItem.findMany({ where: { productId: serialProductId }, orderBy: { id: "asc" }, select: { status: true, warehouseId: true } })
+    expect(unitsAfter).toEqual(unitsBefore)
+  })
+
+  it("refuses serial numbers sent with a count", async () => {
+    const res = await create([{ productId: serialProductId, quantity: 1 }])
+    await call("POST", `/${res.json().id}/approve`)
+    const sent = await call("POST", `/${res.json().id}/shipments`, { items: [{ stockTransferItemId: res.json().items[0].id, quantity: 1, serialNumbers: [serial(1)] }] })
+    expect(sent.statusCode).toBe(400)
+    await call("POST", `/${res.json().id}/cancel`, { reason: "Test done" })
   })
 })
 

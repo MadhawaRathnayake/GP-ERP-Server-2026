@@ -24,7 +24,7 @@
 // - Serial numbers come with import-old-serials.ts, which needs these invoices.
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
-import { Prisma, type DiscountType, type InvoicePaymentMethod, type InvoiceStatus, type SalesDocumentType } from "#generated/prisma/client.js"
+import { Prisma, type DiscountType, type InvoicePaymentMethod, type InvoiceStatus, type SalesDocumentType, type TrackingType } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { addMonths } from "#modules/invoices/invoices.rules.js"
 import {
@@ -122,7 +122,7 @@ const mainBranchId = (await db.branch.findUniqueOrThrow({ where: { code: "01" },
 const [users, customers, products, quotations] = await Promise.all([
   db.user.findMany({ select: { id: true, name: true, email: true } }),
   db.customer.findMany({ select: { id: true, code: true, phones: true, contactPhones: true } }),
-  db.product.findMany({ select: { id: true, sku: true, title: true, cost: true, warrantyMonths: true } }),
+  db.product.findMany({ select: { id: true, sku: true, title: true, cost: true, warrantyMonths: true, trackingType: true } }),
   db.quotation.findMany({ select: { id: true, quotationNumber: true, salesOrderId: true } }),
 ])
 const fallbackUser = users.find((u) => u.email.toLowerCase() === FALLBACK_USER_EMAIL)
@@ -176,7 +176,8 @@ const oldInvoices = lines<OldInvoice>("invoices.json").sort(
     a._id.$oid.localeCompare(b._id.$oid),
 )
 
-type Line = LinePricing & LineAmounts & { lineNo: number; productId: string; description: string; unitCost: Prisma.Decimal; warrantyMonths: number; warrantyEndsAt: Date | null }
+type Line = LinePricing &
+  LineAmounts & { lineNo: number; productId: string; description: string; unitCost: Prisma.Decimal; warrantyMonths: number; warrantyEndsAt: Date | null; trackingType: TrackingType }
 // salesOrderId is given when writing: the quotation's order, or a new one.
 type Converted = { invoice: Omit<Prisma.InvoiceCreateManyInput, "salesOrderId"> & { id: number }; items: Line[]; oldInvoiceNum: string | null }
 const converted: Converted[] = []
@@ -281,6 +282,7 @@ for (const old of oldInvoices) {
         ...lineAmounts(pricing),
         warrantyMonths,
         warrantyEndsAt: isFinal && warrantyMonths > 0 ? addMonths(date, warrantyMonths) : null,
+        trackingType: product.trackingType,
       })
     }
   }

@@ -1,4 +1,4 @@
-import { Prisma, type InvoiceStatus, type TroubleshootStatus } from "#generated/prisma/client.js"
+import { Prisma, type InvoiceStatus, type TrackingType, type TroubleshootStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
@@ -7,7 +7,7 @@ import type { PermissionKey } from "#security/permissions.js"
 import { InsufficientStockError } from "#modules/invoices/invoices.errors.js"
 import { paymentProblems, quantitiesByProduct, stockShortages } from "#modules/invoices/invoices.rules.js"
 import { releasePicksBeyondLines, releaseSerial, scanSerial } from "#modules/invoices/invoices.serials.js"
-import { assertActiveCustomer, cancelStock, createDeliveryNote, finalizeStock } from "#modules/invoices/invoices.service.js"
+import { assertActiveCustomer, cancelStock, createDeliveryNote, finalizeStock, trackingTypesOnDraft } from "#modules/invoices/invoices.service.js"
 import type { ScanSerialBody } from "#modules/invoices/invoices.schema.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { lineAmounts } from "#modules/quotations/quotations.amounts.js"
@@ -248,7 +248,7 @@ export async function updateWarrantyInvoice(
       let built: Parameters<typeof warrantyInvoiceTotals>[0]
       if (lines === undefined) built = await currentLines(tx, id)
       else {
-        const replaced = await buildLines(tx, lines, claim, settings.vatRate, today(settings.timezone))
+        const replaced = await buildLines(tx, lines, claim, settings.vatRate, today(settings.timezone), await trackingTypesOnDraft(tx, id))
         await tx.invoiceItem.updateMany({ where: { invoiceId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
         await tx.invoiceItem.createMany({ data: replaced.map((line) => ({ ...line, invoiceId: id, createdBy: actor.id })) })
         await releasePicksBeyondLines(tx, id, replaced, actor)
@@ -316,7 +316,7 @@ export async function finalizeWarrantyInvoice(id: number, actor: Actor) {
 
     const items = await tx.invoiceItem.findMany({
       where: { invoiceId: id, isDeleted: false },
-      select: { id: true, productId: true, quantity: true, warrantyMonths: true, warrantyChoice: true, product: { select: { sku: true, trackingType: true } } },
+      select: { id: true, productId: true, quantity: true, warrantyMonths: true, warrantyChoice: true, trackingType: true, product: { select: { sku: true } } },
     })
     const day = today(settings.timezone)
     const faultyEndsAt = await faultyWarrantyEnd(tx, claim)
@@ -520,17 +520,26 @@ export async function faultyWarrantyEnd(reader: Tx | typeof db, claim: { product
 }
 
 /**
- * One line per replacement product: 0.00, no discount, the product's title and cost, the VAT rate, and the warranty
- * chosen (lineWarranty; 400 with the reason when it can't be had). A serial-tracked product is on one line, so each
- * scanned unit belongs to exactly one. Refused (409) when a product hasn't enough available.
+ * One line per replacement product: 0.00, no discount, the product's title, cost and tracking type (kept for a product
+ * already on the draft, `trackingTypesBefore`), the VAT rate, and the warranty chosen (lineWarranty; 400 with the reason
+ * when it can't be had). A serial-tracked product is on one line, so the units it needs are that line's quantity.
+ * Refused (409) when a product hasn't enough available.
  */
-async function buildLines(tx: Tx, lines: readonly ReplacementLineInput[], claim: Claim, vatRate: number, day: Date) {
+async function buildLines(
+  tx: Tx,
+  lines: readonly ReplacementLineInput[],
+  claim: Claim,
+  vatRate: number,
+  day: Date,
+  trackingTypesBefore: ReadonlyMap<string, TrackingType> = new Map(),
+) {
   const products = await tx.product.findMany({
     where: { id: { in: [...new Set(lines.map((line) => line.productId))] } },
     select: { id: true, sku: true, title: true, cost: true, warrantyMonths: true, trackingType: true, stockAvailable: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
-  const serial = lines.filter((line) => byId.get(line.productId)?.trackingType === "serial").map((line) => line.productId)
+  const trackingTypeOf = (productId: string) => trackingTypesBefore.get(productId) ?? byId.get(productId)?.trackingType
+  const serial = lines.filter((line) => trackingTypeOf(line.productId) === "serial").map((line) => line.productId)
   const twice = serial.find((productId, index) => serial.indexOf(productId) !== index)
   if (twice) throw new BadRequestError(`${byId.get(twice)!.sku} is tracked by serial number: put all of it on one line`)
   const shortages = stockShortages(quantitiesByProduct(lines), products)
@@ -550,6 +559,7 @@ async function buildLines(tx: Tx, lines: readonly ReplacementLineInput[], claim:
       productId: product.id,
       description: product.title,
       unitCost: product.cost,
+      trackingType: trackingTypeOf(product.id)!,
       ...warranty,
       ...linePricing,
       ...lineAmounts(linePricing),

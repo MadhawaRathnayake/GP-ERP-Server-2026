@@ -580,22 +580,23 @@ model StockLevel {
 }
 
 // ─── Serial numbers ──────────────────────────────────────────────────────────
-// docs/plans/serial-numbers.md. Every physical unit of a trackingType = serial product is a SerialItem; its stock in
-// hand is the number of its units in stock (plus old stock that has no serial yet, until it is registered).
+// docs/plans/serial-numbers.md §C. A SerialItem records one physical unit's serial number; it never moves stock, which
+// is counted in quantities (StockLevel). Units are registered on a GRN, by a stock adjustment, or when a serial is first
+// scanned at a sale or repair; a serial-tracked product needs one for every unit it sells or uses.
 
 enum SerialItemStatus {
   inStock
   sold // on a finalized invoice
   usedForRepair // used as a repair part
   removed // taken out by a stock adjustment
-  inTransit // sent on a stock transfer, not yet received (in no warehouse)
+  inTransit // no longer used: transfers move quantities only (units in transit were put back by 20261215120000_serials_optional)
   replaced // taken back faulty on a warranty claim whose replacement was issued; keeps the invoice it was sold on
 }
 
 // One physical unit: its current state. SerialItemMovement is its history.
 // Hand-written SQL (20261112120000_serial_items): unique index "SerialItem_serialNumber_key" on upper(serialNumber)
 // where not deleted (a serial is unique across all products, ignoring case), CHECK "SerialItem_invoice_check"
-// (sold has its invoice; in transit may keep it, when the transfer moves that invoice's stock; nothing else has one).
+// (sold has its invoice; in transit, no longer used, may keep it; nothing else has one).
 model SerialItem {
   id                          Int                        @id @default(autoincrement())
   productId                   String
@@ -603,11 +604,11 @@ model SerialItem {
   serialNumber                String // exactly as on the product, trimmed
   palletNumber                String?
   status                      SerialItemStatus           @default(inStock)
-  warehouseId                 Int? // where it is: set while in stock or sold and not yet issued, NULL once it has left
+  warehouseId                 Int? // set while the unit is with the company (in stock, or sold and not yet issued): where it was last received or scanned. Stock transfers move quantities, not units, so it is information, never a reason to refuse. NULL once it has left
   warehouse                   Warehouse?                 @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   goodsReceivedNoteDeliveryId Int? // the GRN delivery it arrived on; NULL = stock adjustment or imported
   goodsReceivedNoteDelivery   GoodsReceivedNoteDelivery? @relation(fields: [goodsReceivedNoteDeliveryId], references: [id], onDelete: Restrict)
-  invoiceId                   Int? // the finalized invoice it is sold on (status sold, or inTransit on that invoice's transfer line)
+  invoiceId                   Int? // the finalized invoice it is sold on (status sold)
   invoice                     Invoice?                   @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   accessories                 SerialItemAccessory[]
   movements                   SerialItemMovement[]
@@ -1158,6 +1159,7 @@ model InvoiceItem {
   // (InvoiceItem_warranty_choice_check). rest: warrantyMonths 0, it ends when the faulty unit's warranty does.
   warrantyChoice WarrantyChoice?
   warrantyReason String?
+  trackingType   TrackingType // the product's when the line was first made: a draft keeps its rule if the product's changes
   creator        User?           @relation("InvoiceItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy      String?
   createdAt      DateTime        @default(now()) @db.Timestamptz(3)
@@ -1481,8 +1483,8 @@ model PurchaseOrderItem {
 // something ordered is still to come, else completed. There is no approval: a delivery puts its goods in stock when it
 // is saved. (Replaced pending / approved / rejected / cancelled in 20261112130000_grn_deliveries.)
 enum GoodsReceivedNoteStatus {
-  partiallyCompleted
-  needSerialNumbers
+  partiallyCompleted // goods still to come
+  finalizedWithoutSerials // everything arrived; a serial-tracked line has fewer serials than it received (optional, blocks nothing)
   completed
 }
 
@@ -1774,8 +1776,8 @@ model StockTransferReceiptItem {
   @@index([stockTransferItemId])
 }
 
-// Each serial unit on a transfer line: the shipment that sent it and the receipt that took it in (NULL while in
-// transit). A unit travels once per line (@@unique).
+// History only: the serial units transfers sent before 20261215120000_serials_optional (transfers now move quantities
+// only). The shipment that sent each and the receipt that took it in.
 model StockTransferSerialItem {
   id                  Int                   @id @default(autoincrement())
   stockTransferItemId Int
@@ -1964,7 +1966,8 @@ model RepairPart {
   product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
   warehouseId Int
   warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
-  quantity    Int // > 0
+  quantity     Int // > 0
+  trackingType TrackingType // the product's when the part was first added: the repair keeps its rule if the product's changes
   creator     User?     @relation("RepairPartCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy   String?
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)

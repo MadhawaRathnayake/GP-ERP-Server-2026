@@ -89,12 +89,12 @@ export const deliveryNote = deliveryNoteSummary.extend({
             id: z.number().int(),
             serialNumber: z.string(),
             palletNumber: z.string().nullable(),
-            warehouseId: z.number().int().nullable().describe("Where the unit is; null once issued"),
+            warehouseId: z.number().int().nullable().describe("Where it was last received or scanned; null once issued"),
             accessories: z.array(z.object({ serialNumber: z.string(), accessory: z.object({ name: z.string() }) })),
           }),
         }),
       )
-      .describe("The units scanned on the invoice, for its serial-tracked lines"),
+      .describe("The units scanned on the invoice (every unit of its serial-tracked lines, any of the others)"),
   }),
   creator: party.nullable(),
 })
@@ -124,7 +124,7 @@ export const listDeliveryNotesQuery = pageQuery.extend({
 
 export const setItemVerifierBody = z.object({
   userId: userId.describe("One of GET /delivery-notes/item-verifiers"),
-  warehouseId: pickedWarehouseId.describe("Where the goods leave from; it must hold them, and every unit scanned on the invoice"),
+  warehouseId: pickedWarehouseId.describe("Where the goods leave from; it must hold them as free stock"),
 })
 
 export const setItemIssuerBody = z.object({

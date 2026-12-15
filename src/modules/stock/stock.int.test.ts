@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { dbEvents } from "#cache/db-events.plugin.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, mainWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 import { STOCK_CHANGE_CHANNEL } from "./stock.events.js"
 import { checkStock } from "./stock.service.js"
 
@@ -153,5 +153,18 @@ describe("stock", () => {
     await db.product.update({ where: { id: productId }, data: { stockAvailable: { increment: 1 } } })
     expect(await checkStock([productId])).toEqual([{ productId, sku: expect.any(String), problem: "8 available, but 7 on hand − 0 committed − 0 reserved = 7" }])
     await db.product.update({ where: { id: productId }, data: { stockAvailable: { decrement: 1 } } })
+  })
+
+  it("reports a product with more units recorded than its stock, wherever they were last seen", async () => {
+    const replacementId = await replacementWarehouseId()
+    const serials = Array.from({ length: 8 }, (_, n) => `TEST-STOCKCHECK-${productId}-${n}`)
+    await db.serialItem.createMany({ data: serials.map((serialNumber, n) => ({ productId, serialNumber, warehouseId: n < 4 ? mainId : replacementId })) })
+    try {
+      expect(await checkStock([productId])).toEqual([
+        { productId, sku: expect.any(String), problem: "8 units recorded with the company, but only 7 in stock (on hand and in transit)" },
+      ])
+    } finally {
+      await db.serialItem.deleteMany({ where: { serialNumber: { in: serials } } })
+    }
   })
 })

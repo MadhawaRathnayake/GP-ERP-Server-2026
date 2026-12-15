@@ -36,7 +36,7 @@ const detailTables = [
   "User",
 ]
 
-// No approval: a delivery puts its goods in stock when it is saved; serials are added as the last step.
+// No approval: a delivery puts its goods in stock when it is saved; serials can be added any time after (optional).
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",
@@ -126,7 +126,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/:id/serials",
     {
       schema: {
-        description: "Adds serials for units of a serial-tracked line; each unit goes into the stock of `warehouseId`",
+        description: "Adds serials for units of a serial-tracked line, last seen in `warehouseId`; moves no stock (the delivery did). 409 NO_STOCK_WITHOUT_SERIAL when that much of the product's stock no longer lacks a serial",
         params: goodsReceivedNoteIdParams,
         body: addSerialsBody,
         response: { 200: goodsReceivedNote },

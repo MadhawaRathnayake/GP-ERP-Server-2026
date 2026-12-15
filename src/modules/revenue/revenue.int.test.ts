@@ -131,6 +131,7 @@ async function invoice(tx: Prisma.TransactionClient, spec: InvoiceSpec) {
             lineNo: index + 1,
             productId: base.productId,
             description: "Revenue test line",
+            trackingType: "quantity" as const,
             quantity: 1,
             unitPrice: lineSubtotal,
             unitCost: d("0"),

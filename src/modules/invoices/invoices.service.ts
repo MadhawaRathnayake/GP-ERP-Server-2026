@@ -1,4 +1,4 @@
-import { Prisma, type InvoicePaymentMethod, type InvoiceStatus, type VatMethod } from "#generated/prisma/client.js"
+import { Prisma, type InvoicePaymentMethod, type InvoiceStatus, type TrackingType, type VatMethod } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
@@ -11,6 +11,7 @@ import { roundMoney } from "#modules/quotations/quotations.amounts.js"
 import type { QuotationItemInput } from "#modules/quotations/quotations.schema.js"
 import { getSettings, today, type Settings } from "#modules/settings/settings.service.js"
 import { commit, release, returnIssued } from "#modules/stock/stock.service.js"
+import { assertStockWithoutSerialCovers } from "#modules/serial-items/serial-items.units.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
 import {
   InsufficientStockError,
@@ -36,8 +37,8 @@ import type { CreateDirectInvoiceBody, CreateInvoiceBody, ListInvoicesQuery, Upd
 // note (modules/delivery-notes), whose issuing takes the goods out of the warehouse; cancelling cancels the note.
 // Imported old service and warranty invoices are listed and read here too, but never changed (isImported).
 //
-// Serial-tracked lines need a scanned unit for every unit before finalizing (invoices.serials.ts); finalizing sells
-// them and starts each line's warranty. A repair invoice (repairId) is an invoice too, but it moves no stock and its
+// Serial-tracked lines need a scanned unit for every unit before finalizing, quantity-tracked ones may have some
+// (invoices.serials.ts); finalizing sells them and starts each line's warranty. A repair invoice (repairId) is an invoice too, but it moves no stock and its
 // job's statuses move with it, so it has its own list and actions (modules/repair-invoices): these refuse it (409
 // REPAIR_INVOICE) and leave it out. So is a warranty claim's invoice (warrantyClaimId, modules/warranty-invoices,
 // 409 WARRANTY_INVOICE): it moves stock as these do, through finalizeStock and cancelStock below.
@@ -265,7 +266,7 @@ export async function updateInvoice(id: number, { items, expectedGrandTotal, ...
     let totals
     if (items) {
       const vat = before.quotationId === null ? settingsVat(settings) : await quotationVat(tx, before.quotationId, settings)
-      const built = await buildLines(tx, items, vat)
+      const built = await buildLines(tx, items, vat, await trackingTypesOnDraft(tx, id))
       checkExpectedTotal("invoice", expectedGrandTotal, built)
       await assertStock(built.lines, tx)
       await tx.invoiceItem.updateMany({ where: { invoiceId: id, isDeleted: false }, data: { isDeleted: true, ...modified } })
@@ -280,8 +281,8 @@ export async function updateInvoice(id: number, { items, expectedGrandTotal, ...
 
 /**
  * Gives a draft its invoice number and commits its stock (no longer available; it leaves the warehouse when the
- * delivery note is issued). Every serial-tracked line needs its units
- * scanned (409 SERIALS_MISSING); they are sold on it. Each line's warranty starts today. It also gets its draft delivery
+ * delivery note is issued). Every serial-tracked line needs its units scanned (409 SERIALS_MISSING); every scanned unit
+ * is sold on it. Each line's warranty starts today. It also gets its draft delivery
  * note.
  */
 export async function finalizeInvoice(id: number, actor: Actor) {
@@ -297,7 +298,7 @@ export async function finalizeInvoice(id: number, actor: Actor) {
         branchId: true,
         items: {
           where: { isDeleted: false },
-          select: { id: true, productId: true, quantity: true, warrantyMonths: true, product: { select: { sku: true, trackingType: true } } },
+          select: { id: true, productId: true, quantity: true, warrantyMonths: true, trackingType: true, product: { select: { sku: true } } },
         },
       },
     })
@@ -331,8 +332,10 @@ export async function finalizeInvoice(id: number, actor: Actor) {
 }
 
 /**
- * Finalizing's stock, in the caller's transaction after it has locked the invoice: every serial-tracked line's units
- * scanned and sold on it, then its stock committed (409 when not enough is available). Also used by warranty invoices.
+ * Finalizing's stock, in the caller's transaction after it has locked the invoice: the serial-tracked lines must have all
+ * their units scanned, and every scanned unit is sold on it; then its stock is committed (409 when not enough is
+ * available), and what went without a unit must have come out of the stock without a serial number (409 SERIALS_NEEDED).
+ * Also used by warranty invoices.
  */
 export async function finalizeStock(
   tx: Prisma.TransactionClient,
@@ -346,6 +349,10 @@ export async function finalizeStock(
   await assertStock(needs, tx)
   await sellPickedUnits(tx, invoiceId, invoiceNumber, items, actor)
   await commit(tx, needs, { invoiceId, reference: invoiceNumber, remarks: "Invoice finalized" }, actor)
+  for (const { productId, quantity } of needs) {
+    const scanned = await tx.serialItem.count({ where: { invoiceId, productId, status: "sold" } })
+    await assertStockWithoutSerialCovers(tx, productId, quantity - scanned)
+  }
 }
 
 /** A finalized invoice's draft delivery note, made by the finalizer (so it gets their branch, which may not be the invoice's). */
@@ -481,20 +488,36 @@ async function quotationVat(tx: Prisma.TransactionClient, quotationId: number, s
 }
 
 /**
- * Each line ready to save (the product's title, cost, warranty and the line's VAT rate filled in, and its amounts), and
- * the invoice's totals and how they were worked out. The amounts come from documentAmounts, in whole cents.
+ * The tracking type of each product on a draft's lines: an edited draft keeps it for the products it already had, even
+ * if the product's has changed since (docs/plans/serial-numbers.md §C).
  */
-async function buildLines(tx: Prisma.TransactionClient, items: QuotationItemInput[], vat: InvoiceVat) {
+export async function trackingTypesOnDraft(tx: Prisma.TransactionClient, invoiceId: number) {
+  const lines = await tx.invoiceItem.findMany({ where: { invoiceId, isDeleted: false }, select: { productId: true, trackingType: true } })
+  return new Map(lines.map((line) => [line.productId, line.trackingType]))
+}
+
+/**
+ * Each line ready to save (the product's title, cost, warranty, tracking type and the line's VAT rate filled in, and its
+ * amounts), and the invoice's totals and how they were worked out. The amounts come from documentAmounts, in whole
+ * cents. A product already on the draft keeps the tracking type it has there (`trackingTypesBefore`).
+ */
+async function buildLines(
+  tx: Prisma.TransactionClient,
+  items: QuotationItemInput[],
+  vat: InvoiceVat,
+  trackingTypesBefore: ReadonlyMap<string, TrackingType> = new Map(),
+) {
   const productIds = [...new Set(items.map((item) => item.productId))]
   const products = await tx.product.findMany({
     where: { id: { in: productIds } },
     select: { id: true, sku: true, title: true, price: true, cost: true, vatRate: true, warrantyMonths: true, trackingType: true, isDeleted: true },
   })
   const byId = new Map(products.map((product) => [product.id, product]))
-  // A serial-tracked product is on one line, so each scanned unit belongs to exactly one line.
-  const serialProducts = items.map((item) => byId.get(item.productId)).filter((product) => product?.trackingType === "serial")
-  const twice = serialProducts.find((product, index) => serialProducts.indexOf(product) !== index)
-  if (twice) throw new BadRequestError(`${twice.sku} is tracked by serial number: put all of it on one line`)
+  const trackingTypeOf = (productId: string) => trackingTypesBefore.get(productId) ?? byId.get(productId)?.trackingType
+  // A serial-tracked product is on one line, so the units it needs before finalizing are that line's quantity.
+  const serialProducts = items.map((item) => item.productId).filter((productId) => trackingTypeOf(productId) === "serial")
+  const twice = serialProducts.find((productId, index) => serialProducts.indexOf(productId) !== index)
+  if (twice) throw new BadRequestError(`${byId.get(twice)?.sku ?? twice} is tracked by serial number: put all of it on one line`)
 
   const companyRate = toHundredths(new Prisma.Decimal(vat.companyRate))
   const inputs = items.map((item, index) => {
@@ -523,6 +546,7 @@ async function buildLines(tx: Prisma.TransactionClient, items: QuotationItemInpu
     unitPrice: fromHundredths(line.unitPrice),
     unitCost: line.product.cost,
     warrantyMonths: line.product.warrantyMonths,
+    trackingType: trackingTypeOf(line.product.id)!,
     discountType: line.discountType,
     discountValue: fromHundredths(line.discountValue),
     taxRate: fromHundredths(line.vatRate),

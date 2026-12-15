@@ -139,9 +139,8 @@ export const updateProductBody = productFields
   .extend({ isDeleted: z.boolean().describe("true = deleted: hidden from lists by default") })
   .partial()
 
-// Stock added or removed by hand (PRODUCTS.ADJUST_STOCK), with exactly one of: `quantity` for a quantity-tracked
-// product; `add` / `remove` / `register` for a serial-tracked one, whose stock moves with its units
-// (docs/plans/serial-numbers.md §3.2).
+// Stock added or removed by hand (PRODUCTS.ADJUST_STOCK), with exactly one of: `quantity` for any product; `add` /
+// `remove` / `register` units of a serial-tracked one by their serials (docs/plans/serial-numbers.md §C).
 export const stockAdjustmentBody = z
   .object({
     warehouseId: pickedWarehouseId.describe("The warehouse whose stock changes"),
@@ -151,20 +150,20 @@ export const stockAdjustmentBody = z
       .int()
       .refine((value) => value !== 0, "Must not be 0")
       .optional()
-      .describe("Quantity-tracked: signed, + adds to stock on hand in the warehouse, - takes from it (not below 0)"),
-    add: z.array(unitInput).min(1).max(500).optional().describe("Serial-tracked: new units; stock goes up by as many"),
+      .describe("Signed: + adds to stock on hand in the warehouse, - takes from it (not below 0, nor from stock that has serials)"),
+    add: z.array(unitInput).min(1).max(500).optional().describe("Serial-tracked: new units with their serials; stock goes up by as many"),
     remove: z
       .array(z.number().int().positive())
       .min(1)
       .max(500)
       .optional()
-      .describe("Serial-tracked: ids of units in stock in the warehouse to take out; stock goes down by as many"),
+      .describe("Any product: ids of its units in stock to take out; stock in the warehouse goes down by as many"),
     register: z
       .array(unitInput)
       .min(1)
       .max(500)
       .optional()
-      .describe("Serial-tracked: serials for stock already counted without them (old stock); stock doesn't change"),
+      .describe("Serial-tracked: serials for stock already counted without them; stock doesn't change"),
   })
   .refine(
     (body) => [body.quantity, body.add, body.remove, body.register].filter((value) => value !== undefined).length === 1,

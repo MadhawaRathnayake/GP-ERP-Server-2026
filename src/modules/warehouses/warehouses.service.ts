@@ -50,18 +50,18 @@ export async function pickedWarehouse(tx: Prisma.TransactionClient, id: number) 
 }
 
 /**
- * A warehouse that holds stock or units can't be deleted: they'd be in a place nobody can pick. Nor one an open stock
- * transfer goes from or to: its goods must arrive.
+ * A warehouse that holds stock can't be deleted: it would be in a place nobody can pick. Nor one an open stock transfer
+ * goes from or to: its goods must arrive. Units don't count: their warehouse is only where they were last seen
+ * (docs/plans/serial-numbers.md §C).
  */
 async function assertEmpty(tx: Prisma.TransactionClient, id: number) {
-  const [stock, units, transfers] = await Promise.all([
+  const [stock, transfers] = await Promise.all([
     tx.stockLevel.count({ where: { warehouseId: id, onHand: { gt: 0 } } }),
-    tx.serialItem.count({ where: { warehouseId: id } }),
     tx.stockTransfer.count({
       where: { OR: [{ fromWarehouseId: id }, { toWarehouseId: id }], status: { in: ["pending", "approved", "inTransit"] }, isDeleted: false },
     }),
   ])
-  if (stock + units > 0) throw new ConflictError("This warehouse holds stock, so it can't be deleted. Move or adjust its stock first")
+  if (stock > 0) throw new ConflictError("This warehouse holds stock, so it can't be deleted. Move or adjust its stock first")
   if (transfers > 0) throw new ConflictError("An open stock transfer goes from or to this warehouse, so it can't be deleted. Finish or cancel it first")
 }
 

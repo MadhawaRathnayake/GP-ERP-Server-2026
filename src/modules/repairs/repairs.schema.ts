@@ -68,13 +68,14 @@ export const repairPart = z.object({
   id: z.number().int(),
   lineNo: z.number().int(),
   productId: z.string(),
-  product: z.object({ sku: z.string(), title: z.string(), trackingType: z.enum(["quantity", "serial"]) }),
+  product: z.object({ sku: z.string(), title: z.string() }),
   warehouseId: z.number().int(),
   warehouse: z.object({ name: z.string() }),
   quantity: z.number().int(),
-  units: z
-    .array(z.object({ serialItemId: z.number().int(), serialNumber: z.string() }))
-    .describe("Serial-tracked parts: the units scanned for it (Complete needs one per unit)"),
+  trackingType: z
+    .enum(["quantity", "serial"])
+    .describe("The product's when the part was first added: serial needs a unit scanned for each before Complete, quantity may have some"),
+  units: z.array(z.object({ serialItemId: z.number().int(), serialNumber: z.string() })).describe("The units scanned for it"),
 })
 
 export const repair = repairSummary.extend({
@@ -154,12 +155,24 @@ export const createRepairBody = repairFields.extend({
 // In progress only. From the fields without defaults (see the pitfall in AGENTS.md).
 export const updateRepairBody = repairFields.partial()
 
-export const scanRepairSerialBody = z.object({ code: serialNumberText.describe("A unit's serial, or one of its accessories'") })
+export const scanRepairSerialBody = z.object({
+  code: serialNumberText.describe("A unit's serial, or one of its accessories'"),
+  newSerialProductId: z
+    .string()
+    .optional()
+    .describe("Registers `code` as a new serial of this part's product (the technician scanned it twice); only when no unit has it"),
+})
 
-export const scannedRepairUnit = z.object({ serialItemId: z.number().int(), serialNumber: z.string(), sku: z.string() })
+export const scannedRepairUnit = z.object({
+  serialItemId: z.number().int(),
+  serialNumber: z.string(),
+  sku: z.string(),
+  isNew: z.boolean().describe("The serial was registered by this scan"),
+})
 
 export const reopenRepairBody = z.object({ reason: text(500).describe("Why it is reopened") })
 
 export type ListRepairsQuery = z.infer<typeof listRepairsQuery>
 export type CreateRepairBody = z.infer<typeof createRepairBody>
 export type UpdateRepairBody = z.infer<typeof updateRepairBody>
+export type ScanRepairSerialBody = z.infer<typeof scanRepairSerialBody>

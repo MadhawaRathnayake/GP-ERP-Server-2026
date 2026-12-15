@@ -112,10 +112,11 @@ describe("serial items", () => {
     expect(res.json().movements.at(-1).remarks).toBe(`Serial corrected: ${serial(2)} → ${serial(5)}`)
   })
 
-  it("lists serial products whose stock on hand isn't their units on hand", async () => {
+  it("lists serial products whose stock isn't all units with a serial, or gives one product's figures", async () => {
     expect((await get("/stock-check")).json().some((row: { productId: string }) => row.productId === productId)).toBe(false)
+    expect((await get(`/stock-check?productId=${productId}`)).json()).toEqual([expect.objectContaining({ productId, withoutSerial: 0 })])
     await putStockInMain(productId, 5)
     const row = (await get("/stock-check")).json().find((row: { productId: string }) => row.productId === productId)
-    expect(row).toMatchObject({ onHand: 5, unitsOnHand: 2, withoutSerial: 3 })
+    expect(row).toMatchObject({ stock: 5, committed: 0, unitsInStock: 2, withoutSerial: 3 })
   })
 })

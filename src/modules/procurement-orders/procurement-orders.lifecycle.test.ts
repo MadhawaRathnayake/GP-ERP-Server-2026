@@ -45,12 +45,12 @@ describe("procurementStage", () => {
 
   it("follows the GRN once goods arrive", () => {
     expect(procurementStage(order("approved", { po: "approved", grn: "partiallyCompleted", outstanding: 3 }))).toBe("partiallyReceived")
-    expect(procurementStage(order("approved", { po: "completed", grn: "needSerialNumbers", outstanding: 0 }))).toBe("needSerialNumbers")
+    expect(procurementStage(order("approved", { po: "completed", grn: "finalizedWithoutSerials", outstanding: 0 }))).toBe("finalizedWithoutSerials")
     expect(procurementStage(order("approved", { po: "completed", grn: "completed" }))).toBe("completed")
   })
 
   it("calls it partly received while goods are still to come, even if serials are missing", () => {
-    expect(procurementStage(order("approved", { po: "approved", grn: "needSerialNumbers", outstanding: 2 }))).toBe("partiallyReceived")
+    expect(procurementStage(order("approved", { po: "approved", grn: "partiallyCompleted", outstanding: 2 }))).toBe("partiallyReceived")
   })
 })
 

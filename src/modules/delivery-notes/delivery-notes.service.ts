@@ -7,6 +7,7 @@ import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.serv
 import { quantitiesByProduct } from "#modules/invoices/invoices.rules.js"
 import { isDraftNumber, nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
+import { unitsLeftTheCompany } from "#modules/serial-items/serial-items.units.js"
 import { NotEnoughStockError } from "#modules/stock/stock.errors.js"
 import { issue } from "#modules/stock/stock.service.js"
 import { InvoiceStockOnTransferError } from "#modules/stock-transfers/stock-transfers.errors.js"
@@ -18,7 +19,6 @@ import {
   DeliveryNoteWarehouseRequiredError,
   ItemVerifierRequiredError,
   SameVerifierAndIssuerError,
-  UnitsNotInWarehouseError,
 } from "./delivery-notes.errors.js"
 import type { ListDeliveryNotesQuery, SetItemVerifierBody } from "./delivery-notes.schema.js"
 
@@ -208,24 +208,19 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
 type Warehouse = Awaited<ReturnType<typeof pickedWarehouse>>
 
 /**
- * The invoice's goods leave the warehouse (on hand and committed go down), and its sold units with them (they're no
- * longer in any warehouse). Refused when the warehouse doesn't hold enough, or a unit isn't in it.
+ * The invoice's goods leave the warehouse (on hand and committed go down), and its sold units leave the company with
+ * them. Refused when the warehouse doesn't hold enough.
  */
 async function takeGoodsOut(tx: Prisma.TransactionClient, invoiceId: number, deliveryNoteNumber: string, warehouse: Warehouse, actor: Actor) {
-  const { goods, units } = await assertHoldsGoods(tx, invoiceId, warehouse)
+  const goods = await assertHoldsGoods(tx, invoiceId, warehouse)
   await issue(tx, warehouse.id, goods, { invoiceId, reference: deliveryNoteNumber, remarks: "Delivery note issued" }, actor)
-  if (units.length > 0) {
-    await tx.serialItem.updateMany({
-      where: { id: { in: units.map((unit) => unit.id) } },
-      data: { warehouseId: null, modifiedBy: actor.id, modifiedAt: new Date() },
-    })
-  }
+  await unitsLeftTheCompany(tx, invoiceId, actor)
 }
 
 /**
  * Refuses while some of the invoice's goods are on a stock transfer (409 INVOICE_STOCK_ON_TRANSFER), and a warehouse
- * that doesn't hold them: free stock for every product (409 NOT_ENOUGH_STOCK) and every
- * unit sold on it (409 UNITS_NOT_IN_WAREHOUSE). Returns the goods per product and the units.
+ * that doesn't hold them as free stock (409 NOT_ENOUGH_STOCK). Where its units were scanned doesn't matter: stock is
+ * counted per warehouse, units aren't (docs/plans/serial-numbers.md §C). Returns the goods per product.
  */
 async function assertHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number, warehouse: Warehouse) {
   const onTransfers = await invoiceStockOnTransfers(tx, invoiceId)
@@ -244,11 +239,7 @@ async function assertHoldsGoods(tx: Prisma.TransactionClient, invoiceId: number,
     return free >= quantity ? [] : [{ productId, sku: product.sku, figure: `free in ${warehouse.name} (on hand − reserved)`, has: free, needed: quantity }]
   })
   if (shortfalls.length > 0) throw new NotEnoughStockError(shortfalls)
-
-  const units = await tx.serialItem.findMany({ where: { invoiceId, status: "sold", isDeleted: false }, select: { id: true, serialNumber: true, warehouseId: true } })
-  const elsewhere = units.filter((unit) => unit.warehouseId !== warehouse.id)
-  if (elsewhere.length > 0) throw new UnitsNotInWarehouseError(elsewhere.map((unit) => unit.serialNumber), warehouse.name)
-  return { goods, units }
+  return goods
 }
 
 /** Throws the reason a conditional update changed nothing. */

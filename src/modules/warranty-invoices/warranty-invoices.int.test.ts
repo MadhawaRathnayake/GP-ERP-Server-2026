@@ -101,6 +101,7 @@ beforeAll(async () => {
             lineNo: 1,
             productId,
             description: `Inverter ${stamp}`,
+            trackingType: "serial",
             quantity: 1,
             unitPrice: 100,
             unitCost: 0,

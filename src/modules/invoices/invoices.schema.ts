@@ -14,6 +14,7 @@ import {
   expectedGrandTotal,
 } from "#modules/quotations/quotations.schema.js"
 import { vatMethod } from "#modules/settings/settings.schema.js"
+import { trackingType } from "#modules/products/products.schema.js"
 import { pickedWarehouseId } from "#modules/warehouses/warehouses.schema.js"
 import { deliveryNoteStatus } from "#modules/delivery-notes/delivery-notes.schema.js"
 import { paymentProblems } from "./invoices.rules.js"
@@ -66,16 +67,19 @@ export const invoiceItem = z.object({
     .nullable()
     .describe("A warranty claim's line only: the rest of the faulty unit's warranty, a new full one, other months, or none"),
   warrantyReason: z.string().nullable().describe("Why, for other and none"),
+  trackingType: trackingType.describe(
+    "The product's when the line was first made: serial needs a scanned unit for every unit before finalize, quantity may have some",
+  ),
 })
 
-// A unit scanned for a serial-tracked line: picked on the draft, sold once finalized.
+// A unit scanned for a line: picked on the draft, sold once finalized.
 export const invoiceSerialPick = z.object({
   productId: z.string(),
   serialItem: z.object({
     id: z.number().int(),
     serialNumber: z.string(),
     palletNumber: z.string().nullable(),
-    warehouseId: z.number().int().nullable().describe("Where the unit is (all of an invoice's units are in one); null once issued"),
+    warehouseId: z.number().int().nullable().describe("Where it was scanned (all of an invoice's units are scanned in one); null once issued"),
     accessories: z.array(z.object({ serialNumber: z.string(), accessory: z.object({ name: z.string() }) })),
   }),
 })
@@ -249,12 +253,17 @@ export const updateInvoiceBody = invoiceFields.partial()
 
 export const scanSerialBody = z.object({
   code: z.string().trim().min(1).max(100).describe("A unit's serial, one of its accessory serials, or a pallet number"),
-  warehouseId: pickedWarehouseId.describe("The warehouse the worker scans in; the unit must be in stock there, as the invoice's other units"),
+  warehouseId: pickedWarehouseId.describe("The warehouse the worker scans in; all of an invoice's units are scanned in one"),
+  newSerialProductId: z
+    .string()
+    .optional()
+    .describe("Registers `code` as a new serial of this product on the invoice (the worker scanned it twice); only when no unit has it"),
 })
 
 export const scanSerialResult = z.object({
   added: z.array(z.object({ serialItemId: z.number().int(), serialNumber: z.string(), sku: z.string() })),
   skipped: z.number().int().describe("Units of a scanned pallet that couldn't be added (not on the invoice, line full, …)"),
+  isNew: z.boolean().describe("The serial was registered by this scan"),
 })
 
 export const invoiceSerialParams = z.object({ id: intId, serialItemId: intId })

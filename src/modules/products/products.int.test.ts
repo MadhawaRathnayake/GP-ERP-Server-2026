@@ -123,10 +123,11 @@ describe("products", () => {
       expect(res.json().error.code).toBe("TRACKING_MISMATCH")
     })
 
-    it("lock the tracking type while the product has stock", async () => {
-      const res = await app.inject({ method: "PATCH", url: `/api/v1/products/${id}`, headers: { cookie: user.cookie }, payload: { trackingType: "serial" } })
-      expect(res.statusCode).toBe(409)
-      expect(res.json().error.code).toBe("TRACKING_TYPE_LOCKED")
+    it("let the tracking type change while the product has stock", async () => {
+      const toSerial = await app.inject({ method: "PATCH", url: `/api/v1/products/${id}`, headers: { cookie: user.cookie }, payload: { trackingType: "serial" } })
+      expect(toSerial.json()).toMatchObject({ trackingType: "serial", stockAvailable: 3 })
+      const back = await app.inject({ method: "PATCH", url: `/api/v1/products/${id}`, headers: { cookie: user.cookie }, payload: { trackingType: "quantity" } })
+      expect(back.json().trackingType).toBe("quantity")
     })
 
     describe("of a serial-tracked product", () => {
@@ -144,12 +145,6 @@ describe("products", () => {
         await db.serialItemMovement.deleteMany({ where: units })
         await db.serialItemAccessory.deleteMany({ where: units })
         await db.serialItem.deleteMany({ where: { productId: serialId } })
-      })
-
-      it("refuse a quantity (its stock comes with serial numbers)", async () => {
-        const res = await adjust(serialId, { quantity: 1, reason: "Count" })
-        expect(res.statusCode).toBe(409)
-        expect(res.json().error.code).toBe("TRACKING_MISMATCH")
       })
 
       it("add units: stock goes up by as many, each unit with a movement", async () => {
@@ -182,7 +177,7 @@ describe("products", () => {
 
       it("register serials only for stock that has none, without changing stock", async () => {
         const refused = await adjust(serialId, { reason: "Old stock", register: [{ serialNumber: serial(4) }] })
-        expect(refused.json().error).toMatchObject({ code: "NOTHING_TO_REGISTER", details: { withoutSerial: 0 } })
+        expect(refused.json().error).toMatchObject({ code: "NO_STOCK_WITHOUT_SERIAL", details: { withoutSerial: 0 } })
 
         await putStockInMain(serialId, 3) // old stock without serials
         const res = await adjust(serialId, { reason: "Old stock", register: [{ serialNumber: serial(4) }] })
@@ -190,10 +185,27 @@ describe("products", () => {
         expect(await db.serialItem.count({ where: { productId: serialId, status: "inStock" } })).toBe(2)
       })
 
-      it("lock the tracking type once the product has units", async () => {
+      it("take a number only from stock without a serial number", async () => {
+        // 3 in stock, 2 with a serial: 1 can go by number, the others by their serial.
+        const refused = await adjust(serialId, { quantity: -2, reason: "Count" })
+        expect(refused.statusCode).toBe(409)
+        expect(refused.json().error).toMatchObject({ code: "SERIALS_NEEDED", details: { short: 1 } })
+        expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockAvailable).toBe(3)
+
+        expect((await adjust(serialId, { quantity: -1, reason: "Count" })).json().stockAvailable).toBe(2)
+        expect((await adjust(serialId, { quantity: 1, reason: "Count" })).json().stockAvailable).toBe(3)
+      })
+
+      it("let the tracking type change while the product has units, keeping them", async () => {
         const res = await app.inject({ method: "PATCH", url: `/api/v1/products/${serialId}`, headers: { cookie: user.cookie }, payload: { trackingType: "quantity" } })
-        expect(res.statusCode).toBe(409)
-        expect(res.json().error.code).toBe("TRACKING_TYPE_LOCKED")
+        expect(res.json().trackingType).toBe("quantity")
+        expect(await db.serialItem.count({ where: { productId: serialId, status: "inStock" } })).toBe(2)
+      })
+
+      it("remove the units of a product now counted by quantity, but add none", async () => {
+        const unit = await db.serialItem.findFirstOrThrow({ where: { productId: serialId, status: "inStock" } })
+        expect((await adjust(serialId, { reason: "Damaged", remove: [unit.id] })).json().stockAvailable).toBe(2)
+        expect((await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(8) }] })).json().error.code).toBe("TRACKING_MISMATCH")
       })
     })
 

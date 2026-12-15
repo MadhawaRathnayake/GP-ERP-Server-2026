@@ -6,7 +6,6 @@ import type { Actor } from "#security/auth.plugin.js"
 import { isApprovalRequired, listApprovals, recordApproval } from "#modules/approvals/approvals.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { searchWords } from "#modules/quotations/quotations.schema.js"
-import { lockUnits } from "#modules/serial-items/serial-items.service.js"
 import {
   receiveForInvoice,
   receiveTransfer,
@@ -25,7 +24,6 @@ import {
   StockTransferNotEditableError,
   StockTransferNotPendingError,
   StockTransferQuantityError,
-  StockTransferSerialsError,
   StockTransferStatusError,
 } from "./stock-transfers.errors.js"
 import type {
@@ -44,7 +42,8 @@ import type {
 // goods simply become available. Approval is the Admin → Approvals setting (STOCK_TRANSFERS). Nothing is lost in
 // transit: once anything is sent the transfer can't be cancelled, only received.
 // Locks, always in this order: the transfer, then the invoices its lines name (id order), then the products (id order,
-// as invoices and GRNs lock them), then serial units.
+// as invoices and GRNs lock them). Transfers move quantities only: no serial numbers are sent or received
+// (docs/plans/serial-numbers.md §C).
 
 const SCREEN = "STOCK_TRANSFERS"
 
@@ -71,11 +70,6 @@ const detailInclude = {
     include: {
       product: { select: { sku: true, title: true, imageUrl: true, trackingType: true } },
       invoice: { select: { id: true, invoiceNumber: true } },
-      serialItems: {
-        where: { isDeleted: false },
-        select: { serialItemId: true, serialItem: { select: { serialNumber: true } }, shipmentId: true, receiptId: true },
-        orderBy: { id: "asc" },
-      },
     },
   },
   shipments: { ...batchInclude, orderBy: { shipmentNo: "asc" } },
@@ -120,7 +114,7 @@ export async function createStockTransfer({ fromWarehouseId, toWarehouseId, rema
     const from = await pickedWarehouse(tx, fromWarehouseId)
     await pickedWarehouse(tx, toWarehouseId)
     await lockForLines(tx, items)
-    await assertLines(tx, items, from.id, null)
+    await assertLines(tx, items, null)
     const status = await savedStatus(tx)
     const transfer = await tx.stockTransfer.create({
       data: {
@@ -159,7 +153,7 @@ export async function updateStockTransfer(id: number, { items, ...data }: Update
     const held = before.status === "pending" ? before.items : []
     const lines = items ?? before.items.map(({ productId, quantity, invoiceId }) => ({ productId, quantity, invoiceId }))
     await lockForLines(tx, [...held, ...lines])
-    await assertLines(tx, lines, fromWarehouseId, id)
+    await assertLines(tx, lines, id)
 
     const modified = { modifiedBy: actor.id, modifiedAt: new Date() }
     if (items) {
@@ -228,11 +222,7 @@ export async function cancelStockTransfer(id: number, reason: string, actor: Act
   return getStockTransfer(id)
 }
 
-/**
- * Sends a shipment: per line, up to what is still to send. Its goods leave the source (on hand and reserved down) and
- * are in transit. Serial units are scanned: in stock in the source and not on a draft invoice, or, on a line that moves
- * an invoice's stock, that invoice's units.
- */
+/** Sends a shipment: per line, up to what is still to send. Its goods leave the source (on hand and reserved down) and are in transit. */
 export async function sendShipment(id: number, { remarks, items }: BatchBody, actor: Actor) {
   await db.$transaction(async (tx) => {
     const transfer = await lockTransfer(tx, id)
@@ -240,7 +230,6 @@ export async function sendShipment(id: number, { remarks, items }: BatchBody, ac
       throw new StockTransferStatusError(`${transfer.stockTransferNumber} is ${transfer.status}: only an approved transfer can be sent`)
     }
     const lines = pickLines(transfer, items)
-    const forInvoice = await linesForInvoice(tx, lines.map(({ line }) => line))
     await lockProducts(tx, lines.map(({ line }) => line.productId))
 
     const shipment = await tx.stockTransferShipment.create({
@@ -251,13 +240,6 @@ export async function sendShipment(id: number, { remarks, items }: BatchBody, ac
       const left = line.quantity - line.sentQuantity
       if (item.quantity > left) {
         throw new StockTransferQuantityError(`${line.product.sku}: ${item.quantity} to send, but only ${left} left on line ${line.lineNo}`)
-      }
-      const unitIds = await unitsToSend(tx, transfer.fromWarehouseId, line, forInvoice.has(line.id), item)
-      if (unitIds.length > 0) {
-        await tx.stockTransferSerialItem.createMany({
-          data: unitIds.map((serialItemId) => ({ stockTransferItemId: line.id, serialItemId, shipmentId: shipment.id, createdBy: actor.id })),
-        })
-        await moveUnits(tx, unitIds, { warehouseId: null, toStatus: "inTransit", clearInvoice: false, stockTransferId: id, remarks: remarksText }, actor)
       }
       await tx.stockTransferItem.update({ where: { id: line.id }, data: { sentQuantity: { increment: item.quantity }, modifiedBy: actor.id, modifiedAt: new Date() } })
     }
@@ -272,8 +254,8 @@ export async function sendShipment(id: number, { remarks, items }: BatchBody, ac
 
 /**
  * Receives goods at the destination: per line, up to what is in transit (any shipment). They are on hand there and
- * available, or committed again to the invoice whose stock the line moves (if it is still finalized). Serial units are
- * scanned again: only this line's units in transit are taken. Completed once every line is fully sent and received.
+ * available, or committed again to the invoice whose stock the line moves (if it is still finalized). Completed once
+ * every line is fully sent and received.
  */
 export async function receiveGoods(id: number, { remarks, items }: BatchBody, actor: Actor) {
   await db.$transaction(async (tx) => {
@@ -293,20 +275,6 @@ export async function receiveGoods(id: number, { remarks, items }: BatchBody, ac
       const inTransit = line.sentQuantity - line.receivedQuantity
       if (item.quantity > inTransit) {
         throw new StockTransferQuantityError(`${line.product.sku}: ${item.quantity} received, but only ${inTransit} in transit on line ${line.lineNo}`)
-      }
-      const unitIds = await unitsToReceive(tx, line, item)
-      if (unitIds.length > 0) {
-        await tx.stockTransferSerialItem.updateMany({
-          where: { stockTransferItemId: line.id, serialItemId: { in: unitIds } },
-          data: { receiptId: receipt.id, modifiedBy: actor.id, modifiedAt: new Date() },
-        })
-        const committed = forInvoice.has(line.id)
-        await moveUnits(
-          tx,
-          unitIds,
-          { warehouseId: transfer.toWarehouseId, toStatus: committed ? "sold" : "inStock", clearInvoice: !committed, stockTransferId: id, remarks: remarksText },
-          actor,
-        )
       }
       await tx.stockTransferItem.update({
         where: { id: line.id },
@@ -359,7 +327,7 @@ async function lockTransfer(tx: Tx, id: number) {
       items: {
         where: { isDeleted: false },
         orderBy: { lineNo: "asc" },
-        include: { product: { select: { sku: true, trackingType: true } } },
+        include: { product: { select: { sku: true } } },
       },
     },
   })
@@ -382,15 +350,15 @@ async function lockProducts(tx: Tx, productIds: readonly string[]) {
 }
 
 /**
- * Checks the lines of a transfer from `fromWarehouseId` (`transferId`: the one being edited, null on create): every
+ * Checks the lines of a transfer (`transferId`: the one being edited, null on create): every
  * product exists and isn't deleted, and a line that names an invoice moves at most what that invoice has committed of
- * the product and isn't on another transfer, with its units (serial products) in the source. Available and free stock
+ * the product and isn't on another transfer. Available and free stock
  * are checked by the stock module as it reserves.
  */
-async function assertLines(tx: Tx, lines: readonly Line[], fromWarehouseId: number, transferId: number | null) {
+async function assertLines(tx: Tx, lines: readonly Line[], transferId: number | null) {
   const products = await tx.product.findMany({
     where: { id: { in: [...new Set(lines.map((line) => line.productId))] } },
-    select: { id: true, sku: true, isDeleted: true, trackingType: true },
+    select: { id: true, sku: true, isDeleted: true },
   })
   for (const line of lines) {
     const product = products.find((row) => row.id === line.productId)
@@ -427,12 +395,6 @@ async function assertLines(tx: Tx, lines: readonly Line[], fromWarehouseId: numb
     const movable = sold - elsewhere.reduce((total, other) => total + other.quantity - other.receivedQuantity, 0)
     if (line.quantity > movable) {
       throw new StockTransferQuantityError(`${number} has ${movable} of ${sku} that can be moved (${sold} sold, the rest on other transfers)`)
-    }
-    if (products.find((row) => row.id === line.productId)!.trackingType === "serial") {
-      const units = await tx.serialItem.count({ where: { invoiceId: line.invoiceId, productId: line.productId, status: "sold", warehouseId: fromWarehouseId } })
-      if (units < line.quantity) {
-        throw new StockTransferQuantityError(`${number} has ${units} units of ${sku} in the warehouse the transfer leaves from, not ${line.quantity}`)
-      }
     }
   }
 }
@@ -493,93 +455,6 @@ function pickLines(transfer: LockedTransfer, items: BatchBody["items"]) {
     const line = transfer.items.find((row) => row.id === item.stockTransferItemId)
     if (!line) throw new BadRequestError(`Line ${item.stockTransferItemId} isn't on ${transfer.stockTransferNumber}`)
     return { line, item }
-  })
-}
-
-type PickedLine = LockedTransfer["items"][number]
-
-/** A serial line's units, found by their serials (or an accessory's), as many as the quantity; none for a quantity line. */
-async function unitsByCodes(tx: Tx, line: PickedLine, item: BatchBody["items"][number]) {
-  if (line.product.trackingType === "quantity") {
-    if (item.serialNumbers.length > 0) throw new StockTransferSerialsError(`${line.product.sku} isn't tracked by serial number`)
-    return []
-  }
-  if (item.serialNumbers.length !== item.quantity) {
-    throw new StockTransferSerialsError(`${line.product.sku}: scan one serial per unit (${item.quantity} units, ${item.serialNumbers.length} serials)`)
-  }
-  const keys = item.serialNumbers.map((code) => code.toUpperCase())
-  const rows = await tx.$queryRaw<{ id: number; key: string }[]>`
-    SELECT s.id, upper(s."serialNumber") AS key FROM "SerialItem" s
-    WHERE NOT s."isDeleted" AND upper(s."serialNumber") = ANY(${keys}::text[])
-    UNION
-    SELECT a."serialItemId" AS id, upper(a."serialNumber") AS key FROM "SerialItemAccessory" a
-    WHERE NOT a."isDeleted" AND upper(a."serialNumber") = ANY(${keys}::text[])`
-  const unknown = item.serialNumbers.filter((code) => !rows.some((row) => row.key === code.toUpperCase()))
-  if (unknown.length > 0) throw new StockTransferSerialsError(`Not found: ${unknown.join(", ")}`, unknown)
-  const ids = [...new Set(rows.map((row) => row.id))]
-  if (ids.length !== item.quantity) throw new StockTransferSerialsError(`${line.product.sku}: a unit is scanned twice`)
-  return ids
-}
-
-/** The units a shipment sends on a line, locked and checked. */
-async function unitsToSend(tx: Tx, fromWarehouseId: number, line: PickedLine, forInvoice: boolean, item: BatchBody["items"][number]) {
-  const ids = await unitsByCodes(tx, line, item)
-  if (ids.length === 0) return []
-  if (!forInvoice) return (await lockUnits(tx, line.productId, ids, fromWarehouseId)).map((unit) => unit.id)
-  // A line that moves an invoice's stock sends that invoice's units, sold and still in the source.
-  const sorted = ids.toSorted((a, b) => a - b)
-  await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${sorted}::int[]) ORDER BY id FOR UPDATE`
-  const units = await tx.serialItem.findMany({ where: { id: { in: ids } }, select: { id: true, serialNumber: true, productId: true, status: true, invoiceId: true, warehouseId: true } })
-  const wrong = units.filter(
-    (unit) => unit.productId !== line.productId || unit.status !== "sold" || unit.invoiceId !== line.invoiceId || unit.warehouseId !== fromWarehouseId,
-  )
-  if (wrong.length > 0) {
-    throw new StockTransferSerialsError(`Not ${line.product.sku} sold on this line's invoice and in the warehouse it leaves from: ${wrong.map((unit) => unit.serialNumber).join(", ")}`, wrong.map((unit) => unit.serialNumber))
-  }
-  return sorted
-}
-
-/** The units a receipt takes in on a line: only that line's units still in transit. */
-async function unitsToReceive(tx: Tx, line: PickedLine, item: BatchBody["items"][number]) {
-  const ids = await unitsByCodes(tx, line, item)
-  if (ids.length === 0) return []
-  const sorted = ids.toSorted((a, b) => a - b)
-  await tx.$queryRaw`SELECT id FROM "SerialItem" WHERE id = ANY(${sorted}::int[]) ORDER BY id FOR UPDATE`
-  const travelling = await tx.stockTransferSerialItem.findMany({
-    where: { stockTransferItemId: line.id, serialItemId: { in: ids }, receiptId: null, isDeleted: false, serialItem: { status: "inTransit" } },
-    select: { serialItemId: true },
-  })
-  const notHere = ids.filter((id) => !travelling.some((row) => row.serialItemId === id))
-  if (notHere.length > 0) {
-    const units = await tx.serialItem.findMany({ where: { id: { in: notHere } }, select: { serialNumber: true } })
-    const serials = units.map((unit) => unit.serialNumber)
-    throw new StockTransferSerialsError(`Not in transit on this line: ${serials.join(", ")}`, serials)
-  }
-  return sorted
-}
-
-/** Moves units to a status and warehouse, each with a movement linked to the transfer. */
-async function moveUnits(
-  tx: Tx,
-  ids: readonly number[],
-  move: { warehouseId: number | null; toStatus: "inTransit" | "inStock" | "sold"; clearInvoice: boolean; stockTransferId: number; remarks: string },
-  actor: Actor,
-) {
-  const units = await tx.serialItem.findMany({ where: { id: { in: [...ids] } }, select: { id: true, status: true } })
-  const now = new Date()
-  await tx.serialItem.updateMany({
-    where: { id: { in: [...ids] } },
-    data: { status: move.toStatus, warehouseId: move.warehouseId, ...(move.clearInvoice && { invoiceId: null }), modifiedBy: actor.id, modifiedAt: now },
-  })
-  await tx.serialItemMovement.createMany({
-    data: units.map((unit) => ({
-      serialItemId: unit.id,
-      fromStatus: unit.status,
-      toStatus: move.toStatus,
-      stockTransferId: move.stockTransferId,
-      remarks: move.remarks,
-      createdBy: actor.id,
-    })),
   })
 }
 

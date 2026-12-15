@@ -24,7 +24,7 @@ export const serialItemSummary = z.object({
   serialNumber: z.string(),
   palletNumber: z.string().nullable(),
   status: serialItemStatus,
-  warehouseId: z.number().int().nullable().describe("Where the unit is: set while in stock or sold and not yet issued"),
+  warehouseId: z.number().int().nullable().describe("Where it was last received or scanned, while it is with the company (in stock, or sold and not yet issued)"),
   productId: z.string(),
   product: z.object({ id: z.string(), sku: z.string(), title: z.string() }),
   invoiceId: z.number().int().nullable(),
@@ -95,11 +95,17 @@ export const stockCheck = z.array(
     productId: z.string(),
     sku: z.string(),
     title: z.string(),
-    onHand: z.number().int().describe("On hand in every warehouse"),
-    unitsOnHand: z.number().int().describe("Units in a warehouse: in stock, or sold and not yet issued"),
-    withoutSerial: z.number().int().describe("onHand − unitsOnHand: old stock still to register (below 0 = more units than stock)"),
+    stock: z.number().int().describe("On hand in every warehouse, plus in transit"),
+    committed: z.number().int().describe("Committed to finalized invoices and repairs"),
+    unitsInStock: z.number().int().describe("Units in stock that no repair holds (a unit on a draft invoice counts)"),
+    withoutSerial: z
+      .number()
+      .int()
+      .describe("stock − committed − unitsInStock: what can still go without a serial number (below 0 = data from before the rule)"),
   }),
 )
+
+export const stockCheckQuery = z.object({ productId: z.string().optional().describe("One product's figures, whatever its tracking") })
 
 export type UnitInput = z.infer<typeof unitInput>
 export type ListSerialItemsQuery = z.infer<typeof listSerialItemsQuery>

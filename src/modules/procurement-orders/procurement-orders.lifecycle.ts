@@ -27,7 +27,7 @@ export const PROCUREMENT_STAGES = [
   "purchaseOrderApproved",
   "cancelledAfterApproval", // the approved purchase order, or an approved international requisition, was cancelled
   "partiallyReceived",
-  "needSerialNumbers", // everything has arrived; serial numbers are still to be added
+  "finalizedWithoutSerials", // everything has arrived; some serial numbers weren't added (optional)
   "completed",
 ] as const
 export type ProcurementStage = (typeof PROCUREMENT_STAGES)[number]
@@ -63,7 +63,7 @@ export function procurementStage(order: ProcurementLifecycleOrder): ProcurementS
   const { purchaseOrder: po, goodsReceivedNote: grn } = order
   if (grn) {
     if (grn.status === "completed") return "completed"
-    return order.outstandingQuantity > 0 ? "partiallyReceived" : "needSerialNumbers"
+    return order.outstandingQuantity > 0 ? "partiallyReceived" : "finalizedWithoutSerials"
   }
   switch (order.status) {
     case "pending":
@@ -113,7 +113,7 @@ function reachedStep(stage: ProcurementStage, hasPurchaseOrder: boolean): { step
       return { step: hasPurchaseOrder ? "poApproved" : "approved", stopped: true }
     case "partiallyReceived":
       return { step: "receiving", stopped: false }
-    case "needSerialNumbers":
+    case "finalizedWithoutSerials":
       return { step: "received", stopped: false }
     case "completed":
       return { step: "completed", stopped: false }

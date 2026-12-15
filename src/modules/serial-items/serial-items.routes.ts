@@ -8,6 +8,7 @@ import {
   serialItemPage,
   serialNumberCheck,
   stockCheck,
+  stockCheckQuery,
   updateSerialItemBody,
 } from "./serial-items.schema.js"
 import { checkSerialNumbers, getSerialItem, listSerialItems, stockCheck as runStockCheck, updateSerialItem } from "./serial-items.service.js"
@@ -27,12 +28,15 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/stock-check",
     {
       schema: {
-        description: "Serial products whose stock on hand isn't their number of units on hand (in stock, or sold and not yet issued)",
+        description:
+          "Serial products with stock that can go without a serial number (withoutSerial ≠ 0), or with `productId` that " +
+          "product's figures (docs/plans/serial-numbers.md §C)",
+        querystring: stockCheckQuery,
         response: { 200: stockCheck },
       },
-      config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "Product", "StockLevel"] },
+      config: { permission: "SERIAL_ITEMS.VIEW", cache: ["SerialItem", "Product", "StockLevel", "RepairSerialItem"] },
     },
-    () => runStockCheck(),
+    (req) => runStockCheck(req.query.productId),
   )
 
   // A POST so a long list fits; it only reads.

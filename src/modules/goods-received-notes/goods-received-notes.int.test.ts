@@ -142,13 +142,13 @@ describe("goods received notes", () => {
     expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_QUANTITY")
   })
 
-  it("records the first delivery: makes the GRN and puts counted goods in stock at once", async () => {
+  it("records the first delivery: makes the GRN and puts every product in stock at once", async () => {
     const res = await send("POST", "/goods-received-notes", { internalRequisitionId: irId, receivedDate: "2026-11-10", ...delivery(5, 2) })
     expect(res.statusCode).toBe(201)
     id = res.json().id
     expect(res.json()).toMatchObject({
       grnNumber: expect.stringMatching(/^GR\d{2}[A-Z]{3}01\d{6}$/),
-      status: "needSerialNumbers",
+      status: "partiallyCompleted",
       items: [
         { productId, orderedQuantity: 8, receivedQuantity: 5, outstandingQuantity: 3, serialsMissing: 0 },
         { productId: serialProductId, orderedQuantity: 3, receivedQuantity: 2, outstandingQuantity: 1, serialsEntered: 0, serialsMissing: 2 },
@@ -156,8 +156,8 @@ describe("goods received notes", () => {
       deliveries: [{ deliveryNo: 1, receivedDate: "2026-11-10", supplierInvoiceNumber: "INV-1", items: [{ productId, quantity: 5 }, { productId: serialProductId, quantity: 2 }] }],
     })
     expect(await stockAvailable(productId)).toBe(5)
-    // Serial goods wait for their serials.
-    expect(await stockAvailable(serialProductId)).toBe(0)
+    // Serial numbers are optional: the serial product's goods are in stock without them.
+    expect(await stockAvailable(serialProductId)).toBe(2)
     const movement = await db.stockMovement.findFirstOrThrow({ where: { productId } })
     expect(movement).toMatchObject({ quantity: 5, balanceAfter: 5, reference: res.json().grnNumber })
   })
@@ -167,7 +167,7 @@ describe("goods received notes", () => {
     expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_SOURCE")
   })
 
-  it("adds serials: each unit goes into stock; refuses more than are missing", async () => {
+  it("adds serials to goods already in stock; refuses more than are missing", async () => {
     const tooMany = await send("POST", `/goods-received-notes/${id}/serials`, {
       warehouseId: mainId,
       productId: serialProductId,
@@ -203,15 +203,16 @@ describe("goods received notes", () => {
     expect(res.statusCode).toBe(400)
   })
 
-  it("records the rest in a later delivery, into the warehouse picked, and completes once the serials are in", async () => {
+  it("records the rest in a later delivery, finalized without S/Ns until the last serial is added", async () => {
     const replacementId = await replacementWarehouseId()
     const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { warehouseId: replacementId, supplierInvoiceNumber: "INV-2" }))
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({
-      status: "needSerialNumbers",
+      status: "finalizedWithoutSerials",
       deliveries: [{ deliveryNo: 1, warehouseId: mainId }, { deliveryNo: 2, warehouseId: replacementId }],
     })
     expect(await stockAvailable(productId)).toBe(8)
+    expect(await stockAvailable(serialProductId)).toBe(3)
     expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: poId! } })).status).toBe("completed")
 
     const done = await send("POST", `/goods-received-notes/${id}/serials`, {

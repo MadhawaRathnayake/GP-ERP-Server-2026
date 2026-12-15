@@ -1,4 +1,4 @@
-import type { Prisma, RepairStatus } from "#generated/prisma/client.js"
+import type { Prisma, RepairStatus, TrackingType } from "#generated/prisma/client.js"
 import type { StockChange } from "#modules/stock/stock.service.js"
 
 // The rules of a repair (docs/plans/after-sales.md §3.1, D19–D21), each in one place so the technical team's review
@@ -61,25 +61,25 @@ export function partChanges(before: readonly PartLine[], after: readonly PartLin
 }
 
 /**
- * The products whose scanned units no longer fit the parts and are taken off (scanned again): the part is gone, now
- * comes from another warehouse than its units are in, or has fewer units than are scanned.
+ * The products whose scanned units no longer fit the parts and are taken off (scanned again): the part is gone, or has
+ * fewer units than are scanned. A part moved to another warehouse keeps its units: a unit's warehouse is only where it
+ * was last seen (docs/plans/serial-numbers.md §C).
  */
-export function picksToRelease(after: readonly PartLine[], picks: readonly { productId: string; warehouseId: number | null }[]) {
+export function picksToRelease(after: readonly PartLine[], picks: readonly { productId: string }[]) {
   const products = [...new Set(picks.map((pick) => pick.productId))]
   return products.filter((productId) => {
     const line = after.find((part) => part.productId === productId)
-    const own = picks.filter((pick) => pick.productId === productId)
-    return !line || own.length > line.quantity || own.some((pick) => pick.warehouseId !== line.warehouseId)
+    return !line || picks.filter((pick) => pick.productId === productId).length > line.quantity
   })
 }
 
 /** The serial-tracked parts that don't have a unit scanned for every one (Complete needs them all, D21). */
 export function missingSerials(
-  parts: readonly { productId: string; quantity: number; product: { sku: string; trackingType: string } }[],
+  parts: readonly { productId: string; quantity: number; trackingType: TrackingType; product: { sku: string } }[],
   picks: readonly { productId: string }[],
 ) {
   return parts
-    .filter((part) => part.product.trackingType === "serial")
+    .filter((part) => part.trackingType === "serial")
     .map((part) => ({ sku: part.product.sku, quantity: part.quantity, scanned: picks.filter((pick) => pick.productId === part.productId).length }))
     .filter((part) => part.scanned !== part.quantity)
 }

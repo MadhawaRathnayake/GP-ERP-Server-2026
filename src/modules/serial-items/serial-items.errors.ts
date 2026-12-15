@@ -29,3 +29,32 @@ export class SerialItemsHeldForRepairError extends AppError {
     super(409, "SERIAL_ITEMS_HELD_FOR_REPAIR", `Held for a repair, take them off it first: ${list}`, { holds })
   }
 }
+
+/**
+ * A serial can only be given to stock that has none yet and isn't committed (stockWithoutSerial in serial-items.units.ts,
+ * docs/plans/serial-numbers.md §C).
+ */
+export class NoStockWithoutSerialError extends AppError {
+  constructor(sku: string, withoutSerial: number) {
+    super(
+      409,
+      "NO_STOCK_WITHOUT_SERIAL",
+      withoutSerial === 0
+        ? `Every ${sku} in stock already has a serial number (or is committed), so no new one can be added`
+        : `Only ${withoutSerial} ${sku} in stock have no serial number yet`,
+      { withoutSerial },
+    )
+  }
+}
+
+/** Goods went without a unit beyond the stock that has no serial number: the rest must go by their serial numbers. */
+export class SerialsNeededError extends AppError {
+  constructor(sku: string, short: number) {
+    super(
+      409,
+      "SERIALS_NEEDED",
+      `The rest of ${sku}'s stock has serial numbers: ${short} more must go by their serial numbers (scan them, or remove them by serial)`,
+      { sku, short },
+    )
+  }
+}

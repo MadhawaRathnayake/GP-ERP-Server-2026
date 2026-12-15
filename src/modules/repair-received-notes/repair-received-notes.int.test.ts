@@ -58,6 +58,8 @@ beforeAll(async () => {
           draftNumber: `TEST-RN-${stamp}${suffix}-draft`,
           invoiceNumber: `TEST-RN-${stamp}${suffix}`,
           status,
+          finalizedAt: new Date(),
+          cancelledAt: status === "cancelledAfterFinalized" ? new Date() : null,
           salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-RN-SO-${stamp}${suffix}`, branchId } })).id,
           customerId,
           salesManagerId: user.id,

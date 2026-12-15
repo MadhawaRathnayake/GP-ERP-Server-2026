@@ -3,22 +3,17 @@ import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { type SyncQuery, paginate, selectOf, syncWindow } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
-import { addUnits, countUnitsIn, removeUnits } from "#modules/serial-items/serial-items.service.js"
+import { assertStockWithoutSerialCovers, registerUnits, removeUnits } from "#modules/serial-items/serial-items.units.js"
 import { adjust, stockLevelsOnHand, withStockOnHand } from "#modules/stock/stock.service.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
-import {
-  NothingToRegisterError,
-  ProductDeletedError,
-  ProductHasStockError,
-  TrackingMismatchError,
-  TrackingTypeLockedError,
-} from "./products.errors.js"
+import { ProductDeletedError, ProductHasStockError, TrackingMismatchError } from "./products.errors.js"
 import type { CreateProductBody, ListProductsQuery, StockAdjustmentBody, UpdateProductBody } from "./products.schema.js"
 import { productRow } from "./products.schema.js"
 
 // Product holds the current price, cost and stock; every change to them is also recorded as a movement, in the same
 // transaction, so the movement tables are the full history and the product row is always their latest value. Price
-// and cost change on the product form; stock only through documents (GRNs, invoices) and adjustStock.
+// and cost change on the product form; stock only through documents (GRNs, invoices) and adjustStock. The tracking type
+// can change at any time: document lines keep the one they were made with (docs/plans/serial-numbers.md §C).
 // Every product returned carries its on hand per warehouse (`stockOnHand`), read through the stockLevels relation.
 
 /** For a full product: `include` it, then pass the product through withStockOnHand. */
@@ -79,9 +74,6 @@ export async function updateProduct(id: string, data: UpdateProductBody, actor: 
     await tx.$executeRaw`SELECT 1 FROM "Product" WHERE id = ${id} FOR UPDATE`
     const before = await tx.product.findUnique({ where: { id } })
     if (!before) throw new NotFoundError("Product", id)
-    if (data.trackingType && data.trackingType !== before.trackingType && (await isTrackingInUse(tx, before))) {
-      throw new TrackingTypeLockedError(before.sku)
-    }
     if (data.isDeleted === true && !before.isDeleted) await assertNoStock(tx, before)
     const product = await tx.product.update({
       where: { id },
@@ -109,9 +101,10 @@ export async function deleteProduct(id: string, actor: Actor) {
 }
 
 /**
- * Changes stock on hand in the picked warehouse by hand, recorded as a StockMovement with the reason. A quantity-tracked product takes a signed quantity. A serial-tracked one adds units (stock up),
- * removes units in stock (stock down), or registers serials for old stock that has none (stock unchanged), each unit
- * with its own movement (modules/serial-items). Stock that is committed to an invoice can't be taken out.
+ * Changes stock on hand in the picked warehouse by hand, recorded as a StockMovement with the reason. `quantity` works
+ * for any product, but a decrease can't take stock that has serial numbers: those units are removed by their serial.
+ * A serial-tracked product can also add units with their serials (stock up), remove units (stock down), or register
+ * serials for stock already counted (stock unchanged). Stock committed to an invoice can't be taken out.
  */
 export async function adjustStock(id: string, { warehouseId, reason, quantity, add, remove, register }: StockAdjustmentBody, actor: Actor) {
   return db.$transaction(async (tx) => {
@@ -120,26 +113,27 @@ export async function adjustStock(id: string, { warehouseId, reason, quantity, a
     const before = await tx.product.findUnique({ where: { id }, select: { sku: true, trackingType: true, isDeleted: true } })
     if (!before) throw new NotFoundError("Product", id)
     if (before.isDeleted) throw new ProductDeletedError(before.sku)
-    if ((quantity !== undefined) !== (before.trackingType === "quantity")) throw new TrackingMismatchError(before.sku, before.trackingType)
-
+    if ((add || register) && before.trackingType !== "serial") throw new TrackingMismatchError(before.sku)
     await pickedWarehouse(tx, warehouseId)
-    let change = quantity ?? 0
-    if (add) {
-      await addUnits(tx, id, add, { warehouseId, remarks: reason }, actor)
-      change = add.length
-    } else if (remove) {
-      await removeUnits(tx, id, warehouseId, remove, reason, actor)
-      change = -remove.length
-    } else if (register) {
-      const level = await tx.stockLevel.findUnique({ where: { productId_warehouseId: { productId: id, warehouseId } }, select: { onHand: true } })
-      const withoutSerial = (level?.onHand ?? 0) - (await countUnitsIn(tx, id, warehouseId))
-      if (register.length > withoutSerial) throw new NothingToRegisterError(before.sku, withoutSerial)
-      await addUnits(tx, id, register, { warehouseId, remarks: `Registered for stock already counted: ${reason}` }, actor)
-    }
-    if (change === 0) return withStockOnHand(await tx.product.findUniqueOrThrow({ where: { id }, include: withStockLevels }))
 
     // Refused (409 NOT_ENOUGH_STOCK) when it would take on hand in the warehouse, or available stock, below zero.
-    await adjust(tx, warehouseId, [{ productId: id, quantity: change }], { remarks: reason }, actor)
+    const changeStock = (change: number) => adjust(tx, warehouseId, [{ productId: id, quantity: change }], { remarks: reason }, actor)
+
+    if (quantity !== undefined) {
+      await changeStock(quantity)
+      await assertStockWithoutSerialCovers(tx, id, -quantity)
+    }
+    if (add) {
+      await changeStock(add.length)
+      await registerUnits(tx, id, add, { warehouseId, remarks: reason }, actor)
+    }
+    if (remove) {
+      await removeUnits(tx, id, remove, reason, actor)
+      await changeStock(-remove.length)
+    }
+    if (register) {
+      await registerUnits(tx, id, register, { warehouseId, remarks: `Registered for stock already counted: ${reason}` }, actor)
+    }
     return withStockOnHand(
       await tx.product.update({ where: { id }, data: { modifiedBy: actor.id, modifiedAt: new Date() }, include: withStockLevels }),
     )
@@ -155,22 +149,6 @@ async function recordMovements(tx: Prisma.TransactionClient, before: Product | n
   if (!before || !after.cost.equals(before.cost)) {
     await tx.costMovement.create({ data: { ...audit, previousCost: before?.cost ?? null, cost: after.cost } })
   }
-}
-
-/**
- * Whether stock has been counted under the product's tracking type: it has stock (available, committed or in transit),
- * serial-numbered units, GRN deliveries or invoice lines. GRNs and invoices handle stock by the product's tracking type at each step (serials
- * added, finalize, cancel), so changing it then would count the same goods twice or never.
- */
-async function isTrackingInUse(tx: Prisma.TransactionClient, product: Pick<Product, "id" | "stockAvailable" | "stockCommitted" | "stockInTransit">) {
-  if (product.stockAvailable !== 0 || product.stockCommitted !== 0 || product.stockInTransit !== 0) return true
-  const productId = product.id
-  const [units, delivered, invoiced] = await Promise.all([
-    tx.serialItem.count({ where: { productId } }),
-    tx.goodsReceivedNoteDeliveryItem.count({ where: { productId, isDeleted: false } }),
-    tx.invoiceItem.count({ where: { productId, isDeleted: false } }),
-  ])
-  return units + delivered + invoiced > 0
 }
 
 async function assertActiveCategory(id: string) {

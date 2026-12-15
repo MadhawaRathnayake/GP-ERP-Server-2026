@@ -4,7 +4,7 @@ import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
-import { addUnits } from "#modules/serial-items/serial-items.service.js"
+import { registerUnits } from "#modules/serial-items/serial-items.units.js"
 import { getSettings, today } from "#modules/settings/settings.service.js"
 import { receive } from "#modules/stock/stock.service.js"
 import { pickedWarehouse } from "#modules/warehouses/warehouses.service.js"
@@ -18,17 +18,15 @@ import {
 import type { AddSerialsBody, CreateGoodsReceivedNoteBody, DeliveryBody, ListGoodsReceivedNotesQuery } from "./goods-received-notes.schema.js"
 
 // The goods received against one order, the last step of IR → purchase order → GRN (docs/plans/serial-numbers.md
-// §3.10). The "order" is a local IR's approved purchase order, or an approved international IR (which has no PO); the
-// GRN stores the IR, and the PO is the IR's. One GRN per order, holding every order line, received in batches: the first
-// delivery creates the GRN, later ones are added to it. There is no approval: saving a delivery puts its
-// quantity-tracked goods in stock at once, in the warehouse the worker picked for the delivery. Serial-tracked goods go
-// into stock one unit at a time as their serials are added (modules/serial-items), the last step, in the warehouse
-// picked on the serials page. The status follows:
-// needSerialNumbers while a serial line misses serials, else partiallyCompleted while something is still to come, else
-// completed; the PO becomes completed once everything has arrived. A saved delivery is final (a mistake is fixed with a
-// stock adjustment), and an order with a GRN can't be cancelled. Every write locks the IR row first, then the GRN's.
-// Deliveries imported from the old system (isImported, scripts/import-old-supply.ts) were put in stock there, so their
-// serial-tracked units aren't asked for serials.
+// §3.10 and §C). The "order" is a local IR's approved purchase order, or an approved international IR (which has no PO);
+// the GRN stores the IR, and the PO is the IR's. One GRN per order, holding every order line, received in batches: the
+// first delivery creates the GRN, later ones are added to it. There is no approval: saving a delivery puts all its goods
+// in stock at once, in the warehouse the worker picked. Serial numbers of serial-tracked lines can be added at any
+// time, none, some or all (they move no stock). The status follows: partiallyCompleted while something is still to
+// come, else finalizedWithoutSerials while a serial-tracked line has fewer serials than it received, else completed;
+// the PO becomes completed once everything has arrived. A saved delivery is final (a mistake is fixed with a stock
+// adjustment), and an order with a GRN can't be cancelled. Every write locks the IR row first, then the GRN's.
+// Deliveries imported from the old system (isImported, scripts/import-old-supply.ts) need no serials.
 
 const person = { select: { id: true, name: true } } as const
 const productRef = { select: { sku: true, title: true, imageUrl: true, trackingType: true } } as const
@@ -117,8 +115,8 @@ export function listGoodsReceivedNotes({ q, since, status, supplierId, ...page }
           ],
         }
       }),
-      // Goods or serial numbers still to come: it stays in a list however old it is.
-      since ? { OR: [{ createdAt: { gte: since } }, { status: { not: "completed" } }] } : {},
+      // Goods still to come: it stays in a list however old it is.
+      since ? { OR: [{ createdAt: { gte: since } }, { status: "partiallyCompleted" }] } : {},
     ],
     ...(status && { status }),
     ...(supplierId && { supplierId }),
@@ -230,8 +228,8 @@ export async function addDelivery(id: number, delivery: DeliveryBody, actor: Act
 }
 
 /**
- * Serials for units of a serial-tracked line that arrived without them yet: each becomes a unit in stock in the picked
- * warehouse, on the oldest delivery that still misses serials for the product.
+ * Serials for units of a serial-tracked line that arrived without them: each becomes a unit, last seen in the picked
+ * warehouse, on the oldest delivery that still misses serials for the product. The goods are in stock already.
  */
 export async function addSerials(id: number, { warehouseId, productId, units }: AddSerialsBody, actor: Actor) {
   await db.$transaction(async (tx) => {
@@ -264,7 +262,6 @@ export async function addSerials(id: number, { warehouseId, productId, units }: 
       throw new GoodsReceivedNoteSerialsError(`${line.product.sku}: ${missing} serial(s) still to add, ${units.length} given`)
     }
 
-    await tx.$executeRaw`SELECT 1 FROM "Product" WHERE id = ${productId} FOR UPDATE`
     await pickedWarehouse(tx, warehouseId)
     let rest = units
     for (const { delivery, missing: gap } of gaps) {
@@ -272,9 +269,8 @@ export async function addSerials(id: number, { warehouseId, productId, units }: 
       rest = rest.slice(chunk.length)
       if (chunk.length === 0) continue
       const remarks = `${note.grnNumber} delivery ${delivery.deliveryNo}`
-      await addUnits(tx, productId, chunk, { warehouseId, goodsReceivedNoteDeliveryId: delivery.id, remarks }, actor)
+      await registerUnits(tx, productId, chunk, { warehouseId, goodsReceivedNoteDeliveryId: delivery.id, remarks }, actor)
     }
-    await receive(tx, warehouseId, [{ productId, quantity: units.length }], grnSource(note, "Serial numbers added on the GRN"), actor)
     await refreshStatus(tx, id, actor)
   })
   return getGoodsReceivedNote(id)
@@ -404,8 +400,7 @@ async function recordDelivery(
     })
   }
 
-  const counted = received.filter((item) => order.lines.find((line) => line.productId === item.productId)?.product.trackingType === "quantity")
-  await receive(tx, warehouseId, counted, grnSource(note, `GRN delivery ${deliveryNo}`), actor)
+  await receive(tx, warehouseId, received, grnSource(note, `GRN delivery ${deliveryNo}`), actor)
 
   const outstandingAfter = order.lines.some((line) => line.outstandingQuantity > (received.find((item) => item.productId === line.productId)?.quantity ?? 0))
   if (!outstandingAfter && order.purchaseOrder) {
@@ -429,11 +424,8 @@ async function refreshStatus(tx: Prisma.TransactionClient, id: number, actor: Ac
       item.product.trackingType === "serial" &&
       item.receivedQuantity - (imported.get(item.productId) ?? 0) > (serials.get(item.productId) ?? 0),
   )
-  const status: GoodsReceivedNoteStatus = missesSerials
-    ? "needSerialNumbers"
-    : items.some((item) => item.receivedQuantity < item.orderedQuantity)
-      ? "partiallyCompleted"
-      : "completed"
+  const goodsToCome = items.some((item) => item.receivedQuantity < item.orderedQuantity)
+  const status: GoodsReceivedNoteStatus = goodsToCome ? "partiallyCompleted" : missesSerials ? "finalizedWithoutSerials" : "completed"
   await tx.goodsReceivedNote.update({ where: { id }, data: { status, modifiedBy: actor.id, modifiedAt: new Date() } })
 }
 

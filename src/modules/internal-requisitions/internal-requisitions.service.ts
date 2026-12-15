@@ -71,7 +71,7 @@ const cancelledStatuses: InternalRequisitionStatus[] = ["cancelled", "cancelledA
 const openInternalRequisition: Prisma.InternalRequisitionWhereInput = {
   OR: [
     { status: "pending" },
-    { status: "approved", goodsReceivedNotes: { none: { status: { in: ["needSerialNumbers", "completed"] }, isDeleted: false } } },
+    { status: "approved", goodsReceivedNotes: { none: { status: { in: ["finalizedWithoutSerials", "completed"] }, isDeleted: false } } },
   ],
 }
 

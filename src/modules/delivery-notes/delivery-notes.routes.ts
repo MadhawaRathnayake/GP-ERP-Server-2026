@@ -83,7 +83,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         response: { 200: deliveryNote },
         description:
           "Sets or changes the item verifier and the warehouse the goods leave from. Drafts only (409 `DELIVERY_NOTE_NOT_DRAFT`). " +
-          "409 `NOT_ENOUGH_STOCK` or `UNITS_NOT_IN_WAREHOUSE` when the warehouse doesn't hold the goods.",
+          "409 `NOT_ENOUGH_STOCK` when the warehouse doesn't hold the goods.",
       },
       config: { permission: "DELIVERY_NOTES.SET_VERIFIER" },
     },
@@ -101,7 +101,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "Adds the item issuer and issues the note: the invoice's goods and units leave the note's warehouse. 409 " +
           "`DELIVERY_NOTE_NOT_DRAFT`, `ITEM_VERIFIER_REQUIRED`, `DELIVERY_NOTE_WAREHOUSE_REQUIRED`, `SAME_VERIFIER_AND_ISSUER` " +
           "(the verifier, where the warehouse's `separateVerifierAndIssuer` is on), " +
-          "`NOT_ENOUGH_STOCK` or `UNITS_NOT_IN_WAREHOUSE`.",
+          "`NOT_ENOUGH_STOCK`.",
       },
       config: { permission: "DELIVERY_NOTES.SET_ISSUER" },
     },

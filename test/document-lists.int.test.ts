@@ -163,7 +163,7 @@ describe("internal requisitions list", () =>
       (await db.internalRequisition.count({ where: recent })) +
       (await db.internalRequisition.count({ where: { ...older, status: "pending" } })) +
       (await db.internalRequisition.count({
-        where: { ...older, status: "approved", goodsReceivedNotes: { none: { status: { in: ["needSerialNumbers", "completed"] }, isDeleted: false } } },
+        where: { ...older, status: "approved", goodsReceivedNotes: { none: { status: { in: ["finalizedWithoutSerials", "completed"] }, isDeleted: false } } },
       })),
     // An old approved one is open only while goods are still to arrive, which the row doesn't show; the count checks it.
     isOpen: (row) => ["pending", "approved"].includes(row.status),

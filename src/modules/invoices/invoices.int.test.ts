@@ -287,16 +287,18 @@ describe("serial numbers on invoices", () => {
     expect(res.json().error).toMatchObject({ code: "SERIALS_MISSING", details: { lines: [{ quantity: 2, scanned: 0 }] } })
   })
 
-  it("refuses a unit that isn't in the warehouse scanned in", async () => {
-    const res = await scan(serial(1), await replacementWarehouseId())
-    expect(res.json().error).toMatchObject({ code: "SERIAL_NOT_AVAILABLE", message: `${serial(1)} is in Main, not Replacement` })
-  })
-
   it("scans a unit by its serial, ignoring case, and refuses it twice or an unknown code", async () => {
     const res = await scan(serial(1).toLowerCase())
-    expect(res.json()).toEqual({ added: [{ serialItemId: expect.any(Number), serialNumber: serial(1), sku: `TEST-${stamp}-SN` }], skipped: 0 })
+    expect(res.json()).toEqual({ added: [{ serialItemId: expect.any(Number), serialNumber: serial(1), sku: `TEST-${stamp}-SN` }], skipped: 0, isNew: false })
     expect((await scan(serial(1))).json().error.code).toBe("SERIAL_NOT_AVAILABLE")
     expect((await scan("TEST-NOPE")).json().error.code).toBe("SERIAL_NOT_FOUND")
+  })
+
+  it("refuses a new serial while every unit in stock has one", async () => {
+    const res = await post(user, `/${id}/serials/scan`, { code: `TEST-NEW-${stamp}`, warehouseId: mainId, newSerialProductId: serialProductId })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().error).toMatchObject({ code: "NO_STOCK_WITHOUT_SERIAL", details: { withoutSerial: 0 } })
+    expect(await db.serialItem.count({ where: { serialNumber: `TEST-NEW-${stamp}` } })).toBe(0)
   })
 
   it("scans only in the warehouse the invoice's units are in", async () => {
@@ -350,5 +352,131 @@ describe("serial numbers on invoices", () => {
     expect(await db.serialItem.count({ where: { productId: serialProductId, status: "inStock", warehouseId: mainId } })).toBe(3)
     expect((await db.product.findUniqueOrThrow({ where: { id: serialProductId } })).stockAvailable).toBe(3)
     expect(await checkStock([serialProductId])).toEqual([])
+  })
+})
+
+describe("new serial numbers scanned on an invoice", () => {
+  let categoryId: string
+  const newSerial = (n: number) => `TEST-NEWSN-${stamp}-${n}`
+
+  beforeAll(async () => {
+    categoryId = (await db.product.findUniqueOrThrow({ where: { id: productId }, select: { categoryId: true } })).categoryId
+  })
+
+  async function productWithStock(suffix: string, trackingType: "serial" | "quantity", inStock: number) {
+    const id = (await db.product.create({ data: { sku: `TEST-${stamp}-${suffix}`, title: suffix, categoryId, warrantyMonths: 12, trackingType, price: 100 } })).id
+    await putStockInMain(id, inStock)
+    return id
+  }
+
+  async function draftFor(product: string, quantity: number) {
+    const quotation = await db.quotation.create({
+      data: {
+        quotationNumber: `TEST-QT-${stamp}-${product}`,
+        salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}-${product}`, branchId } })).id,
+        customerId,
+        salesManagerId: user.id,
+        quotationDate: new Date(),
+        status: "paymentConfirmed",
+        grandTotal: 100 * quantity,
+        branchId,
+      },
+    })
+    const draft = await post(user, "", { quotationId: quotation.id, paymentMethod: "cash", dueDate: "2026-12-31", items: [{ productId: product, quantity, unitPrice: 100 }] })
+    expect(draft.statusCode).toBe(201)
+    return draft.json().id as number
+  }
+
+  it("registers a serial the system doesn't know, only for stock that has none", async () => {
+    // 3 in stock, 1 with a serial: 2 can still get a new one.
+    const product = await productWithStock("NEW", "serial", 3)
+    await db.serialItem.create({ data: { productId: product, serialNumber: `TEST-KNOWN-${stamp}`, warehouseId: mainId } })
+    const invoiceId = await draftFor(product, 3)
+    const scanNew = (code: string) => post(user, `/${invoiceId}/serials/scan`, { code, warehouseId: mainId, newSerialProductId: product })
+
+    expect((await post(user, `/${invoiceId}/serials/scan`, { code: newSerial(1), warehouseId: mainId })).json().error.code).toBe("SERIAL_NOT_FOUND")
+    expect((await scanNew(newSerial(1))).json()).toMatchObject({ added: [{ serialNumber: newSerial(1) }], isNew: true })
+    expect((await scanNew(newSerial(2))).json()).toMatchObject({ added: [{ serialNumber: newSerial(2) }], isNew: true })
+    const refused = await scanNew(newSerial(3))
+    expect(refused.json().error).toMatchObject({ code: "NO_STOCK_WITHOUT_SERIAL", details: { withoutSerial: 0 } })
+
+    const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: newSerial(1) }, include: { movements: true } })
+    expect(unit).toMatchObject({ status: "inStock", warehouseId: mainId, movements: [{ toStatus: "inStock", remarks: expect.stringMatching(/^New serial scanned on /) }] })
+    // Stock doesn't change: the new serial is one of the units already counted.
+    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockAvailable).toBe(3)
+
+    expect((await post(user, `/${invoiceId}/serials/scan`, { code: `TEST-KNOWN-${stamp}`, warehouseId: mainId })).json().isNew).toBe(false)
+    expect((await post(user, `/${invoiceId}/finalize`)).statusCode).toBe(200)
+    expect(await db.serialItem.count({ where: { productId: product, status: "sold", invoiceId } })).toBe(3)
+    expect(await checkStock([product])).toEqual([])
+
+    // Issuing the delivery note takes the units out with the goods: they are no longer with the company.
+    expect((await issueNote(invoiceId)).statusCode).toBe(200)
+    expect(await db.serialItem.count({ where: { productId: product, invoiceId, warehouseId: null } })).toBe(3)
+    expect(await checkStock([product])).toEqual([])
+  })
+
+  it("finalizes a quantity line with or without serials, keeping any scanned", async () => {
+    const product = await productWithStock("QTY", "quantity", 2)
+    const invoiceId = await draftFor(product, 2)
+    const scanned = await post(user, `/${invoiceId}/serials/scan`, { code: newSerial(9), warehouseId: mainId, newSerialProductId: product })
+    expect(scanned.json()).toMatchObject({ added: [{ serialNumber: newSerial(9) }], isNew: true })
+
+    const res = await post(user, `/${invoiceId}/finalize`)
+    expect(res.statusCode).toBe(200)
+    expect(res.json().items[0].trackingType).toBe("quantity")
+    expect(await db.serialItem.findFirstOrThrow({ where: { serialNumber: newSerial(9) } })).toMatchObject({ status: "sold", invoiceId })
+    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockAvailable).toBe(0)
+    expect(await checkStock([product])).toEqual([])
+  })
+
+  it("sells a quantity line without scans only out of the stock that has no serial number", async () => {
+    // 2 in stock, 1 of them with a serial: selling both needs that unit scanned.
+    const product = await productWithStock("ONLYSN", "quantity", 2)
+    await db.serialItem.create({ data: { productId: product, serialNumber: newSerial(20), warehouseId: mainId } })
+    const invoiceId = await draftFor(product, 2)
+    const refused = await post(user, `/${invoiceId}/finalize`)
+    expect(refused.statusCode).toBe(409)
+    expect(refused.json().error).toMatchObject({ code: "SERIALS_NEEDED", details: { short: 1 } })
+    expect((await db.product.findUniqueOrThrow({ where: { id: product } })).stockCommitted).toBe(0)
+
+    expect((await post(user, `/${invoiceId}/serials/scan`, { code: newSerial(20), warehouseId: mainId })).statusCode).toBe(200)
+    expect((await post(user, `/${invoiceId}/finalize`)).statusCode).toBe(200)
+    expect(await checkStock([product])).toEqual([])
+  })
+
+  it("issues from another warehouse than the units were scanned in (a unit's warehouse is only where it was last seen)", async () => {
+    const product = await productWithStock("MOVED", "serial", 1)
+    await db.serialItem.create({ data: { productId: product, serialNumber: newSerial(30), warehouseId: mainId } })
+    const invoiceId = await draftFor(product, 1)
+    expect((await post(user, `/${invoiceId}/serials/scan`, { code: newSerial(30), warehouseId: mainId })).statusCode).toBe(200)
+    expect((await post(user, `/${invoiceId}/finalize`)).statusCode).toBe(200)
+    // The goods have since moved to Replacement (as a stock transfer would move them).
+    const replacementId = await replacementWarehouseId()
+    await db.stockLevel.update({ where: { productId_warehouseId: { productId: product, warehouseId: mainId } }, data: { onHand: 0 } })
+    await db.stockLevel.create({ data: { productId: product, warehouseId: replacementId, onHand: 1 } })
+
+    const note = await db.deliveryNote.findFirstOrThrow({ where: { invoiceId } })
+    const set = (action: "verifier" | "issuer", payload: object) =>
+      app.inject({ method: "POST", url: `/api/v1/delivery-notes/${note.id}/${action}`, headers: { cookie: user.cookie }, payload })
+    expect((await set("verifier", { userId: user.id, warehouseId: replacementId })).statusCode).toBe(200)
+    expect((await set("issuer", { userId: viewer.id })).statusCode).toBe(200)
+    expect(await db.serialItem.findFirstOrThrow({ where: { serialNumber: newSerial(30) } })).toMatchObject({ status: "sold", warehouseId: null })
+    expect(await checkStock([product])).toEqual([])
+  })
+
+  it("refuses a pallet number as a new serial", async () => {
+    const product = await productWithStock("PALLET", "serial", 1)
+    const invoiceId = await draftFor(product, 1)
+    const res = await post(user, `/${invoiceId}/serials/scan`, { code: `TEST-PAL-${stamp}`, warehouseId: mainId, newSerialProductId: product })
+    expect(res.json().error.code).toBe("SERIAL_NUMBERS_TAKEN")
+  })
+
+  it("keeps a draft's tracking type when the product's changes", async () => {
+    const product = await productWithStock("SWITCH", "serial", 1)
+    const invoiceId = await draftFor(product, 1)
+    await db.product.update({ where: { id: product }, data: { trackingType: "quantity" } })
+    const refused = await post(user, `/${invoiceId}/finalize`)
+    expect(refused.json().error.code).toBe("SERIALS_MISSING")
   })
 })
