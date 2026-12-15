@@ -231,7 +231,6 @@ for (const q of oldQuotations) {
       status,
       ...totals,
       notes: notes.join("\n") || null,
-      paymentTerms: q.paymentTerms?.trim() === "On Delivery" ? "cashOnDelivery" : null,
       deliveryLocation: text(q.deliverTo),
       isPreOrdered: q.preOrder === true,
       confirmedById,

@@ -309,7 +309,6 @@ for (const old of oldInvoices) {
       oldInvoiceNumber: type !== "sales" ? text(old.oldInvoiceNum) : null,
       oldSerialNumber: type !== "sales" ? text(old.oldSN) : null,
       productModel: type === "warranty" ? text(old.modelType) : null,
-      paymentTerms: old.paymentTerms?.trim() === "On Delivery" ? "cashOnDelivery" : null,
       deliveryLocation: text(old.deliverTo),
       paymentMethod,
       paymentDetails,

@@ -7,7 +7,6 @@ import {
   onlySearchesAbove100,
   searchText,
   discountType,
-  paymentTerms,
   quotationItemInput,
   invoiceType,
   quotationStatus,
@@ -101,7 +100,6 @@ export const invoiceSummary = z.object({
   oldSerialItemId: z.number().int().nullable().describe("Service and warranty: the unit it is about"),
   oldSerialNumber: z.string().nullable().describe("Its serial; old-system text without a link on imported invoices"),
   productModel: z.string().nullable(),
-  paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().nullable(),
   paymentMethod: paymentMethod.nullable(),
   paymentDetails: z.string().nullable(),
@@ -242,7 +240,6 @@ export const createDirectInvoiceBody = invoiceFields
     ...optionalFields,
     customerId,
     salesManagerId: userId.describe("One of GET /invoices/sales-managers"),
-    paymentTerms: paymentTerms.nullable().default(null),
     deliveryLocation: z.string().trim().min(1).max(500).nullable().default(null),
   })
   .superRefine(paymentFits)

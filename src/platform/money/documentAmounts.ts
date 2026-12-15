@@ -4,7 +4,7 @@
 // discount comes off before VAT; VAT is worked out per line at that line's rate but never rounded on its own; the
 // document's VAT is the exact sum rounded once, half up; then that VAT is shared out to the lines so they add up.
 //
-// This file is copied, character for character, into the client (GP-ERP-Client/src/lib/documentAmounts.ts), which
+// This file is copied, character for character, into the client (GP-ERP-Client/src/pages/MoneyDocuments/documentAmounts.ts), which
 // uses it to preview the figures the server will save. Change both together, with the worked examples in
 // documentAmounts.cases.json, or the checks in both repos fail. No imports, so it runs the same anywhere.
 //

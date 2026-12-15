@@ -2,7 +2,7 @@
 
 The permanent record of how quotations and invoices work out their subtotal, discount, VAT and total. Every rule here
 was decided by the owner. The code that follows them is `src/platform/money/documentAmounts.ts` (server) and its
-identical copy `src/lib/documentAmounts.ts` (client); its header points here.
+identical copy `src/pages/MoneyDocuments/documentAmounts.ts` (client); its header points here.
 
 **Changing a rule:** only the owner decides. A change gets a new dated entry in the change log below, never an edit
 that hides the old rule, and a new calculation version (rule A6), so documents saved under the old rule can still be

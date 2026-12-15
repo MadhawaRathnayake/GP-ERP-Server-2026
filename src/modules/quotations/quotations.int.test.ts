@@ -230,7 +230,7 @@ describe("quotations", () => {
   })
 
   it("is for a sale only: service and warranty fields are not taken", async () => {
-    const delivery = { paymentTerms: "advancePayment", deliveryLocation: "Colombo warehouse" }
+    const delivery = { deliveryLocation: "Colombo warehouse" }
     // A service quotation used to have a charge and no lines: now it has no lines, so it is refused.
     expect((await create(user, { customerId, type: "service", serviceCharge: 5000 })).statusCode).toBe(400)
 

@@ -55,8 +55,6 @@ export const invoiceType = z
   .enum(["sales", "service", "warranty"])
   .describe("sales; service = a repair invoice (or an imported old one); warranty = a warranty claim's invoice (or an imported old one)")
 
-export const paymentTerms = z.enum(["cashOnDelivery", "advancePayment"]).describe("How the customer pays; null = not set")
-
 // The statuses a user may set. The rest are set by the system (see schema.prisma).
 const settableStatus = z.enum(["active", "cancelled", "creditConfirmed", "paymentConfirmed"])
 
@@ -102,7 +100,6 @@ export const quotationSummary = z.object({
   salesManager: party,
   quotationDate: dateOnly,
   validUntil: dateOnly.nullable(),
-  paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().nullable(),
   isPreOrdered: z.boolean(),
   status: quotationStatus,
@@ -200,7 +197,6 @@ const quotationFields = z.object({
   validUntil: dateOnly.nullable(),
   notes: z.string().trim().min(1).max(2000).nullable(),
   terms: z.string().trim().min(1).max(5000).nullable(),
-  paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().trim().min(1).max(500).nullable().describe("Where to deliver, typed by the user"),
   isPreOrdered: z.boolean(),
   items: z
@@ -221,7 +217,6 @@ export const createQuotationBody = quotationFields
     validUntil: quotationFields.shape.validUntil.default(null),
     notes: quotationFields.shape.notes.default(null),
     terms: quotationFields.shape.terms.default(null),
-    paymentTerms: quotationFields.shape.paymentTerms.default(null),
     deliveryLocation: quotationFields.shape.deliveryLocation.default(null),
     isPreOrdered: quotationFields.shape.isPreOrdered.default(false),
     expectedGrandTotal,

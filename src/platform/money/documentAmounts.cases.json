@@ -1,5 +1,5 @@
 {
-  "about": "Worked examples for docs/decisions/document-amounts.md (calculation version 2). Amounts and rates are decimal text; the same file is in GP-ERP-Client/src/lib/. Expected results were worked out independently with exact decimal arithmetic.",
+  "about": "Worked examples for docs/decisions/document-amounts.md (calculation version 2). Amounts and rates are decimal text; the same file is in GP-ERP-Client/src/pages/MoneyDocuments/. Expected results were worked out independently with exact decimal arithmetic.",
   "cases": [
     {
       "name": "one line, no discount",

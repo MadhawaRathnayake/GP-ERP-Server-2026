@@ -195,7 +195,6 @@ export async function createInvoice({ quotationId, items, expectedGrandTotal, ..
         salesOrderId: quotation.salesOrderId,
         customerId: quotation.customerId,
         salesManagerId: quotation.salesManagerId,
-        paymentTerms: quotation.paymentTerms,
         deliveryLocation: quotation.deliveryLocation,
         ...totals,
         branchId: actor.branchId,

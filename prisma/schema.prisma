@@ -889,12 +889,6 @@ enum VatMethod {
   perProduct
 }
 
-// How the customer pays, printed on the quotation or invoice if set. Optional.
-enum PaymentTerms {
-  cashOnDelivery
-  advancePayment
-}
-
 // What an invoice is for: a sale, a repair (service: a repair invoice, or an imported old one) or a warranty
 // replacement (warranty: a warranty claim's invoice, or an imported old one); "Invoice_sales_only_check". Each type has
 // its own reference fields (null for the others), enforced by the CHECK "Invoice_type_fields_check" (hand-written SQL):
@@ -931,7 +925,6 @@ model Quotation {
   calculationVersion  Int               @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
   notes               String? // internal, not printed
   terms               String? // printed on the quotation
-  paymentTerms        PaymentTerms? // null = not set
   deliveryLocation    String? // typed by the user
   isPreOrdered        Boolean           @default(false)
   confirmedById       String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
@@ -1066,7 +1059,6 @@ model Invoice {
   oldSerialItem         SerialItem?           @relation("InvoiceOldSerialItem", fields: [oldSerialItemId], references: [id], onDelete: Restrict)
   oldSerialNumber       String?
   productModel          String? // warranty only
-  paymentTerms          PaymentTerms?
   deliveryLocation      String?
   paymentMethod         InvoicePaymentMethod?
   paymentDetails        String? // cheque number and bank, or the bank of a transfer; only with those methods

@@ -14,7 +14,7 @@ import {
   type VatMethod,
 } from "./documentAmounts.js"
 
-// The worked examples are shared with the client (GP-ERP-Client/src/lib/documentAmounts.cases.json), whose check runs
+// The worked examples are shared with the client (GP-ERP-Client/src/pages/MoneyDocuments/documentAmounts.cases.json), whose check runs
 // the same ones, so both sides give the same figures to the cent.
 
 interface CaseLine {

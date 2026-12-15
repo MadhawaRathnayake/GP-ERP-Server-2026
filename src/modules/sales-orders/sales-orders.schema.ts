@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { money } from "#http/fields.js"
 import { pageQuery, pageResult } from "#http/pagination.js"
-import { dateOnly, paymentTerms, quotationStatus, invoiceType } from "#modules/quotations/quotations.schema.js"
+import { dateOnly, quotationStatus, invoiceType } from "#modules/quotations/quotations.schema.js"
 import { invoiceStatus, paymentMethod } from "#modules/invoices/invoices.schema.js"
 import { deliveryNoteStatus } from "#modules/delivery-notes/delivery-notes.schema.js"
 import { SALES_STAGES, SALES_STEPS } from "./sales-orders.lifecycle.js"
@@ -118,7 +118,6 @@ const invoiceDetail = invoiceRef.extend({
 // One order with everything its documents say.
 export const salesOrder = salesOrderSummary.extend({
   salesManager: party,
-  paymentTerms: paymentTerms.nullable(),
   deliveryLocation: z.string().nullable(),
   quotation: quotationRef
     .extend({
