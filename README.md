@@ -7,10 +7,13 @@ Fastify 5 · Prisma 7 · PostgreSQL · Redis · TypeScript (strict) · zod
 ```bash
 npm install
 cp .env.example .env          # set DATABASE_URL, REDIS_URL, SEED_ADMIN_EMAIL/PASSWORD
-npm run db:migrate            # create tables + cache triggers
+npm run db:install            # new, empty database: every table, function and trigger + Main Branch, Main/Replacement warehouses
 npm run db:seed               # Super Admin (the system role: every permission) + first admin user
 npm run dev                   # http://localhost:3000  ·  docs at /docs
 ```
+
+A database that already exists gets new migrations with `npm run db:deploy` (also after `db:install`).
+`npm run db:migrate` is only for writing a new migration.
 
 | Script | What it does |
 | --- | --- |
