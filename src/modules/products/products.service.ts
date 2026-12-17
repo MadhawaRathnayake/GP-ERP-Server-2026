@@ -89,7 +89,7 @@ export async function updateProduct(id: string, data: UpdateProductBody, actor: 
  * Refuses deleting a product that still holds stock (on hand in any warehouse, which includes what is committed or
  * reserved, or in transit). Runs under the product's row lock, which every stock movement takes too.
  */
-async function assertNoStock(tx: Prisma.TransactionClient, product: Pick<Product, "id" | "sku" | "stockInTransit">) {
+export async function assertNoStock(tx: Prisma.TransactionClient, product: Pick<Product, "id" | "sku" | "stockInTransit">) {
   const { _sum } = await tx.stockLevel.aggregate({ where: { productId: product.id }, _sum: { onHand: true } })
   const onHand = _sum.onHand ?? 0
   if (onHand > 0 || product.stockInTransit > 0) throw new ProductHasStockError(product.sku, onHand, product.stockInTransit)
@@ -140,8 +140,11 @@ export async function adjustStock(id: string, { warehouseId, reason, quantity, a
   })
 }
 
-/** Writes a movement for each of price and cost that differs between `before` (null = new product) and `after`. */
-async function recordMovements(tx: Prisma.TransactionClient, before: Product | null, after: Product, actor: Actor, remarks: string) {
+/**
+ * Writes a movement for each of price and cost that differs between `before` (null = new product) and `after`.
+ * `actor.id` null = the system (e.g. a product created by the Contentful sync).
+ */
+export async function recordMovements(tx: Prisma.TransactionClient, before: Product | null, after: Product, actor: { id: string | null }, remarks: string) {
   const audit = { productId: after.id, remarks, createdBy: actor.id }
   if (!before || !after.price.equals(before.price)) {
     await tx.priceMovement.create({ data: { ...audit, previousPrice: before?.price ?? null, price: after.price } })

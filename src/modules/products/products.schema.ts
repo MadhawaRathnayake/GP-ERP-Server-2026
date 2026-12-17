@@ -134,8 +134,10 @@ export const createProductBody = productFields.extend({
 })
 
 // From the fields without defaults: `createProductBody.partial()` would keep them, so a PATCH that only renames a
-// product would reset its description and price.
+// product would reset its description and price. Never the SKU: it is the product's identity on every document and in
+// Contentful, so it never changes after create (a `sku` sent here is dropped).
 export const updateProductBody = productFields
+  .omit({ sku: true })
   .extend({ isDeleted: z.boolean().describe("true = deleted: hidden from lists by default") })
   .partial()
 

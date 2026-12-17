@@ -242,6 +242,8 @@ model User {
   modifiedTroubleshoots            Troubleshoot[]                  @relation("TroubleshootModifiedBy")
   createdTroubleshootEvents        TroubleshootEvent[]             @relation("TroubleshootEventCreatedBy")
   modifiedTroubleshootEvents       TroubleshootEvent[]             @relation("TroubleshootEventModifiedBy")
+  createdProductSyncs              ProductSync[]                   @relation("ProductSyncCreatedBy")
+  modifiedProductSyncs             ProductSync[]                   @relation("ProductSyncModifiedBy")
 
   @@index([roleId])
   @@index([branchId])
@@ -446,6 +448,15 @@ model Product {
   troubleshoots            Troubleshoot[] // warranty claims for a faulty unit of this model
   repairParts              RepairPart[] // used as a spare part
   repairPicks              RepairSerialItem[]
+  // From Contentful (modules/product-sync); NULL/default on a product Contentful hasn't synced.
+  contentfulEntryId        String?                         @unique
+  brand                    String?
+  modelNumber              String?
+  warrantyText             String? // as Contentful writes it; warrantyMonths stays the ERP's own
+  forSale                  Boolean                         @default(true)
+  discontinued             Boolean                         @default(false)
+  cmsUpdatedAt             DateTime?                       @db.Timestamptz(3) // the entry's sys.updatedAt last synced: the next sync reads entries changed after the newest
+  syncs                    ProductSync[]
   changedAtMs              BigInt                          @default(0) // ms since 1970, set by the database on every write, for GET /sync?since=
   creator                  User?                           @relation("ProductCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                String?
@@ -907,40 +918,40 @@ enum SalesDocumentType {
 // Was SaleQuotation until 20261105140000_quotation_types renamed it. A quotation is for a sale only: repairs and
 // warranty claims have their own documents (after-sales plan D7; 20261209120000_quotations_sales_only).
 model Quotation {
-  id                  Int               @id @default(autoincrement())
-  quotationNumber     String            @unique // QT26DEC01000001 (modules/numbers); old quotations GPQ-0000001
-  salesOrderId        Int               @unique // the order it starts
-  salesOrder          SalesOrder        @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
-  customerId          String
-  customer            Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  salesManagerId      String
-  salesManager        User              @relation("QuotationSalesManager", fields: [salesManagerId], references: [id], onDelete: Restrict)
-  quotationDate       DateTime          @db.Date
-  validUntil          DateTime?         @db.Date // Can set expire date
-  status              QuotationStatus   @default(active)
-  subtotal            Decimal           @default(0) @db.Decimal(14, 2) // Σ line subtotal
-  discountTotal       Decimal           @default(0) @db.Decimal(14, 2) // Σ line discountAmount
-  taxTotal            Decimal           @default(0) @db.Decimal(14, 2) // Σ line taxAmount
-  grandTotal          Decimal           @default(0) @db.Decimal(14, 2) // Σ line lineTotal
-  vatMethod           VatMethod         @default(flat) // how its lines' VAT rates were chosen
-  calculationVersion  Int               @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
-  notes               String? // internal, not printed
-  terms               String? // printed on the quotation
-  deliveryLocation    String? // typed by the user
-  isPreOrdered        Boolean           @default(false)
-  confirmedById       String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
-  confirmedBy         User?             @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
-  items               QuotationItem[]
-  invoices            Invoice[] // at most one that isn't cancelled (index "Invoice_quotationId_live_key")
-  branchId            Int // the branch of the user who made it; never changes
-  branch              Branch            @relation("QuotationBranch", fields: [branchId], references: [id], onDelete: Restrict)
-  creator             User?             @relation("QuotationCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy           String?
-  createdAt           DateTime          @default(now()) @db.Timestamptz(3)
-  modifier            User?             @relation("QuotationModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy          String?
-  modifiedAt          DateTime?         @db.Timestamptz(3)
-  isDeleted           Boolean           @default(false)
+  id                 Int             @id @default(autoincrement())
+  quotationNumber    String          @unique // QT26DEC01000001 (modules/numbers); old quotations GPQ-0000001
+  salesOrderId       Int             @unique // the order it starts
+  salesOrder         SalesOrder      @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
+  customerId         String
+  customer           Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  salesManagerId     String
+  salesManager       User            @relation("QuotationSalesManager", fields: [salesManagerId], references: [id], onDelete: Restrict)
+  quotationDate      DateTime        @db.Date
+  validUntil         DateTime?       @db.Date // Can set expire date
+  status             QuotationStatus @default(active)
+  subtotal           Decimal         @default(0) @db.Decimal(14, 2) // Σ line subtotal
+  discountTotal      Decimal         @default(0) @db.Decimal(14, 2) // Σ line discountAmount
+  taxTotal           Decimal         @default(0) @db.Decimal(14, 2) // Σ line taxAmount
+  grandTotal         Decimal         @default(0) @db.Decimal(14, 2) // Σ line lineTotal
+  vatMethod          VatMethod       @default(flat) // how its lines' VAT rates were chosen
+  calculationVersion Int             @default(1) // how its amounts were worked out (docs/decisions/document-amounts.md)
+  notes              String? // internal, not printed
+  terms              String? // printed on the quotation
+  deliveryLocation   String? // typed by the user
+  isPreOrdered       Boolean         @default(false)
+  confirmedById      String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
+  confirmedBy        User?           @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
+  items              QuotationItem[]
+  invoices           Invoice[] // at most one that isn't cancelled (index "Invoice_quotationId_live_key")
+  branchId           Int // the branch of the user who made it; never changes
+  branch             Branch          @relation("QuotationBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  creator            User?           @relation("QuotationCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy          String?
+  createdAt          DateTime        @default(now()) @db.Timestamptz(3)
+  modifier           User?           @relation("QuotationModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy         String?
+  modifiedAt         DateTime?       @db.Timestamptz(3)
+  isDeleted          Boolean         @default(false)
 
   @@index([customerId])
   @@index([salesManagerId])
@@ -1958,23 +1969,23 @@ model Repair {
 // (RepairPart_product_live_key). Saving new parts soft-deletes the old lines, as on StockTransferItem. Hand-written SQL:
 // CHECK RepairPart_quantity_check.
 model RepairPart {
-  id          Int       @id @default(autoincrement())
-  repairId    Int
-  repair      Repair    @relation(fields: [repairId], references: [id], onDelete: Restrict)
-  lineNo      Int // display order, 1, 2, 3, …
-  productId   String
-  product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
-  warehouseId Int
-  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  id           Int          @id @default(autoincrement())
+  repairId     Int
+  repair       Repair       @relation(fields: [repairId], references: [id], onDelete: Restrict)
+  lineNo       Int // display order, 1, 2, 3, …
+  productId    String
+  product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  warehouseId  Int
+  warehouse    Warehouse    @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
   quantity     Int // > 0
   trackingType TrackingType // the product's when the part was first added: the repair keeps its rule if the product's changes
-  creator     User?     @relation("RepairPartCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
-  createdBy   String?
-  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
-  modifier    User?     @relation("RepairPartModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
-  modifiedBy  String?
-  modifiedAt  DateTime? @db.Timestamptz(3)
-  isDeleted   Boolean   @default(false)
+  creator      User?        @relation("RepairPartCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy    String?
+  createdAt    DateTime     @default(now()) @db.Timestamptz(3)
+  modifier     User?        @relation("RepairPartModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy   String?
+  modifiedAt   DateTime?    @db.Timestamptz(3)
+  isDeleted    Boolean      @default(false)
 
   @@index([repairId, lineNo])
   @@index([productId])
@@ -2203,4 +2214,45 @@ model TroubleshootEvent {
   isDeleted      Boolean             @default(false)
 
   @@index([troubleshootId, id])
+}
+
+// ─── Product sync with Contentful (modules/product-sync) ────────────────────────────────────────────────────────────
+
+enum ProductSyncKind {
+  create // in Contentful, not in the ERP
+  update
+  delete // deleted in Contentful (its isDeleted field)
+}
+
+enum ProductSyncStatus {
+  pending // waiting for someone to press Sync; synced automatically after 24 hours
+  synced // modifiedBy pressed Sync
+  autoSynced // synced automatically after 24 hours
+  superseded // a newer Contentful change for the SKU replaced it
+}
+
+// The product history from Contentful: one row per change found, kept after it is synced. One pending row per SKU.
+model ProductSync {
+  id                Int               @id @default(autoincrement())
+  productId         String? // NULL until a create is synced
+  product           Product?          @relation(fields: [productId], references: [id], onDelete: Restrict)
+  sku               String
+  contentfulEntryId String
+  kind              ProductSyncKind
+  changes           Json // [{ field, erp, cms }]
+  values            Json // the product as Contentful has it (product-sync.cms-product.ts → CmsProduct)
+  warnings          Json              @default("[]") // [{ code, message, blocking }]; a blocking one is never synced
+  status            ProductSyncStatus @default(pending)
+  syncedAt          DateTime?         @db.Timestamptz(3)
+  error             String? // why the automatic sync failed; a person syncs it after fixing the cause
+  creator           User?             @relation("ProductSyncCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy         String?
+  createdAt         DateTime          @default(now()) @db.Timestamptz(3)
+  modifier          User?             @relation("ProductSyncModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy        String? // who synced it
+  modifiedAt        DateTime?         @db.Timestamptz(3)
+  isDeleted         Boolean           @default(false)
+
+  @@index([status])
+  @@index([sku])
 }

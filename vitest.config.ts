@@ -15,6 +15,7 @@ export default defineConfig({
       R2_SECRET_ACCESS_KEY: "unit-tests",
       R2_BUCKET: "unit-tests",
       R2_PUBLIC_URL: "https://images.unit-tests.local",
+      CONTENTFUL_WEBHOOK_SECRET: "unit-tests-webhook-secret",
     },
   },
 })

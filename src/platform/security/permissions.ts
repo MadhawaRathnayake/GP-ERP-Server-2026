@@ -52,6 +52,11 @@ export const PERMISSIONS = {
     DELETE: "Delete products",
     ADJUST_STOCK: "Add or remove stock by hand, with a reason (serial-tracked products: by serial number)",
   },
+  PRODUCT_SYNC: {
+    VIEW: "See product changes from Contentful and their history",
+    CHECK: "Check Contentful for product changes now",
+    SYNC: "Sync product changes from Contentful into the ERP",
+  },
   SERIAL_ITEMS: {
     VIEW: "View serial numbers: find a unit, its invoice, customer, warranty and history",
     EDIT: "Correct a unit's serial, pallet or accessory serials",

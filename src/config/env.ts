@@ -32,6 +32,20 @@ const schema = z.object({
   // Public base URL of the bucket (r2.dev or custom domain)
   R2_PUBLIC_URL: z.url().transform((url) => url.replace(/\/$/, "")),
 
+  // Contentful, the CMS that owns product content (docs/plans/contentful-products.md). Leave the space id empty and
+  // the product sync is off. The access token is the read-only Delivery API key. The sync is one way, so the server
+  // never uses the management token: it is kept for future use.
+  CONTENTFUL_PRODUCTS_SPACE_ID: z.string().optional(),
+  CONTENTFUL_PRODUCTS_ACCESS_TOKEN: z.string().optional(),
+  CONTENTFUL_MANAGEMENT_TOKEN: z.string().optional(),
+  CONTENTFUL_ENVIRONMENT: z.string().min(1).default("master"),
+  // The content types the products are read from; a test space holds copies under other names (testProducts, …).
+  CONTENTFUL_PRODUCT_TYPE: z.string().min(1).default("product"),
+  CONTENTFUL_REPLACEMENT_PRODUCT_TYPE: z.string().min(1).default("replacementProduct"),
+  // Sent by the Contentful webhook in the X-Webhook-Secret header (set it there as a custom header). Empty: the
+  // webhook answers 503, so nobody can start a sync without it.
+  CONTENTFUL_WEBHOOK_SECRET: z.string().min(16).optional(),
+
   DEFAULT_CURRENCY: z.string().length(3).toUpperCase().default("LKR"),
   DEFAULT_COUNTRY: z.string().length(3).toUpperCase().default("LKA"), // ISO 3166-1 alpha-3; the first settings row only
   DEFAULT_TIMEZONE: z.string().default("Asia/Colombo"),

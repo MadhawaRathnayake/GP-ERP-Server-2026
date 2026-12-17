@@ -34,6 +34,20 @@ start, then every 24 hours.
 |---|---|---|
 | Old quotations | `src/modules/quotations/quotations.expiry.ts` | An **active** quotation whose quotation date is over 3 months ago and that no person changed in 3 months (a change with no user, by the import or a migration, doesn't count) becomes `autoCancelled`, recorded as System Bot (`system@gundapower.com`). Confirmed ones (payment or credit) are never touched: a person invoices or cancels them. Reopening (QUOTATIONS.REOPEN) or any edit sets `modifiedAt`, which gives it another 3 months. Its `quotation_change` trigger tells open clients |
 
+## Product sync with Contentful
+
+`src/modules/product-sync/`. One way: Contentful → ERP; it never writes to Contentful. Two places in the database:
+the Contentful columns on `Product` (`contentfulEntryId`, `brand`, `modelNumber`, `warrantyText`, `forSale`,
+`discontinued`, `cmsUpdatedAt`) and `ProductSync`, one row per change found, which is also each product's history from
+Contentful. Started by `src/server.ts` (`startProductSync`), not by `buildApp`.
+
+| What | Where | Effect |
+|---|---|---|
+| Check on start | `product-sync.scheduler.ts` | When the server starts (and Contentful is set up), it checks Contentful once: that catches whatever changed while it was down. Nothing about checks is kept in the database |
+| Webhook delay | `product-sync.scheduler.ts` | `GET /product-sync/webhook` (Contentful, with `X-Webhook-Secret`) sets a check one minute ahead, in memory; every further call moves it another minute. When the check finds another one still running (e.g. Check now), it tries again a minute later |
+| A check | `product-sync.check.ts` → `findChanges` | Reads the entries changed since the newest `Product.cmsUpdatedAt`, reaching back 15 minutes for entries of the same second and CDN delay (every entry when none is set, or with `full`), with both entries of each SKU, and writes a `pending` `ProductSync` row per product that differs, with its warnings, superseding that SKU's older pending row (or superseding it alone when nothing differs any more). A pending row that would sync the same is kept, so its 24 hours keep running; a change for a SKU synced while the check ran is dropped as stale. The cutoff moves only when something is synced, so an edit that changes no synced field is read again by every later check (harmless: it makes no change). Never changes a product; the result goes to the log. An entry unpublished or deleted in Contentful isn't listed by the Delivery API, so it is not noticed: products are retired with the entry's `deleted` field |
+| Automatic sync | `product-sync.scheduler.ts` every 10 minutes → `autoSyncDueChanges` (`product-sync.sync.ts`) | A pending change nobody synced within 24 hours is synced as System Bot (`system@gundapower.com`), `autoSynced`; one a warning blocks (SKU changed, irregular new SKU) never is. One that fails (e.g. deleting a product that holds stock) keeps `error` and waits for a person |
+
 ## Change times of master data
 
 `Product`, `Customer` and `Supplier` have `changedAtMs` (milliseconds since 1970, from the database's clock), set by

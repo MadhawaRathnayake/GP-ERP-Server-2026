@@ -1,6 +1,7 @@
 import { buildApp, type App } from "./app.js"
 import { env } from "#config/env.js"
 import { logger } from "#core/logger.js"
+import { startProductSync } from "#modules/product-sync/product-sync.scheduler.js"
 import { startQuotationExpiry } from "#modules/quotations/quotations.expiry.js"
 
 let app: App
@@ -10,6 +11,7 @@ try {
   app.log.info(`API docs: http://localhost:${env.PORT}/docs`)
   // Daily jobs. Here, not in buildApp, so tests and scripts that build the app don't run them.
   startQuotationExpiry()
+  startProductSync()
 } catch (err) {
   // Usually Postgres unreachable or wrong credentials in .env (DATABASE_URL). Redis being down doesn't stop startup.
   logger.fatal({ err }, "failed to start")
