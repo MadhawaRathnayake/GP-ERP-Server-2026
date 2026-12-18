@@ -1,7 +1,7 @@
 // `npm run db:install` — sets up a new, empty database in one step, then `npm run db:seed` adds the first user.
 // Applies prisma/baseline/install.sql (the structure every migration ends in, without the old-system data fixes some
 // of them carry) and records each migration in prisma/migrations as applied, with the checksum Prisma would store, so
-// `npm run db:deploy` later applies only migrations added after this. Refuses any database that already has tables.
+// `npm run db:deploy` then applies the ones added after it (`BASELINE_ENDS_AT`). Refuses any database that already has tables.
 import "dotenv/config"
 import { createHash, randomUUID } from "node:crypto"
 import { readFileSync, readdirSync } from "node:fs"
@@ -10,6 +10,9 @@ import pg from "pg"
 
 const root = path.resolve(import.meta.dirname, "..")
 const migrationsDir = path.join(root, "prisma/migrations")
+// The last migration install.sql already contains. Later ones are applied by `npm run db:deploy`, so recording them
+// here would mark them applied without running them. Move it forward whenever install.sql is regenerated.
+const BASELINE_ENDS_AT = "20261215130000_grn_serial_goods_in_stock"
 
 const url = process.env.DATABASE_URL
 if (!url) {
@@ -31,6 +34,7 @@ try {
   const migrations = readdirSync(migrationsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name)
+    .filter((name) => name <= BASELINE_ENDS_AT)
     .sort()
 
   // One transaction: a failure leaves the database empty, ready to try again.
@@ -55,7 +59,7 @@ try {
     )
   }
   await client.query("COMMIT")
-  console.log(`✔ ${client.database} installed; ${migrations.length} migrations recorded as applied. Next: npm run db:seed`)
+  console.log(`✔ ${client.database} installed; ${migrations.length} migrations recorded as applied. Next: npm run db:deploy (the newer migrations), then npm run db:seed`)
 } catch (err) {
   await client.query("ROLLBACK").catch(() => {})
   console.error("Install failed, nothing was changed:", err)

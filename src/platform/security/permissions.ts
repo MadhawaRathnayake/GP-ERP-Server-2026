@@ -104,7 +104,8 @@ export const PERMISSIONS = {
     EDIT: "Edit draft invoices: prices, discounts, lines, payment and notes",
     ADD_SERIALS: "Scan the serial numbers of the units on draft invoices (the warehouse)",
     FINALIZE: "Finalize draft invoices (gives the invoice number and moves the stock)",
-    CANCEL: "Cancel invoices (gives back the stock and the quotation)",
+    CANCEL: "Cancel draft invoices (gives back the stock and the quotation)",
+    CANCEL_FINALIZED: "Also cancel finalized invoices (their stock and sold units come back)",
   },
   DELIVERY_NOTES: {
     VIEW: "View delivery notes",

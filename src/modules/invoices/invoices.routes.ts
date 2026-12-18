@@ -175,11 +175,12 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         response: { 200: invoice },
         description:
           "Gives back the stock and the sold units (finalized only) and the quotation's status before it was invoiced, " +
-          "releases the scanned units, and cancels the delivery note.",
+          "releases the scanned units, and cancels the delivery note. A finalized one also needs " +
+          "`INVOICES.CANCEL_FINALIZED` (403).",
       },
       config: { permission: "INVOICES.CANCEL" },
     },
-    (req) => cancelInvoice(req.params.id, actorOf(req)),
+    (req) => cancelInvoice(req.params.id, actorOf(req), req.user.permissions),
   )
 
   app.post(

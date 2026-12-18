@@ -1,8 +1,9 @@
 import { Prisma, type InvoicePaymentMethod, type InvoiceStatus, type TrackingType, type VatMethod } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { BadRequestError, NotFoundError } from "#http/errors.js"
+import { BadRequestError, ForbiddenError, NotFoundError } from "#http/errors.js"
 import { paginate } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
+import type { PermissionKey } from "#security/permissions.js"
 import { dropdownUsers, isDropdownUser } from "#modules/dropdowns/dropdowns.service.js"
 import { nextDocumentNumber } from "#modules/numbers/numbers.service.js"
 import { calculateAmounts, checkExpectedTotal, fromHundredths, toHundredths } from "#money/cents.js"
@@ -376,7 +377,7 @@ const cancelledStatuses: InvoiceStatus[] = ["cancelled", "cancelledAfterFinalize
  * issued (the goods never left; what is on a stock transfer becomes available when the transfer gives it back), returned into the warehouse it was issued from when it was. Its units go back in stock. The quotation gets back the status it had before it was invoiced, so it can be invoiced
  * again.
  */
-export async function cancelInvoice(id: number, actor: Actor) {
+export async function cancelInvoice(id: number, actor: Actor, granted: readonly PermissionKey[]) {
   await db.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${id} FOR UPDATE`
     const invoice = await tx.invoice.findUnique({
@@ -398,6 +399,12 @@ export async function cancelInvoice(id: number, actor: Actor) {
     if (invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(id)
     if (cancelledStatuses.includes(invoice.status)) throw new InvoiceCancelledError(id)
     if (invoice.isImported) throw new InvoiceImportedError(id)
+    if (invoice.status === "finalized" && !granted.includes("INVOICES.CANCEL_FINALIZED")) {
+      throw new ForbiddenError(
+        "INVOICES.CANCEL_FINALIZED",
+        "You may not cancel a finalized invoice (its goods may have left): ask someone who may",
+      )
+    }
 
     await cancelStock(tx, id, invoice, actor)
     const now = new Date()

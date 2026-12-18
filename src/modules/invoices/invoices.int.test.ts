@@ -39,6 +39,7 @@ beforeAll(async () => {
     "INVOICES.ADD_SERIALS",
     "INVOICES.FINALIZE",
     "INVOICES.CANCEL",
+    "INVOICES.CANCEL_FINALIZED",
     "DELIVERY_NOTES.SET_VERIFIER",
     "DELIVERY_NOTES.SET_ISSUER",
     "PRODUCTS.ADJUST_STOCK",
@@ -193,6 +194,14 @@ describe("invoices", () => {
     expect((await db.deliveryNote.findFirstOrThrow({ where: { invoiceId: id } })).branchId).toBe(branchId) // the finalizer's
     const edit = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${id}`, headers: { cookie: user.cookie }, payload: { notes: "x" } })
     expect(edit.json().error.code).toBe("INVOICE_NOT_DRAFT")
+  })
+
+  it("cancelling a finalized invoice needs INVOICES.CANCEL_FINALIZED too", async () => {
+    const drafter = await signIn(app, ["INVOICES.VIEW", "INVOICES.CANCEL"])
+    const res = await post(drafter, `/${id}/cancel`)
+    expect(res.statusCode).toBe(403)
+    expect(res.json().error.code).toBe("INVOICES.CANCEL_FINALIZED")
+    expect((await db.invoice.findUniqueOrThrow({ where: { id } })).status).toBe("finalized")
   })
 
   it("cancels before the delivery note is issued: releases the stock and gives back the quotation's status", async () => {
