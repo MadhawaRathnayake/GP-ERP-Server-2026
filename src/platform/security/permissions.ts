@@ -106,7 +106,7 @@ export const PERMISSIONS = {
     FINALIZE: "Finalize draft invoices (gives the invoice number and moves the stock)",
     SET_PREPARER: "Add or change the item preparer of draft invoices (needed to finalize)",
     CANCEL: "Cancel draft invoices with a reason, or ask to when cancellations need approval (gives back the stock and the quotation)",
-    CANCEL_FINALIZED: "Also cancel finalized invoices (their stock and sold units come back)",
+    CANCEL_FINALIZED: "Also cancel finalized invoices (their stock and sold units come back - need approval)",
     APPROVE_CANCEL: "Approve requests to cancel an invoice (a finalized one also needs Cancel finalized)",
     REJECT_CANCEL: "Reject requests to cancel an invoice, with a reason",
   },
@@ -206,7 +206,10 @@ export const PERMISSIONS = {
   PURCHASE_OVERVIEW: {
     VIEW: "View the purchase overview: every internal requisition from approval to goods received, with its purchase order, GRN, totals and stage",
   },
-  REPORTS: { VIEW: "Open reports" },
+  // Reports, Summaries and AI reports in the sidebar show with REPORTS.VIEW; each report under them needs its own VIEW.
+  REPORTS: { VIEW: "See the Reports, Summaries and AI reports sections in the sidebar (each report needs its own permission)" },
+  INVOICE_REPORT: { VIEW: "Open the invoice report and export it to PDF and Excel" },
+  QUOTATION_REPORT: { VIEW: "Open the quotation report and export it to PDF and Excel" },
 } as const satisfies Record<string, Record<string, string>>
 
 export type ScreenCode = keyof typeof PERMISSIONS

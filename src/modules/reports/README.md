@@ -4,7 +4,8 @@
 |---|---|---|---|
 | `revenue/` | none yet | none yet (`pages/Reports` will use it) | the one definition of income |
 
-New reports (sales summary, invoice summary, customer and product analysis, …) go here, one module per report.
+New reports and summaries go here, one small module per report (`<name>-report/`: routes, schema, service, tests).
+How they are built, simply: `docs/plans/reports.md`.
 
 ## revenue
 

@@ -289,6 +289,8 @@ The old system (Express + MongoDB backend, Gatsby client) is at `C:UsersmadhaDoc
 Features are ported, not copied: analyse the old code, write a plan in `docs/plans/<feature>.md` (shape:
 `docs/plans/invoices.md`), agree the open questions with the owner, then build in this project's patterns.
 Procurement (internal requisitions, purchase orders, GRNs) starts from `docs/plans/supply.md`.
+Reports and summaries follow `docs/plans/reports.md`: one small module per report in `modules/reports/`, read-only,
+no cache, one endpoint returning rows and totals summed by the database.
 Anything about stock, branches or numbering follows `docs/plans/warehouses.md` (its §2 holds the owner's decisions).
 
 ## After sales and the sales documents
