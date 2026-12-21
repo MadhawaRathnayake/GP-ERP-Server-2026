@@ -168,6 +168,8 @@ describe("app wiring", () => {
     ["POST", `/api/v1/delivery-notes/${aDeliveryNoteId}/issuer`, "DELIVERY_NOTES.SET_ISSUER"],
     ["GET", "/api/v1/sales-orders", "SALES_OVERVIEW.VIEW"],
     ["GET", "/api/v1/sales-orders/1", "SALES_OVERVIEW.VIEW"],
+    ["GET", "/api/v1/invoice-report?from=2026-12-01&to=2026-12-31", "INVOICE_REPORT.VIEW"],
+    ["GET", "/api/v1/invoice-report/excel?from=2026-12-01&to=2026-12-31", "INVOICE_REPORT.VIEW"],
     ["GET", "/api/v1/internal-requisitions", "INTERNAL_REQUISITIONS.VIEW"],
     ["GET", "/api/v1/internal-requisitions/by-ids?ids=1", "INTERNAL_REQUISITIONS.VIEW"],
     ["GET", `/api/v1/internal-requisitions/${anInternalRequisitionId}`, "INTERNAL_REQUISITIONS.VIEW"],

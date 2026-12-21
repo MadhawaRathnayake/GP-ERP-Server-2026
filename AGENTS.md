@@ -53,8 +53,8 @@ GP ERP holds the company's money and stock. Every design and every change follow
   TOTALS_CHANGED and the server's figures).
 - Reading, listing, syncing, caching and migrating data never round, convert or recalculate a stored amount. An import
   or migration proves that totals match before and after.
-- Income (sales, repair parts, repair charges, warranty fees) is defined once, in `modules/reports/revenue` (`revenue()`,
-  after-sales plan D10): every report and overview takes its figures from there, never its own sums of invoices.
+- `modules/reports/revenue` (`revenue()`: income by kind and month) was built without the owner's agreement. It is a
+  reference, not a rule: a report may use its own query, and `revenue()` is changed when a report needs it better.
   `checkInvoiceAmounts()` lists invoices whose stored amounts don't add up; `revenue.int.test.ts` cross-checks both.
 - Rounding rules, VAT calculation, decimal precision and how amounts are stored or sent change only with the user's
   explicit approval, and with tests that prove the old and new results match where they should.

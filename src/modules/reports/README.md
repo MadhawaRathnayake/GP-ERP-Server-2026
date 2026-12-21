@@ -3,6 +3,7 @@
 | Module | URL | Frontend page | What it is |
 |---|---|---|---|
 | `revenue/` | none yet | none yet (`pages/Reports` will use it) | the one definition of income |
+| `invoice-report/` | `/invoice-report`, `/invoice-report/excel` | `pages/Reports/InvoiceReport/` | invoices of every kind (sales, service, warranty) finalized in a period (by finalized date; ones cancelled since counted apart); the reference report |
 
 New reports and summaries go here, one small module per report (`<name>-report/`: routes, schema, service, tests).
 How they are built, simply: `docs/plans/reports.md`.
@@ -17,4 +18,5 @@ How they are built, simply: `docs/plans/reports.md`.
   cancelled, so a month's figures never change once it is over.
 - `checkInvoiceAmounts()` lists invoices whose stored amounts don't add up; `tests/revenue.int.test.ts` cross-checks both.
 
-**Rule:** every report and overview takes income from `revenue()`, never its own sums of invoices.
+`revenue()` is a reference, not a rule (it was built without the owner's agreement): a report may use its own query,
+and `revenue()` is changed when a report needs it better.
