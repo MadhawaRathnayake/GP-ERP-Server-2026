@@ -42,7 +42,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import type { Prisma, TrackingType } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { checkStock, importStock } from "#modules/stock/stock.service.js"
+import { checkStock, importStock } from "#modules/warehouse/stock/stock.service.js"
 
 const args = process.argv.slice(2)
 const dir = args.find((a) => !a.startsWith("--"))

@@ -57,14 +57,23 @@ export async function buildApp() {
   return app
 }
 
-// Every modules/<name>/<name>.routes.ts is mounted at /api/v1/<name> — no registration needed.
+// Every modules/<area>/<name>/<name>.routes.ts is mounted at /api/v1/<name>, no registration needed. A routes file can
+// export `urlPrefix` to keep an older URL (sales-overview is served at /sales-orders, as the frontend calls it).
 async function registerModules(api: FastifyInstance) {
-  const dir = path.join(import.meta.dirname, "modules")
-  for (const name of readdirSync(dir).sort()) {
-    const file = ["ts", "js"].map((ext) => path.join(dir, name, `${name}.routes.${ext}`)).find(existsSync)
-    if (!file) continue
-    const { default: routes } = (await import(pathToFileURL(file).href)) as { default: FastifyPluginAsync }
-    await api.register(routes, { prefix: `/${name}` })
+  const modulesDir = path.join(import.meta.dirname, "modules")
+  const areas = readdirSync(modulesDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+
+  for (const area of areas) {
+    const areaDir = path.join(modulesDir, area)
+    for (const name of readdirSync(areaDir).sort()) {
+      const file = ["ts", "js"].map((ext) => path.join(areaDir, name, `${name}.routes.${ext}`)).find(existsSync)
+      if (!file) continue
+      const imported = (await import(pathToFileURL(file).href)) as { default: FastifyPluginAsync; urlPrefix?: string }
+      await api.register(imported.default, { prefix: imported.urlPrefix ?? `/${name}` })
+    }
   }
 }
 

@@ -1,7 +1,7 @@
 import "dotenv/config"
 import { z } from "zod"
 
-// Infrastructure config, read once at boot. Business settings (currency, country, timezone) live in the DB — see modules/settings.
+// Infrastructure config, read once at boot. Business settings (currency, country, timezone) live in the DB — see modules/admin/settings.
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   // Where this server is deployed. Separate from NODE_ENV, which libraries read and which should be "production" on staging too.

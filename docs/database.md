@@ -62,8 +62,8 @@ zod removes every key a request schema doesn't list. The create and update schem
 | PurchaseOrder, PurchaseOrderItem | integer | `autoincrement()` | `1` |
 | Session | SHA-256 of the cookie id | the app | |
 | Setting | always `1` | | |
-| UserDropdown | the dropdown's code, e.g. `SALES_MANAGER` | `USER_DROPDOWNS` in `modules/dropdowns/dropdowns.ts` | `SALES_MANAGER` |
-| ApprovalRule | the screen's code, e.g. `INTERNAL_REQUISITIONS` | `APPROVAL_SCREENS` in `modules/approvals/approvals.ts` | `INTERNAL_REQUISITIONS` |
+| UserDropdown | the dropdown's code, e.g. `SALES_MANAGER` | `USER_DROPDOWNS` in `modules/admin/dropdowns/dropdowns.rules.ts` | `SALES_MANAGER` |
+| ApprovalRule | the screen's code, e.g. `INTERNAL_REQUISITIONS` | `APPROVAL_SCREENS` in `modules/admin/approvals/approvals.rules.ts` | `INTERNAL_REQUISITIONS` |
 | Approval | integer | `autoincrement()` | `1` |
 | RolePermission | `roleId` + `permissionId` together | | |
 | UserDropdownUser, UserDropdownRole | `dropdownId` + `userId` / `roleId` together | | |
@@ -107,5 +107,5 @@ zod removes every key a request schema doesn't list. The create and update schem
 - **References to users:** the audit columns are `onDelete: SetNull`; every other user reference (sales manager, who
   confirmed, finalized, cancelled, …) is `onDelete: Restrict`.
 - **Countries** are ISO 3166-1 alpha-3 codes (`LKA`), `@db.Char(3)`, validated with `countryCode` from
-  `#modules/countries/countries.schema.js` against `COUNTRIES` (code → name). The client has the same list
+  `#modules/admin/countries/countries.schema.js` against `COUNTRIES` (code → name). The client has the same list
   (`src/app/countries.ts`); there is no endpoint. `Setting.country` is the company's own country, from the same list.

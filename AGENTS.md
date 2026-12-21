@@ -1,7 +1,9 @@
 # GP ERP Server — Agent Guide
 
 Backend for the GP ERP web app (frontend: sibling folder `../GP-ERP-Client`). Read this file before changing anything. Deeper
-docs: `README.md` (how to add an API, permissions, caching, errors) and `ARCHITECTURE.md` (layers, rules, extending).
+docs: `src/modules/README.md` (the areas, the fixed file names, rules between modules, where to start debugging), each
+area's `README.md` (its modules, document statuses, where stock and money change), `README.md` (quick start, access
+control, caching, errors) and `ADDING-A-FEATURE.md` (a whole feature, both repos, with code).
 `docs/` holds what's easy to forget: column defaults and ids, migrations, automatic behaviour, logging, known issues,
 and a build plan per screen (`docs/screens/`). Add to it when you set up something that happens on its own.
 Read the relevant section there instead of guessing.
@@ -46,12 +48,12 @@ GP ERP holds the company's money and stock. Every design and every change follow
   `docs/decisions/document-amounts.md` (calculation version 2: VAT per line, exact, rounded once and shared out) with
   `#money/documentAmounts.ts`; the client holds a character-for-character copy of that file and its examples
   (`documentAmounts.cases.json`), checked by its `npm run check:amounts`: change both together, never one. Purchase
-  orders, repair and warranty invoices still use version 1 (`quotations.amounts.ts`). Totals sent by a client are never
+  orders, repair and warranty invoices still use version 1 (`#money/lineAmounts.ts`). Totals sent by a client are never
   trusted or stored; `expectedGrandTotal` is only compared (`checkExpectedTotal`: any difference refuses with 409
   TOTALS_CHANGED and the server's figures).
 - Reading, listing, syncing, caching and migrating data never round, convert or recalculate a stored amount. An import
   or migration proves that totals match before and after.
-- Income (sales, repair parts, repair charges, warranty fees) is defined once, in `modules/revenue` (`revenue()`,
+- Income (sales, repair parts, repair charges, warranty fees) is defined once, in `modules/reports/revenue` (`revenue()`,
   after-sales plan D10): every report and overview takes its figures from there, never its own sums of invoices.
   `checkInvoiceAmounts()` lists invoices whose stored amounts don't add up; `revenue.int.test.ts` cross-checks both.
 - Rounding rules, VAT calculation, decimal precision and how amounts are stored or sent change only with the user's
@@ -105,7 +107,7 @@ The company's data was lost once by an agent's delete. It must never happen agai
 6. **Frontend (`../GP-ERP-Client`):** it has its own `AGENTS.md`. Don't edit it unless asked; tell the user which change the
    frontend needs.
 7. **Verify before reporting done:** `npm run typecheck`, `npm run lint`, `npm test` and `npm run build` must pass.
-   Say what you checked and what you didn't. Update `README.md` / `ARCHITECTURE.md` when behavior or structure changes.
+   Say what you checked and what you didn't. Update `README.md`, `src/modules/README.md` and the area `README.md` when behavior or structure changes.
 
 ## Stack
 
@@ -125,27 +127,38 @@ npm run db:migrate -- --name <name>   # new migration from schema.prisma + cache
 
 Run TypeScript entry points with `tsx --conditions=development` (needed for the `#` aliases); the npm scripts do.
 
-## Layout (details: ARCHITECTURE.md)
+## Layout
 
 ```
-src/server.ts · app.ts       entry point · app setup (all modules mounted under /api/v1)
+src/server.ts · app.ts       entry point · app setup (every module mounted under /api/v1)
 src/config/env.ts            every env var, validated with zod
-src/platform/                how the app works: core (db, redis, logger) · cache · http · security
-src/modules/<name>/          one folder per feature: <name>.schema.ts · .service.ts · .routes.ts · .int.test.ts
+src/platform/                how the app works: core (db, redis, logger) · cache · http · security · money
+src/modules/<area>/<name>/   what the app does, grouped by area (src/modules/README.md):
+                             master-data · sales · procurement · warehouse · after-sales · admin · system · reports
+  <name>.routes.ts · .schema.ts · .service.ts · .rules.ts · .errors.ts · .events.ts · tests/
 src/generated/               Prisma client (generated, never edit)
 prisma/                      schema.prisma · migrations/ · seed.ts
 test/                        helpers.ts · app.test.ts (wiring + access matrix)
 ```
 
+- A module is mounted at `/api/v1/<name>` (the area is not in the URL). `sales/sales-overview` and
+  `procurement/purchase-overview` keep their old URLs (`/sales-orders`, `/procurement-orders`) by exporting `urlPrefix`
+  from their routes file.
 - Dependencies point down: `modules → platform`. `platform/` never imports `modules/`. `platform/core/` imports only
   `#config` and `#generated`.
-- Imports: `#core/…`, `#cache/…`, `#http/…`, `#security/…`, `#config/…`, `#modules/…`, `#generated/…`, `#test/…`
-  across folders, `./x.js` within a folder. Never `../`. Always write the `.js` extension.
+- Imports: `#core/…`, `#cache/…`, `#http/…`, `#security/…`, `#money/…`, `#config/…`, `#modules/<area>/<name>/…`,
+  `#generated/…`, `#test/…` across folders, `./x.js` within a module folder, `../x.js` from a module's `tests/` to the
+  module. Always write the `.js` extension. The aliases are in `package.json` → `imports`; a new folder under
+  `src/platform/` or `src/` needs one new line there.
 - `*.plugin.ts` = Fastify plugin registered in `app.ts`; everything else is plain functions.
 
 ## How things are done here
 
-- **New API:** follow `src/modules/customers/` and README → "Adding an API". Routes are discovered automatically; don't
+**Read `.claude/skills/backend-code/SKILL.md` before writing or changing code.** It holds the principles (one
+source of truth per rule, module ownership, layers), the module and file layout, transactions, money, errors, tests
+and comments. Every file follows it.
+
+- **New API:** follow `src/modules/master-data/customers/` and README → "Adding an API". Routes are discovered automatically; don't
   edit `app.ts`.
 - **Services** take plain arguments plus an `Actor` (`actorOf(req)`) and never touch `request`/`reply`. They return
   Prisma rows; the zod response schema shapes the output.
@@ -173,10 +186,10 @@ Step-by-step walkthrough with code for every file, backend and frontend: `ADDING
 Report each item as done or not done. A feature isn't finished until all of them are.
 
 1. Model with the audit columns → `npm run db:migrate`.
-2. Module folder: schema · service · routes · int test (copy `src/modules/customers/`).
+2. Module folder in its area: schema · service · routes · `tests/` (copy `src/modules/master-data/customers/`).
 3. Own permission group in `permissions.ts`, used on every route.
 4. Every route in the access matrix (`test/app.test.ts`).
-5. README / ARCHITECTURE updated if behavior or structure changed.
+5. The area `README.md` (and `README.md`) updated if behavior or structure changed.
 6. **Frontend handoff** for the user to pass to the frontend agent (`../GP-ERP-Client`): the new endpoints (method,
    path, body, response), the new permission keys (they go into `PermissionKey` in `src/app/auth.ts` and appear in
    the role editor), and any changed fields or ids on existing endpoints.
@@ -199,7 +212,7 @@ Report each item as done or not done. A feature isn't finished until all of them
   branches or users. Read with any session; `WAREHOUSES.*` (any admin may give them) for the Admin card and changes.
   A warehouse holding stock or units, or one an open stock transfer goes from or to, can't be deleted. Nor can a
   product holding stock (on hand anywhere, or in transit): `409 PRODUCT_HAS_STOCK`, adjust it to 0 first.
-- **Stock** (`modules/stock`, `docs/plans/warehouses.md` §3): a product has `stockAvailable` (can still be sold),
+- **Stock** (`modules/warehouse/stock`, `docs/plans/warehouses.md` §3): a product has `stockAvailable` (can still be sold),
   `stockCommitted` (sold on a finalized invoice, not yet issued) and `stockInTransit` (sent on a stock transfer, not
   yet received); per warehouse `StockLevel.onHand` and `reserved` (on transfers, not yet sent). Only the stock module's
   movement functions change them (`receive`, `commit`, `release`, `issue`, `returnIssued`, `adjust`, `unissue` (a completed repair reopened or cancelled), and for transfers
@@ -215,16 +228,60 @@ Report each item as done or not done. A feature isn't finished until all of them
   in the service: 400 when missing or deleted, and locked so it can't be deleted meanwhile): GRN deliveries and serials,
   invoice scans (one warehouse per invoice), a delivery note's verifier (issuing uses that warehouse) and stock
   adjustments. Tests give a product stock with `putStockInMain`; `replacementWarehouseId()` is an empty one.
-- **Stock transfers** (`modules/stock-transfers`, `docs/plans/warehouses.md` §5.4): made (reserves in the source),
+- **Stock transfers** (`modules/warehouse/stock-transfers`, `docs/plans/warehouses.md` §5.4): made (reserves in the source),
   approved (Admin → Approvals, `STOCK_TRANSFERS`), sent in shipments and received in receipts until complete; cancel
   only before anything is sent. A line with `invoiceId` moves that invoice's committed stock: the invoice's delivery
   note can't be verified or issued while any is on a transfer (409 `INVOICE_STOCK_ON_TRANSFER`), and cancelling the
   invoice releases only what is still committed (`invoiceStockOnTransfers`). Locks: transfer, invoices, products,
   units.
 - **Document numbers:** every new document is numbered by the service, in the transaction that saves it:
-  `nextDocumentNumber(tx, "IN", branchId, { draft })` (`modules/numbers`) → `IN26DEC01000001` (type, year, month,
+  `nextDocumentNumber(tx, "IN", branchId, { draft })` (`modules/system/numbers`) → `IN26DEC01000001` (type, year, month,
   branch code, a counter per type, branch and month; drafts `…-draft`). The branch is the document's, not the user
   acting on it. A new document type adds its two letters to `DocumentType`. Old numbers are never changed.
+
+## Who is acting: the Actor
+
+Every request that isn't `public` goes through the same steps, whichever client sent it:
+
+```
+readCredential(request)       cookie today; later also "Authorization: Bearer"  (only this knows how a client signs in)
+  → sessions.touch(id)        Redis copy, else the Session table; sliding expiry; revocable
+  → getCurrentUser(userId)    user + role permissions, cached, cleared on any change to User/Role/Permission
+  → permission check          config: { permission } on the route → 403
+  → req.user, actorOf(req)    { id, sessionId, branchId }: what services receive for audit fields and a new document's branch
+```
+
+## Versioning
+
+- Every route is under `API_PREFIX` = `/api/v1` (`platform/http/api-version.ts`). The web frontend deploys with the
+  server; a future mobile app can't, so old app versions must keep working.
+- **Additive changes stay in v1:** a new response field, a new optional request field, a new route.
+- **Breaking changes need a new version:** add the new route next to the old one, call the same service from both, and
+  keep v1 until no supported app uses it.
+
+## Live updates
+
+```
+any write ──commit──▶ Postgres trigger: pg_notify('<channel>', JSON)
+  → cache/db-events.plugin.ts                    one LISTEN connection for every channel, reconnects, emits "reconnect"
+  → modules/<area>/<name>/<name>.events.ts       validates the payload, tells its watchers
+  → http/event-stream.ts                         broadcasts to every open text/event-stream (GET /api/v1/events)
+```
+
+- The database is the source of the event, so every writer is covered and a rolled-back change is never announced.
+- Notifications are not durable: a client reloads a snapshot route whenever its stream (re)connects or gets `resync`.
+- Every value carries a version set by the database, so the client keeps the newer one in any arrival order.
+- Streams re-check access before every heartbeat and are ended in `preClose`. Several server instances work as they are.
+
+## Not built yet (the layout is ready for them)
+
+- **Mobile API:** accept `Authorization: Bearer <session id>` in `auth.plugin.ts` → `readCredential()`; same routes.
+- **Background jobs:** `platform/jobs/` (a queue on the existing Redis) and `src/worker.ts`, registering each module's
+  `<name>.jobs.ts`; jobs call module services like routes do.
+- **Outside systems** (social media, push): one adapter per provider in `src/integrations/`, behind an interface; webhooks
+  are `public` routes checked by their signature.
+- **Events between modules:** a typed in-process bus in `platform/events/`, never modules importing each other's internals.
+- Split into separate services only when one part must scale differently or is owned by another team.
 
 ## Porting from the old system
 
@@ -232,24 +289,22 @@ The old system (Express + MongoDB backend, Gatsby client) is at `C:UsersmadhaDoc
 Features are ported, not copied: analyse the old code, write a plan in `docs/plans/<feature>.md` (shape:
 `docs/plans/invoices.md`), agree the open questions with the owner, then build in this project's patterns.
 Procurement (internal requisitions, purchase orders, GRNs) starts from `docs/plans/supply.md`.
-**Done: branches, warehouses, stock transfers and the new document numbers** (2026-12-05), from
-`docs/plans/warehouses.md` (both repos): its §2 holds the owner's decisions and §8 the work log. Anything about
-stock, branches or numbering follows that plan.
+Anything about stock, branches or numbering follows `docs/plans/warehouses.md` (its §2 holds the owner's decisions).
 
 ## After sales and the sales documents
 
 **They are planned in `docs/plans/after-sales.md`** (repairs and warranty replacements, both repos; read its §0
 first). Until that plan's steps change it, the rest of this section holds.
 
-Repair received notes exist (`modules/repair-received-notes`, steps 1 and 2: received, Confirm Repair; the `TECHNICIAN` dropdown; `RN` numbers), and so do repairs (`modules/repairs`, step 3, server only: `RP` numbers, parts held and used through the stock module, serial units held with `RepairSerialItem`). The note is the head of its repair job (plan D20): cancel and reopen of the whole job are the note's routes, and every step is in `RepairJobEvent`. Finding the invoice an item was sold on: `GET /invoices/find`, `invoices.find.ts` (a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Repairs are invoiced by `modules/repair-invoices` (step 5, D22): an `Invoice` of type `service` with `repairId` (no quotation, no sales order), its own routes, keys `REPAIR_INVOICES.*` and live event `repairInvoice`; it moves no stock, and finalizing it makes the job `issued`. The generic invoice routes leave repair invoices out or refuse them (`409 REPAIR_INVOICE`). Troubleshoots exist on the server (`modules/troubleshoots`, step 7: `TS` numbers, the replacement email over SMTP, plan D23; optional and sent once, D28). After-sales guards (step 12, D27) are permission keys a service checks against what is changed: the route passes `req.user.permissions` as `granted` and the service throws `ForbiddenError(key, message)`; a new guard follows `makesFree` / `changesPrices` / `changesFee` (a rule in the module's rules file, a check in its service). Every claim is issued on a warranty invoice (`modules/warranty-invoices`, step 9, D5, D24, D26): an `Invoice` of type `warranty` with `warrantyClaimId`, the replacement units at 0.00 with the warranty each gets, the fee as its charge; it moves stock like a sales invoice (`finalizeStock` / `cancelStock` in `invoices.service.ts`) and its delivery note's issuing issues the claim. The generic invoice routes refuse it, `GET /invoices/:id` included (`409 WARRANTY_INVOICE`; a repair invoice `409 REPAIR_INVOICE`), so the client sends such links to the invoice's own page. Quotations and the invoices made from them (or with `INVOICES.CREATE_DIRECT`) are for sales only (plan step 11,
+Repair received notes exist (`modules/after-sales/repair-received-notes`, steps 1 and 2: received, Confirm Repair; the `TECHNICIAN` dropdown; `RN` numbers), and so do repairs (`modules/after-sales/repairs`, step 3, server only: `RP` numbers, parts held and used through the stock module, serial units held with `RepairSerialItem`). The note is the head of its repair job (plan D20): cancel and reopen of the whole job are the note's routes, and every step is in `RepairJobEvent`. Finding the invoice an item was sold on: `GET /invoices/find`, `invoices.service.find.ts` (a screen that uses it adds its permission to `FIND_INVOICE_PERMISSIONS`). Repairs are invoiced by `modules/after-sales/repair-invoices` (step 5, D22): an `Invoice` of type `service` with `repairId` (no quotation, no sales order), its own routes, keys `REPAIR_INVOICES.*` and live event `repairInvoice`; it moves no stock, and finalizing it makes the job `issued`. The generic invoice routes leave repair invoices out or refuse them (`409 REPAIR_INVOICE`). Troubleshoots exist on the server (`modules/after-sales/troubleshoots`, step 7: `TS` numbers, the replacement email over SMTP, plan D23; optional and sent once, D28). After-sales guards (step 12, D27) are permission keys a service checks against what is changed: the route passes `req.user.permissions` as `granted` and the service throws `ForbiddenError(key, message)`; a new guard follows `makesFree` / `changesPrices` / `changesFee` (a rule in the module's rules file, a check in its service). Every claim is issued on a warranty invoice (`modules/after-sales/warranty-invoices`, step 9, D5, D24, D26): an `Invoice` of type `warranty` with `warrantyClaimId`, the replacement units at 0.00 with the warranty each gets, the fee as its charge; it moves stock like a sales invoice (`finalizeStock` / `cancelStock` in `invoices.service.stock.ts`) and its delivery note's issuing issues the claim. The generic invoice routes refuse it, `GET /invoices/:id` included (`409 WARRANTY_INVOICE`; a repair invoice `409 REPAIR_INVOICE`), so the client sends such links to the invoice's own page. Quotations and the invoices made from them (or with `INVOICES.CREATE_DIRECT`) are for sales only (plan step 11,
 D7; `20261209120000_quotations_sales_only`): a quotation has no type, charge or references, a sales invoice is `type
 sales` with no charge, and the CHECK "Invoice_sales_only_check" lets a service or warranty `Invoice` be only a repair's
 (`repairId`), a warranty claim's (`warrantyClaimId`) or an imported old one (`isImported`). The invoice's type fields
 (`repairReceiveNoteId`, `troubleshootId` as old-system text, the `oldInvoiceId` / `oldSerialItemId` links with their
-numbers, `productModel`) are only on those; `quotations.references.ts` checks the links for the after-sales modules.
+numbers, `productModel`) are only on those; `quotations.service.references.ts` checks the links for the after-sales modules.
 Serial numbers follow `docs/plans/serial-numbers.md` §C: stock is counted in quantities, a serial is optional at the
-GRN and recorded at sale, and every rule about units is in `modules/serial-items/serial-items.units.ts` (read it before
-changing anything about units). Delivery notes exist (`src/modules/delivery-notes/`) up to issuing: draft on finalize, item
+GRN and recorded at sale, and every rule about units is in `modules/warehouse/serial-items/serial-items.service.units.ts` (read it before
+changing anything about units). Delivery notes exist (`src/modules/sales/delivery-notes/`) up to issuing: draft on finalize, item
 verifier, then item issuer; "Delivered", dispatch date, delivery method and the PDF aren't built yet.
 
 ## Known pitfalls

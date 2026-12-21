@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest"
-import { customerIdsQuery } from "#modules/customers/customers.schema.js"
-import { deliveryNoteIdsQuery } from "#modules/delivery-notes/delivery-notes.schema.js"
-import { goodsReceivedNoteIdsQuery } from "#modules/goods-received-notes/goods-received-notes.schema.js"
-import { internalRequisitionIdsQuery } from "#modules/internal-requisitions/internal-requisitions.schema.js"
-import { invoiceIdsQuery } from "#modules/invoices/invoices.schema.js"
-import { productIdsQuery } from "#modules/products/products.schema.js"
-import { purchaseOrderIdsQuery } from "#modules/purchase-orders/purchase-orders.schema.js"
-import { quotationIdsQuery } from "#modules/quotations/quotations.schema.js"
-import { supplierIdsQuery } from "#modules/suppliers/suppliers.schema.js"
+import { customerIdsQuery } from "#modules/master-data/customers/customers.schema.js"
+import { deliveryNoteIdsQuery } from "#modules/sales/delivery-notes/delivery-notes.schema.js"
+import { goodsReceivedNoteIdsQuery } from "#modules/procurement/goods-received-notes/goods-received-notes.schema.js"
+import { internalRequisitionIdsQuery } from "#modules/procurement/internal-requisitions/internal-requisitions.schema.js"
+import { invoiceIdsQuery } from "#modules/sales/invoices/invoices.schema.js"
+import { productIdsQuery } from "#modules/master-data/products/products.schema.js"
+import { purchaseOrderIdsQuery } from "#modules/procurement/purchase-orders/purchase-orders.schema.js"
+import { quotationIdsQuery } from "#modules/sales/quotations/quotations.schema.js"
+import { supplierIdsQuery } from "#modules/master-data/suppliers/suppliers.schema.js"
 
-// The `ids` of every GET /<screen>/by-ids, which clients call after each live event (modules/events).
+// The `ids` of every GET /<screen>/by-ids, which clients call after each live event (modules/system/events).
 const numberIds = [
   ["delivery notes", deliveryNoteIdsQuery],
   ["GRNs", goodsReceivedNoteIdsQuery],

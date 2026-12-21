@@ -10,7 +10,7 @@ Things that run without anyone calling them. If something "just works", it's pro
 | Database connection | `src/platform/core/connections.plugin.ts` | Required: the server doesn't start without Postgres |
 | Redis connection | same | Optional: the server starts without it and keeps retrying |
 | Permission sync | `src/platform/security/permissions-sync.plugin.ts` | Creates a `Permission` row for every code in `permissions.ts` and updates changed descriptions |
-| Routes | `src/app.ts` | Every `src/modules/<name>/<name>.routes.ts` is mounted at `/api/v1/<name>` |
+| Routes | `src/app.ts` | Every `src/modules/<area>/<name>/<name>.routes.ts` is mounted at `/api/v1/<name>` (or its `urlPrefix`) |
 | API docs | `src/platform/http/swagger.plugin.ts` | `/docs`, except when `APP_ENV=production` |
 
 ### Permissions
@@ -32,11 +32,11 @@ start, then every 24 hours.
 
 | What | Where | Effect |
 |---|---|---|
-| Old quotations | `src/modules/quotations/quotations.expiry.ts` | An **active** quotation whose quotation date is over 3 months ago and that no person changed in 3 months (a change with no user, by the import or a migration, doesn't count) becomes `autoCancelled`, recorded as System Bot (`system@gundapower.com`). Confirmed ones (payment or credit) are never touched: a person invoices or cancels them. Reopening (QUOTATIONS.REOPEN) or any edit sets `modifiedAt`, which gives it another 3 months. Its `quotation_change` trigger tells open clients |
+| Old quotations | `src/modules/sales/quotations/quotations.service.expiry.ts` | An **active** quotation whose quotation date is over 3 months ago and that no person changed in 3 months (a change with no user, by the import or a migration, doesn't count) becomes `autoCancelled`, recorded as System Bot (`system@gundapower.com`). Confirmed ones (payment or credit) are never touched: a person invoices or cancels them. Reopening (QUOTATIONS.REOPEN) or any edit sets `modifiedAt`, which gives it another 3 months. Its `quotation_change` trigger tells open clients |
 
 ## Product sync with Contentful
 
-`src/modules/product-sync/`. One way: Contentful → ERP; it never writes to Contentful. Two places in the database:
+`src/modules/master-data/product-sync/`. One way: Contentful → ERP; it never writes to Contentful. Two places in the database:
 the Contentful columns on `Product` (`contentfulEntryId`, `brand`, `modelNumber`, `warrantyText`, `forSale`,
 `discontinued`, `cmsUpdatedAt`) and `ProductSync`, one row per change found, which is also each product's history from
 Contentful. Started by `src/server.ts` (`startProductSync`), not by `buildApp`.
@@ -45,8 +45,8 @@ Contentful. Started by `src/server.ts` (`startProductSync`), not by `buildApp`.
 |---|---|---|
 | Check on start | `product-sync.scheduler.ts` | When the server starts (and Contentful is set up), it checks Contentful once: that catches whatever changed while it was down. Nothing about checks is kept in the database |
 | Webhook delay | `product-sync.scheduler.ts` | `GET /product-sync/webhook` (Contentful, with `X-Webhook-Secret`) sets a check one minute ahead, in memory; every further call moves it another minute. When the check finds another one still running (e.g. Check now), it tries again a minute later |
-| A check | `product-sync.check.ts` → `findChanges` | Reads the entries changed since the newest `Product.cmsUpdatedAt`, reaching back 15 minutes for entries of the same second and CDN delay (every entry when none is set, or with `full`), with both entries of each SKU, and writes a `pending` `ProductSync` row per product that differs, with its warnings, superseding that SKU's older pending row (or superseding it alone when nothing differs any more). A pending row that would sync the same is kept, so its 24 hours keep running; a change for a SKU synced while the check ran is dropped as stale. The cutoff moves only when something is synced, so an edit that changes no synced field is read again by every later check (harmless: it makes no change). Never changes a product; the result goes to the log. An entry unpublished or deleted in Contentful isn't listed by the Delivery API, so it is not noticed: products are retired with the entry's `deleted` field |
-| Automatic sync | `product-sync.scheduler.ts` every 10 minutes → `autoSyncDueChanges` (`product-sync.sync.ts`) | A pending change nobody synced within 24 hours is synced as System Bot (`system@gundapower.com`), `autoSynced`; one a warning blocks (SKU changed, irregular new SKU) never is. One that fails (e.g. deleting a product that holds stock) keeps `error` and waits for a person |
+| A check | `product-sync.service.check.ts` → `findChanges` | Reads the entries changed since the newest `Product.cmsUpdatedAt`, reaching back 15 minutes for entries of the same second and CDN delay (every entry when none is set, or with `full`), with both entries of each SKU, and writes a `pending` `ProductSync` row per product that differs, with its warnings, superseding that SKU's older pending row (or superseding it alone when nothing differs any more). A pending row that would sync the same is kept, so its 24 hours keep running; a change for a SKU synced while the check ran is dropped as stale. The cutoff moves only when something is synced, so an edit that changes no synced field is read again by every later check (harmless: it makes no change). Never changes a product; the result goes to the log. An entry unpublished or deleted in Contentful isn't listed by the Delivery API, so it is not noticed: products are retired with the entry's `deleted` field |
+| Automatic sync | `product-sync.scheduler.ts` every 10 minutes → `autoSyncDueChanges` (`product-sync.service.sync.ts`) | A pending change nobody synced within 24 hours is synced as System Bot (`system@gundapower.com`), `autoSynced`; one a warning blocks (SKU changed, irregular new SKU) never is. One that fails (e.g. deleting a product that holds stock) keeps `error` and waits for a person |
 
 ## Change times of master data
 
@@ -70,14 +70,14 @@ the sync like any other change and the client drops it.
 
 ## Live updates
 
-Browsers keep stock, the document lists (invoices, quotations, delivery notes, internal requisitions, purchase orders, GRNs) and the master data (customers, suppliers, products) live through one stream, `GET /api/v1/events` (`modules/events`), open to
+Browsers keep stock, the document lists (invoices, quotations, delivery notes, internal requisitions, purchase orders, GRNs) and the master data (customers, suppliers, products) live through one stream, `GET /api/v1/events` (`modules/system/events`), open to
 any signed-in user. Each event reaches only the streams whose user has its permission; the stream reloads its user's
 permissions at every heartbeat, so a role change applies within 25 s.
 
 | Event | Permission | Source |
 |---|---|---|
 | `stock` | `PRODUCTS.VIEW` | live stock, below |
-| `invoice` `{ id }` | `INVOICES.VIEW` | trigger `Invoice_notify_invoice_change` (migration `20261116090000_invoice_change_events`): after every insert or update of an invoice, its id on channel `invoice_change`, read by `modules/invoices/invoices.events.ts`. Clients reload those rows with `GET /api/v1/invoices/by-ids` (not cached: the event can arrive before the cache is cleared). Postgres drops duplicates within a transaction; a bulk import sends one event per invoice |
+| `invoice` `{ id }` | `INVOICES.VIEW` | trigger `Invoice_notify_invoice_change` (migration `20261116090000_invoice_change_events`): after every insert or update of an invoice, its id on channel `invoice_change`, read by `modules/sales/invoices/invoices.events.ts`. Clients reload those rows with `GET /api/v1/invoices/by-ids` (not cached: the event can arrive before the cache is cleared). Postgres drops duplicates within a transaction; a bulk import sends one event per invoice |
 | `quotation` `{ id }` | `QUOTATIONS.VIEW` | trigger `Quotation_notify_quotation_change` (migration `20261116100000_quotation_change_events`), the same way as invoices. `GET /api/v1/quotations/by-ids` also returns deleted ones (`isDeleted`), so clients take them out of the list |
 | `deliveryNote`, `internalRequisition`, `purchaseOrder`, `goodsReceivedNote` `{ id }` | their screen's `VIEW` | migration `20261116110000_document_change_events`: one function `notify_document_change(channel)` and a trigger per table, the same way as invoices; a GRN delivery announces its GRN (the list row shows the deliveries). Each has `GET /api/v1/<screen>/by-ids` |
 | `repairReceivedNote` `{ id }` | `REPAIR_RECEIVED_NOTES.VIEW` | trigger `RepairReceivedNote_notify_repair_received_note_change` (migration `20261206090000_repair_received_notes`), using `notify_document_change`; its items are only written with the note, which is updated too. `GET /api/v1/repair-received-notes/by-ids` |
@@ -99,13 +99,13 @@ Two triggers on `Product` (migration `20261105090000_product_stock_version`, las
   an item of `GET /api/v1/stock` (id, the three figures, `stockOnHand` per warehouse with on hand and reserved read from
   `StockLevel`, and
   `stockVersion`). Every stock movement changes at least one of the product's figures and writes `StockLevel` first
-  (`move()` in `modules/stock/stock.service.ts`), so on hand is current when it is read. Postgres delivers it when the
+  (`move()` in `modules/warehouse/stock/stock.service.ts`), so on hand is current when it is read. Postgres delivers it when the
   transaction commits; a rollback sends nothing.
 
 Then, on every server instance:
 
 - `db-events.plugin.ts` LISTENs on `stock_change` too (`listenTo`, same connection as the cache) and emits it.
-- `modules/stock/stock.events.ts` validates the payload; `modules/events` sends it as an `event: stock` to every open
+- `modules/warehouse/stock/stock.events.ts` validates the payload; `modules/system/events` sends it as an `event: stock` to every open
   `GET /api/v1/events` stream whose user has `PRODUCTS.VIEW`. An invalid payload is logged and dropped.
 - After db-events reconnects, every stream gets `event: resync`: notifications sent while it was disconnected are lost,
   so clients reload `GET /api/v1/stock`.
@@ -127,7 +127,7 @@ Postgres sequences (`quotation_number_seq`, …) remain only for the old-data im
 - The upsert locks the row until the transaction commits, so two documents never get the same number; call it in the
   transaction that saves the document, and a rollback gives the value back.
 - `next_document_number(type, day, branchId, isDraft)` builds every document's number from it: `IN26DEC01000001`,
-  drafts `IN26DEC01000003-draft`. Services call it through `nextDocumentNumber()` (`modules/numbers`), with today in the
+  drafts `IN26DEC01000003-draft`. Services call it through `nextDocumentNumber()` (`modules/system/numbers`), with today in the
   company timezone and the document's branch. Old numbers (`GPQ-0000001`, `26NOV_GP01_14`, …) stay as they were.
 - Never lower a value or delete a row: the next number would be one an existing document already has.
 

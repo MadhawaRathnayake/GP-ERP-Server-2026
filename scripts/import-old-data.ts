@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { db } from "#core/db.js"
-import { COUNTRIES } from "#modules/countries/countries.js"
+import { COUNTRIES } from "#modules/admin/countries/countries.rules.js"
 
 const args = process.argv.slice(2)
 const dir = args.find((a) => !a.startsWith("--"))
@@ -336,7 +336,7 @@ const customers = lines<OldCustomer>("customers.json")
     return row
   })
 
-// The old system has country names; the database stores the ISO alpha-3 code (modules/countries). undefined = unknown.
+// The old system has country names; the database stores the ISO alpha-3 code (modules/admin/countries). undefined = unknown.
 function countryOf(name: string) {
   return Object.keys(COUNTRIES).find((code) => COUNTRIES[code]?.toLowerCase() === name.toLowerCase())
 }

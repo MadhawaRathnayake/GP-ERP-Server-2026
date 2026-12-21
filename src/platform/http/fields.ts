@@ -25,3 +25,11 @@ export const bigintNumber = z
 
 /** `:id` route param for uuid primary keys. */
 export const idParams = z.object({ id: z.uuid() })
+
+/** A @db.Date column: "2026-11-04" in requests and responses, a Date at UTC midnight in code. */
+export const dateOnly = z
+  .codec(z.iso.date(), z.date(), {
+    decode: (day) => new Date(`${day}T00:00:00.000Z`),
+    encode: (date) => date.toISOString().slice(0, 10),
+  })
+  .meta({ type: "string", format: "date", example: "2026-11-04" })

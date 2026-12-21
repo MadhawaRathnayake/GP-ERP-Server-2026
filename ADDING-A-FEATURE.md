@@ -6,8 +6,8 @@ This walks through every file you touch to add a new entity, from the database t
 Follow the steps in order. Each step names the exact file. The short version is the [checklist](#checklist) at the end.
 
 - Backend repo: `GP-ERP-Server` (this folder). Frontend repo: `../GP-ERP-Client`.
-- The code below is the real `src/modules/suppliers/` module, with the fixes listed in `docs/known-issues.md` applied.
-  Copy it for a paginated list with search, create, edit, soft delete and restore. `src/modules/categories/` shows a
+- The code below is the real `src/modules/master-data/suppliers/` module, with the fixes listed in `docs/known-issues.md` applied.
+  Copy it for a paginated list with search, create, edit, soft delete and restore. `src/modules/master-data/categories/` shows a
   small unpaginated list and a business rule on delete.
 - What the database fills by itself, migrations, caching and logging in more detail: `docs/`.
 
@@ -37,13 +37,13 @@ Follow the steps in order. Each step names the exact file. The short version is 
 | 1 | Table | `prisma/schema.prisma` | edit: add `model Supplier` + 2 lines on `User` |
 | 2 | Migration | `prisma/migrations/<timestamp>_add_suppliers/migration.sql` | new (`--create-only`, plus the hand-written id function and trigger) |
 | 3 | Permissions | `src/platform/security/permissions.ts` | edit: add a `SUPPLIERS` group |
-| 4 | Request / response shapes | `src/modules/suppliers/suppliers.schema.ts` | new |
-| 5 | Business logic | `src/modules/suppliers/suppliers.service.ts` | new |
-| 6 | HTTP endpoints | `src/modules/suppliers/suppliers.routes.ts` | new |
-| 7 | Feature errors (optional) | `src/modules/suppliers/suppliers.errors.ts` | new, only if needed |
-| 8 | Integration test | `src/modules/suppliers/suppliers.int.test.ts` | new |
+| 4 | Request / response shapes | `src/modules/master-data/suppliers/suppliers.schema.ts` | new |
+| 5 | Business logic | `src/modules/master-data/suppliers/suppliers.service.ts` | new |
+| 6 | HTTP endpoints | `src/modules/master-data/suppliers/suppliers.routes.ts` | new |
+| 7 | Feature errors (optional) | `src/modules/master-data/suppliers/suppliers.errors.ts` | new, only if needed |
+| 8 | Integration test | `src/modules/master-data/suppliers/tests/suppliers.int.test.ts` | new |
 | 9 | Access matrix | `test/app.test.ts` | edit: add every new route |
-| 10 | Docs | `README.md`, `ARCHITECTURE.md` | edit if behaviour or structure changed |
+| 10 | Docs | `src/modules/master-data/README.md` (the area's), `README.md` | edit if behaviour or structure changed |
 | 11 | Frontend permission keys | `../GP-ERP-Client/src/app/auth.ts` | edit: `PermissionKey` |
 | 12 | Frontend data | `../GP-ERP-Client/src/pages/Suppliers/types.ts`, `api.ts` | new |
 | 13 | Frontend pages | `../GP-ERP-Client/src/pages/Suppliers/SuppliersPage.tsx` (+ dialog / detail / edit) | new |
@@ -58,8 +58,8 @@ Browser ──HTTP──▶ /api/v1/suppliers/…
   platform/security/auth.plugin.ts    session cookie → user → permission check  (401 / 403)
   platform/cache/route-cache.plugin   GET served from Redis if cached           (x-cache: HIT)
                     │
-  modules/suppliers/suppliers.routes.ts    validates with suppliers.schema.ts   (400)
-  modules/suppliers/suppliers.service.ts   business rules, Prisma queries       (404 / 409)
+  modules/master-data/suppliers/suppliers.routes.ts    validates with suppliers.schema.ts   (400)
+  modules/master-data/suppliers/suppliers.service.ts   business rules, Prisma queries       (404 / 409)
                     │
   PostgreSQL "Supplier" table ── notify_change trigger ──▶ cache invalidated
 ```
@@ -236,7 +236,7 @@ approval.
 
 ## 4. API schema (zod)
 
-**File:** `src/modules/suppliers/suppliers.schema.ts` (new)
+**File:** `src/modules/master-data/suppliers/suppliers.schema.ts` (new)
 
 This file defines what the API accepts and returns. Fastify validates every request against it (400 on bad input),
 shapes every response with it, and `/docs` is generated from it.
@@ -337,7 +337,7 @@ Field helpers (`src/platform/http/fields.ts`, `pagination.ts`):
 
 ## 5. Service (business logic)
 
-**File:** `src/modules/suppliers/suppliers.service.ts` (new)
+**File:** `src/modules/master-data/suppliers/suppliers.service.ts` (new)
 
 Plain functions. They take plain arguments plus an `Actor` (who is acting), return Prisma rows as they are, and never
 touch `request`/`reply`. The zod response schema does the shaping.
@@ -396,14 +396,15 @@ Rules:
 - **Delete is soft:** `isDeleted = true`. Lists hide deleted rows unless `includeDeleted=true`.
 - **Business rules belong here**, e.g. "can't delete a category that active products use" (see
   `categories.service.ts`).
-- **Don't import another module.** A service may query any table through `db`, but `modules/a` never imports
-  `modules/b` (ARCHITECTURE.md → "Events between modules").
+- **Another module only through its exports.** A service may call another module's exported service, rules, schema
+  or errors, never its routes or private helpers, and never writes the other module's tables
+  (`src/modules/README.md` → "Rules between modules").
 
 ---
 
 ## 6. Routes: API, authentication and authorization
 
-**File:** `src/modules/suppliers/suppliers.routes.ts` (new)
+**File:** `src/modules/master-data/suppliers/suppliers.routes.ts` (new)
 
 **Routes are discovered automatically.** `app.ts` mounts every `src/modules/<folder>/<folder>.routes.ts` at
 `/api/v1/<folder>`, so this file becomes `/api/v1/suppliers`. Don't edit `app.ts`.
@@ -518,7 +519,7 @@ own group. A route can name one permission.
 All the base classes are in `src/platform/http/errors.ts`.
 
 ```ts
-// src/modules/suppliers/suppliers.errors.ts (only if you need one)
+// src/modules/master-data/suppliers/suppliers.errors.ts (only if you need one)
 import { AppError } from "#http/errors.js"
 
 export class SupplierHasOpenOrdersError extends AppError {
@@ -553,8 +554,8 @@ If Redis is down, everything still works, just uncached.
 | Audit columns order | `test/schema.test.ts` | nothing: it checks every model automatically |
 | Route mounted | `test/app.test.ts` → "mounts every module" | add `"/api/v1/suppliers"` to the list |
 | Access matrix | `test/app.test.ts` → "%s %s requires %s" | **add every new route** with its permission (below) |
-| Schema unit test (optional) | `src/modules/suppliers/suppliers.schema.test.ts` | defaults, and that PATCH doesn't reset fields |
-| Integration | `src/modules/suppliers/suppliers.int.test.ts` | real DB + Redis (copy this file) |
+| Schema unit test (optional) | `src/modules/master-data/suppliers/tests/suppliers.schema.test.ts` | defaults, and that PATCH doesn't reset fields |
+| Integration | `src/modules/master-data/suppliers/tests/suppliers.int.test.ts` | real DB + Redis (copy this file) |
 
 Access matrix rows (`test/app.test.ts`); declare `const aSupplierId = "SUP00002"` next to `aCategoryId`. The id must
 match the route's id format, or the request fails validation (400) instead of the permission check (403):
@@ -567,7 +568,7 @@ match the route's id format, or the request fails validation (400) instead of th
     ["DELETE", `/api/v1/suppliers/${aSupplierId}`, "SUPPLIERS.DELETE"],
 ```
 
-Integration test: `src/modules/suppliers/suppliers.int.test.ts` is the one to copy. Its setup and cleanup:
+Integration test: `src/modules/master-data/suppliers/tests/suppliers.int.test.ts` is the one to copy. Its setup and cleanup:
 
 ```ts
 const stamp = Date.now()
@@ -610,7 +611,8 @@ it.
 ## 10. Docs and verification
 
 - `README.md`: add a line if the feature has behaviour others need to know (e.g. soft delete, id format).
-- `ARCHITECTURE.md`: add the module name to the `modules/` box in the diagram.
+- The area's `README.md` (here `src/modules/master-data/README.md`): add the module to its table, with its statuses and
+  where it changes stock or money.
 
 All four must pass before the feature is done:
 
@@ -623,8 +625,8 @@ npm run build
 
 Then open `http://localhost:3000/docs`, log in via `POST /api/v1/auth/login`, and try the routes.
 
-**Imports:** use `#core/…`, `#http/…`, `#security/…`, `#generated/…` across folders and `./x.js` inside the module.
-Never use `../`, and always write `.js`.
+**Imports:** use `#core/…`, `#http/…`, `#security/…`, `#modules/<area>/<name>/…`, `#generated/…` across folders,
+`./x.js` inside the module and `../x.js` from its `tests/` folder. Always write `.js`.
 
 ---
 
@@ -804,12 +806,12 @@ All of this is automatic for a new module:
 - [ ] `prisma/schema.prisma`: `model Supplier` with the audit columns last, plus 2 back-relation lines on `User`
 - [ ] Migration created (id function at the top, cache trigger at the end) and applied (`npm run db:deploy`, `npx prisma generate`)
 - [ ] `src/platform/security/permissions.ts`: its own `SUPPLIERS` group
-- [ ] `src/modules/suppliers/suppliers.schema.ts`: response, list query, create body, update body (without defaults)
-- [ ] `src/modules/suppliers/suppliers.service.ts`: audit columns from the actor, soft delete, business rules
-- [ ] `src/modules/suppliers/suppliers.routes.ts`: a `permission` on every route, `cache` on every GET
+- [ ] `src/modules/master-data/suppliers/suppliers.schema.ts`: response, list query, create body, update body (without defaults)
+- [ ] `src/modules/master-data/suppliers/suppliers.service.ts`: audit columns from the actor, soft delete, business rules
+- [ ] `src/modules/master-data/suppliers/suppliers.routes.ts`: a `permission` on every route, `cache` on every GET
 - [ ] `test/app.test.ts`: the route in the mounts list, and every route in the access matrix
-- [ ] `src/modules/suppliers/suppliers.int.test.ts`
-- [ ] `README.md` / `ARCHITECTURE.md` updated
+- [ ] `src/modules/master-data/suppliers/tests/suppliers.int.test.ts`
+- [ ] The area `README.md` / `README.md` updated
 - [ ] `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` pass
 
 **Frontend (`GP-ERP-Client`)**

@@ -1,8 +1,8 @@
 import { buildApp, type App } from "./app.js"
 import { env } from "#config/env.js"
 import { logger } from "#core/logger.js"
-import { startProductSync } from "#modules/product-sync/product-sync.scheduler.js"
-import { startQuotationExpiry } from "#modules/quotations/quotations.expiry.js"
+import { startProductSync } from "#modules/master-data/product-sync/product-sync.scheduler.js"
+import { startQuotationExpiry } from "#modules/sales/quotations/quotations.service.expiry.js"
 
 let app: App
 try {

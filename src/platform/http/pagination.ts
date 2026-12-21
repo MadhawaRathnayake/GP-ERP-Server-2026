@@ -62,3 +62,18 @@ export async function syncWindow({ since }: SyncQuery) {
 /** A Prisma `select` of exactly a zod object's fields, so a query reads only what the response sends. */
 export const selectOf = <S extends z.ZodRawShape>(schema: z.ZodObject<S>) =>
   Object.fromEntries(Object.keys(schema.shape).map((key) => [key, true])) as { [K in keyof S]: true }
+
+// A document list's search (`q`, Advanced search): every word of at least 3 characters must match, in any order
+// ("26JUL perera"). Shorter words are left out: they would match nearly everything and can't use the indexes.
+export const searchWords = (q: string | undefined) => (q ?? "").split(/\s+/).filter((word) => word.length >= 3)
+export const searchText = z
+  .string()
+  .trim()
+  .refine((q) => searchWords(q).length > 0, "Type a word of at least 3 characters to search")
+
+// A document list's page: up to 100 rows, or up to 1,000 for a search (Advanced search lets the user choose).
+export const documentListLimit = z.coerce.number().int().min(1).max(1000).default(20)
+export const onlySearchesAbove100: [(query: { q?: string; limit: number }) => boolean, { message: string; path: string[] }] = [
+  (query) => query.limit <= 100 || query.q !== undefined,
+  { message: "Only a search (q) may ask for more than 100 rows", path: ["limit"] },
+]

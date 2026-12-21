@@ -24,11 +24,11 @@ datasource db {
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
-// Single-row table (id = 1) holding company-wide business settings. See modules/settings.
+// Single-row table (id = 1) holding company-wide business settings. See modules/admin/settings.
 model Setting {
   id                Int       @id @default(1)
   currency          String    @db.Char(3) // ISO 4217, e.g. LKR
-  country           String    @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
+  country           String    @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/admin/countries)
   timezone          String // IANA, e.g. Asia/Colombo
   vatRate           Decimal   @default(18) @db.Decimal(5, 2) // percent; copied onto each quotation line when the line is saved
   vatMethod         VatMethod @default(flat) // which VAT rate a line uses (docs/decisions/document-amounts.md A2)
@@ -50,7 +50,7 @@ enum UserDropdownSource {
 }
 
 // Which users a dropdown such as "Sales manager" offers. The dropdowns are defined in code
-// (modules/dropdowns/dropdowns.ts); a row is written the first time an admin saves one. Both lists (UserDropdownUser,
+// (modules/admin/dropdowns/dropdowns.rules.ts); a row is written the first time an admin saves one. Both lists (UserDropdownUser,
 // UserDropdownRole) are kept, so switching `source` back and forth doesn't lose a selection. Deactivated users never show.
 model UserDropdown {
   id         String             @id // the code, e.g. SALES_MANAGER
@@ -319,7 +319,7 @@ model Session {
 // Ids are ROLE0001, ROLE0002, … (next_role_id(), hand-written SQL like next_user_id()).
 // isSystem = Super Admin, the one role at the top: it has every permission in code (its grant rows are ignored), can't
 // be changed, and no user can be given it (roles.service.ts, users.service.ts). Every other role has a managing role
-// (parentRoleId), whose admins manage it and the roles below it (modules/roles/roles.access.ts).
+// (parentRoleId), whose admins manage it and the roles below it (modules/admin/roles/roles.service.access.ts).
 // Hand-written SQL (20261109150000_role_hierarchy): CHECK "Role_parent_check" (only the system role has no parent) and
 // the partial unique index "Role_one_system_key" (one system role).
 // Hand-written: unique index "Role_name_key" on lower(name) where not deleted.
@@ -420,12 +420,12 @@ model Product {
   price                    Decimal                         @default(0) @db.Decimal(14, 2)
   cost                     Decimal                         @default(0) @db.Decimal(14, 2)
   vatRate                  Decimal?                        @db.Decimal(5, 2) // percent, 0–100; used only when Setting.vatMethod is perProduct; null = the company's rate, 0 = exempt
-  // The stock figures (docs/plans/warehouses.md §3), changed only by modules/stock. On hand per warehouse: StockLevel.
+  // The stock figures (docs/plans/warehouses.md §3), changed only by modules/warehouse/stock. On hand per warehouse: StockLevel.
   stockAvailable           Int                             @default(0) // can still be sold: on hand − committed − reserved
   stockCommitted           Int                             @default(0) // sold on a finalized invoice, not yet issued on its delivery note
   stockInTransit           Int                             @default(0) // sent on a stock transfer, not yet received
   // Set by the database (Product_set_stock_version) from one counter for all products whenever stockAvailable changes;
-  // never written by the app. Live stock (modules/stock) keeps the value with the higher version.
+  // never written by the app. Live stock (modules/warehouse/stock) keeps the value with the higher version.
   stockVersion             BigInt                          @default(0)
   additionalInfo           String?
   trackingType             TrackingType
@@ -448,7 +448,7 @@ model Product {
   troubleshoots            Troubleshoot[] // warranty claims for a faulty unit of this model
   repairParts              RepairPart[] // used as a spare part
   repairPicks              RepairSerialItem[]
-  // From Contentful (modules/product-sync); NULL/default on a product Contentful hasn't synced.
+  // From Contentful (modules/master-data/product-sync); NULL/default on a product Contentful hasn't synced.
   contentfulEntryId        String?                         @unique
   brand                    String?
   modelNumber              String?
@@ -570,7 +570,7 @@ enum StockMovementKind {
 }
 
 // What is physically in each warehouse: one row per product and warehouse that ever held it. Changed only by
-// modules/stock, in the same transaction as the product's figures.
+// modules/warehouse/stock, in the same transaction as the product's figures.
 model StockLevel {
   productId   String
   product     Product   @relation(fields: [productId], references: [id], onDelete: Restrict)
@@ -761,7 +761,7 @@ model Customer {
   city                  String?
   district              String?
   province              String?
-  country               String               @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
+  country               String               @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/admin/countries)
   contactPerson         String?
   contactPhones         String[]             @default([])
   vatNumber             String?
@@ -818,7 +818,7 @@ model Supplier {
   city                 String?
   district             String?
   province             String?
-  country              String                @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/countries)
+  country              String                @db.Char(3) // ISO 3166-1 alpha-3, e.g. LKA (modules/admin/countries)
   vatNumber            String?
   tinNumber            String?
   pvNumber             String?
@@ -848,12 +848,12 @@ model Supplier {
 // One sale from its first document to its last: a quotation and the invoices made from it (the cancelled ones are its
 // history; at most one isn't cancelled, index "Invoice_salesOrderId_live_key"), or a direct invoice. Made in the same
 // transaction as its first document. It holds only its number: statuses, dates, people and totals stay on the
-// documents, and modules/sales-orders works the order's stage out from them. Never deleted itself; an order whose
+// documents, and modules/sales/sales-overview works the order's stage out from them. Never deleted itself; an order whose
 // quotation is deleted is left out of the overview.
 // Hand-written SQL (20261123090000_sales_orders): the backfill of existing documents.
 model SalesOrder {
   id          Int        @id @default(autoincrement())
-  orderNumber String     @unique // SO26DEC01000001 (modules/numbers); old orders GPSO-0000001
+  orderNumber String     @unique // SO26DEC01000001 (modules/system/numbers); old orders GPSO-0000001
   quotation   Quotation?
   invoices    Invoice[]
   branchId    Int // its first document's: the quotation's, or the direct invoice's
@@ -884,7 +884,7 @@ enum QuotationStatus {
   creditConfirmed
   paymentConfirmed
   invoiceCreated // turned into an invoice
-  autoCancelled // by the server: active and untouched for 3 months (modules/quotations/quotations.expiry.ts)
+  autoCancelled // by the server: active and untouched for 3 months (modules/sales/quotations/quotations.service.expiry.ts)
 }
 
 // How a line's discountValue is read. fixed = an amount off the whole line, not per unit.
@@ -919,7 +919,7 @@ enum SalesDocumentType {
 // warranty claims have their own documents (after-sales plan D7; 20261209120000_quotations_sales_only).
 model Quotation {
   id                 Int             @id @default(autoincrement())
-  quotationNumber    String          @unique // QT26DEC01000001 (modules/numbers); old quotations GPQ-0000001
+  quotationNumber    String          @unique // QT26DEC01000001 (modules/system/numbers); old quotations GPQ-0000001
   salesOrderId       Int             @unique // the order it starts
   salesOrder         SalesOrder      @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
   customerId         String
@@ -1045,17 +1045,17 @@ enum InvoicePaymentMethod {
 // 14 of the after-sales plan links them to the imported notes and claims.
 model Invoice {
   id                    Int                   @id @default(autoincrement())
-  draftNumber           String                @unique // IN26DEC01000003-draft on create (modules/numbers); old 26NOV_GP01_3-draft
-  invoiceNumber         String?               @unique // IN26DEC01000014 on finalize (modules/numbers); old 26NOV_GP01_14
+  draftNumber           String                @unique // IN26DEC01000003-draft on create (modules/system/numbers); old 26NOV_GP01_3-draft
+  invoiceNumber         String?               @unique // IN26DEC01000014 on finalize (modules/system/numbers); old 26NOV_GP01_14
   status                InvoiceStatus         @default(draft)
   quotationId           Int?
   quotation             Quotation?            @relation(fields: [quotationId], references: [id], onDelete: Restrict)
   quotationStatusBefore QuotationStatus? // the quotation's status before it was invoiced; given back on cancel
   salesOrderId          Int? // the quotation's order, or a new one for a direct invoice; none on a repair invoice
   salesOrder            SalesOrder?           @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
-  repairId              Int? // a repair invoice: the completed Repair it bills (modules/repair-invoices)
+  repairId              Int? // a repair invoice: the completed Repair it bills (modules/after-sales/repair-invoices)
   repair                Repair?               @relation(fields: [repairId], references: [id], onDelete: Restrict)
-  warrantyClaimId       Int? // a warranty invoice: the Troubleshoot whose replacement it issues (modules/warranty-invoices)
+  warrantyClaimId       Int? // a warranty invoice: the Troubleshoot whose replacement it issues (modules/after-sales/warranty-invoices)
   warrantyClaim         Troubleshoot?         @relation("WarrantyClaimInvoices", fields: [warrantyClaimId], references: [id], onDelete: Restrict)
   customerId            String
   customer              Customer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
@@ -1226,7 +1226,7 @@ enum DeliveryNoteStatus {
 // Hand-written SQL (20261109090000_delivery_notes): the CHECKs "DeliveryNote_people_check" and "DeliveryNote_issued_check".
 model DeliveryNote {
   id                  Int                @id @default(autoincrement())
-  deliveryNoteNumber  String             @unique // DN26DEC01000004-draft, the final DN26DEC01000002 when issued (modules/numbers); old GPDN-1
+  deliveryNoteNumber  String             @unique // DN26DEC01000004-draft, the final DN26DEC01000002 when issued (modules/system/numbers); old GPDN-1
   invoiceId           Int                @unique
   invoice             Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   status              DeliveryNoteStatus @default(draft)
@@ -1261,7 +1261,7 @@ model DeliveryNote {
 }
 
 // Document number sequences for every screen: the last value given per sequence code (IN, IN.draft, QT, …), period
-// (26DEC, so numbers restart every month) and branch code (01); '' when a sequence doesn't use one. See modules/numbers.
+// (26DEC, so numbers restart every month) and branch code (01); '' when a sequence doesn't use one. See modules/system/numbers.
 // Written only by next_sequence_value() (hand-written SQL), so createdBy/modifiedBy are NULL; they are kept (with their
 // foreign keys) for a later screen where an admin sets a number by hand.
 model NumberSequence {
@@ -1281,8 +1281,8 @@ model NumberSequence {
 }
 
 // ─── Approvals ──────────────────────────────────────────────────────────────────
-// Shared by every screen whose documents can need approval (modules/approvals). The screens are listed in code
-// (APPROVAL_SCREENS in modules/approvals/approvals.ts); each keeps its own status (pending → approved | rejected) and
+// Shared by every screen whose documents can need approval (modules/admin/approvals). The screens are listed in code
+// (APPROVAL_SCREENS in modules/admin/approvals/approvals.rules.ts); each keeps its own status (pending → approved | rejected) and
 // calls the approvals service from its own approve and reject routes, which need <SCREEN>.APPROVE / <SCREEN>.REJECT.
 
 // Whether a screen's documents need approval (Admin → Approvals). A row is written the first time an admin saves one;
@@ -1346,7 +1346,7 @@ enum InternalRequisitionStatus {
 // InternalRequisitionItem_quantity_check.
 model InternalRequisition {
   id                        Int                       @id @default(autoincrement())
-  internalRequisitionNumber String                    @unique // IR26DEC01000001 (modules/numbers); old GPIR-0001
+  internalRequisitionNumber String                    @unique // IR26DEC01000001 (modules/system/numbers); old GPIR-0001
   supplierId                String
   supplier                  Supplier                  @relation(fields: [supplierId], references: [id], onDelete: Restrict)
   status                    InternalRequisitionStatus @default(pending)
@@ -1423,7 +1423,7 @@ enum PurchaseOrderStatus {
 // Hand-written SQL (20261110090000_purchase_orders): CHECKs PurchaseOrder_cancel_check and PurchaseOrderItem_amounts_check.
 model PurchaseOrder {
   id                    Int                 @id @default(autoincrement())
-  purchaseOrderNumber   String              @unique // PO26DEC01000001 (modules/numbers); old GPPO-0001
+  purchaseOrderNumber   String              @unique // PO26DEC01000001 (modules/system/numbers); old GPPO-0001
   internalRequisitionId Int                 @unique
   internalRequisition   InternalRequisition @relation(fields: [internalRequisitionId], references: [id], onDelete: Restrict)
   supplierId            String // starts as the IR's supplier; can be changed while pending or rejected
@@ -1507,7 +1507,7 @@ enum GoodsReceivedNoteStatus {
 // (20261112130000_grn_deliveries).
 model GoodsReceivedNote {
   id                    Int                         @id @default(autoincrement())
-  grnNumber             String                      @unique // GR26DEC01000001 (modules/numbers); old GPGRN-0001
+  grnNumber             String                      @unique // GR26DEC01000001 (modules/system/numbers); old GPGRN-0001
   internalRequisitionId Int
   internalRequisition   InternalRequisition         @relation(fields: [internalRequisitionId], references: [id], onDelete: Restrict)
   supplierId            String // the PO's supplier (an international IR's own), copied on create; never changes
@@ -1639,7 +1639,7 @@ enum StockTransferStatus {
 // StockTransfer_cancel_check.
 model StockTransfer {
   id                  Int                     @id @default(autoincrement())
-  stockTransferNumber String                  @unique // ST26DEC01000001 (modules/numbers)
+  stockTransferNumber String                  @unique // ST26DEC01000001 (modules/system/numbers)
   fromWarehouseId     Int
   fromWarehouse       Warehouse               @relation("StockTransferFrom", fields: [fromWarehouseId], references: [id], onDelete: Restrict)
   toWarehouseId       Int
@@ -1834,7 +1834,7 @@ enum RepairReceivedNoteStatus {
 // RepairReceivedNote_customer_check, _old_invoice_check, _confirm_check and _cancel_check.
 model RepairReceivedNote {
   id                       Int                      @id @default(autoincrement())
-  repairReceivedNoteNumber String                   @unique // RN26DEC01000001 (modules/numbers)
+  repairReceivedNoteNumber String                   @unique // RN26DEC01000001 (modules/system/numbers)
   isNonGp                  Boolean                  @default(false)
   customerId               String? // GP item
   customer                 Customer?                @relation(fields: [customerId], references: [id], onDelete: Restrict)
@@ -1931,7 +1931,7 @@ enum RepairStatus {
 // Repair_complete_check (recreated in 20261208090100_repair_invoices for issued).
 model Repair {
   id                   Int                @id @default(autoincrement())
-  repairNumber         String             @unique // RP26DEC01000001 (modules/numbers)
+  repairNumber         String             @unique // RP26DEC01000001 (modules/system/numbers)
   repairReceivedNoteId Int                @unique
   repairReceivedNote   RepairReceivedNote @relation(fields: [repairReceivedNoteId], references: [id], onDelete: Restrict)
   reportDate           DateTime           @db.Date // the day of the repair report
@@ -2074,7 +2074,7 @@ enum TroubleshootAction {
   replacementConfirmed
   emailSent // also each time it is sent again
   feeSet // the fee changed (the status doesn't)
-  invoiceCreated // its warranty invoice (modules/warranty-invoices); the steps below are that invoice's
+  invoiceCreated // its warranty invoice (modules/after-sales/warranty-invoices); the steps below are that invoice's
   paymentConfirmed
   creditConfirmed
   confirmationUndone
@@ -2103,7 +2103,7 @@ enum TroubleshootGridSystem {
 // Troubleshoot_customer_check, _fee_check, _confirm_check, _email_check, _cancel_check.
 model Troubleshoot {
   id                    Int                     @id @default(autoincrement())
-  troubleshootNumber    String                  @unique // TS26DEC01000001 (modules/numbers)
+  troubleshootNumber    String                  @unique // TS26DEC01000001 (modules/system/numbers)
   isNonGp               Boolean                 @default(false)
   customerId            String? // GP unit: who bought it
   customer              Customer?               @relation(fields: [customerId], references: [id], onDelete: Restrict)
@@ -2216,7 +2216,7 @@ model TroubleshootEvent {
   @@index([troubleshootId, id])
 }
 
-// ─── Product sync with Contentful (modules/product-sync) ────────────────────────────────────────────────────────────
+// ─── Product sync with Contentful (modules/master-data/product-sync) ────────────────────────────────────────────────────────────
 
 enum ProductSyncKind {
   create // in Contentful, not in the ERP

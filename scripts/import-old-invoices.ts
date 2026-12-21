@@ -13,7 +13,7 @@
 //   draft is left out (reported): the sales invoice screens finish sales only ("Invoice_sales_only_check"); its repair
 //   or claim is redone in After sales.
 // - Numbers are kept: GP-123, GPDI-5, 26APR_GP01_27 (a draft keeps its number as draftNumber). New invoices are
-//   numbered IN26DEC01000001 (modules/numbers), a shape no old number has.
+//   numbered IN26DEC01000001 (modules/system/numbers), a shape no old number has.
 // - VAT 18% from 2024-01-08 (when the old system started charging it), 0 before. An "LKR" discount is worked out as the
 //   old invoice PDF did (invoicePDFGenerator.js, calculateTotalPrice): per unit (× the quantity) on a line with a
 //   warranty text (newWarranty), for the whole line otherwise.
@@ -26,7 +26,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { Prisma, type DiscountType, type InvoicePaymentMethod, type InvoiceStatus, type SalesDocumentType, type TrackingType } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { addMonths } from "#modules/invoices/invoices.rules.js"
+import { addMonths } from "#modules/sales/invoices/invoices.rules.js"
 import {
   lineAmounts,
   quotationTotals,
@@ -34,7 +34,7 @@ import {
   serviceTotals,
   type LineAmounts,
   type LinePricing,
-} from "#modules/quotations/quotations.amounts.js"
+} from "#money/lineAmounts.js"
 
 const args = process.argv.slice(2)
 const dir = args.find((a) => !a.startsWith("--"))

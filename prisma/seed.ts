@@ -5,7 +5,7 @@ import { db } from "#core/db.js"
 import { hashPassword } from "#security/password.js"
 import { PERMISSION_DEFINITIONS } from "#security/permissions.js"
 import { syncPermissions, toGrantRows } from "#security/permission-table.js"
-import { reserveUserId } from "#modules/users/users.service.js"
+import { reserveUserId } from "#modules/admin/users/users.service.js"
 
 const SUPER_ADMIN_ROLE = "Super Admin"
 const MAIN_BRANCH_CODE = "01"

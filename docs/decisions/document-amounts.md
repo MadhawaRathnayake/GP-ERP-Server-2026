@@ -73,7 +73,7 @@ two cents left over go to the first two lines: 0.02, 0.02, 0.01.
 
 Quotations and sales invoices (from a quotation or direct) use version 2 from 2026-12-11; documents saved earlier keep
 version 1 and their saved figures. Purchase orders (a supplier's VAT), repair invoices and warranty invoices still use
-version 1 (`quotations.amounts.ts`), and their forms preview with the client's `lineAmounts`. Each moves to these rules
+version 1 (`#money/lineAmounts.ts`), and their forms preview with the client's `lineAmounts`. Each moves to these rules
 only with the owner's approval, recorded here when it happens.
 
 ## Change log

@@ -15,7 +15,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { Prisma, type DiscountType, type QuotationStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
-import { lineAmounts, quotationTotals, roundMoney, type LineAmounts, type LinePricing } from "#modules/quotations/quotations.amounts.js"
+import { lineAmounts, quotationTotals, roundMoney, type LineAmounts, type LinePricing } from "#money/lineAmounts.js"
 
 const args = process.argv.slice(2)
 const dir = args.find((a) => !a.startsWith("--"))

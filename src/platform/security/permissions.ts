@@ -9,7 +9,7 @@ import { z } from "zod"
 // To add one: add a line here, put it on a route, grant it to a role. A typo in a route is a compile error.
 export const PERMISSIONS = {
   // The admin screen shows the cards of the groups below that the user can view. Users and roles: an admin manages only
-  // the roles under their own role and the users in them (modules/roles/roles.access.ts).
+  // the roles under their own role and the users in them (modules/admin/roles/roles.service.access.ts).
   USERS: {
     VIEW: "See users (admin screen)",
     CREATE: "Create users in the roles under your own role",

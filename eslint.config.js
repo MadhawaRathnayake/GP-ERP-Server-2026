@@ -13,6 +13,13 @@ export default tseslint.config(
       "no-restricted-imports": ["error", { patterns: [{ group: ["../*"], message: "Use a #alias for imports outside this folder (see package.json → imports)." }] }],
     },
   },
+  // A module's tests/ folder imports its own module's files with ../ (one level up), never further.
+  {
+    files: ["src/modules/**/tests/*.ts"],
+    rules: {
+      "no-restricted-imports": ["error", { patterns: [{ group: ["../../*"], message: "Use a #alias for imports outside this module (see package.json → imports)." }] }],
+    },
+  },
   // Layering (ARCHITECTURE.md): dependencies point down only — modules → platform → core.
   {
     files: ["src/platform/**/*.ts"],

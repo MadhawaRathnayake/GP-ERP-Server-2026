@@ -4,7 +4,7 @@ import { db } from "#core/db.js"
 import { hashPassword } from "#security/password.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { toGrantRows } from "#security/permission-table.js"
-import { reserveUserId } from "#modules/users/users.service.js"
+import { reserveUserId } from "#modules/admin/users/users.service.js"
 import { dbEvents } from "#cache/db-events.plugin.js"
 
 // Shared setup for integration tests (*.int.test.ts): real app, real Postgres + Redis from .env.

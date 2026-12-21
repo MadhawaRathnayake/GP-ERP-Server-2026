@@ -13,7 +13,7 @@ changing that area.
 | [screens/](screens/) | Build plans for each screen, backend and frontend (start with [customers.md](screens/customers.md)) |
 | [plans/](plans/) | Larger features ported from the old system: [invoices.md](plans/invoices.md) (built; the example to follow), [supply.md](plans/supply.md) (built: requisitions, purchase orders, GRNs) |
 
-Other docs in the repo root: `README.md` (how the API works), `ARCHITECTURE.md` (layers and rules),
+Other docs in the repo root: `README.md` (how the API works), `src/modules/README.md` (the areas, file names and rules between modules),
 `ADDING-A-FEATURE.md` (the general walkthrough for a new feature), `AGENTS.md` (rules for AI agents).
 
 ## Keeping these up to date
