@@ -21,6 +21,7 @@ import type {
   PurchaseOrderItemInput,
   UpdatePurchaseOrderBody,
 } from "./purchase-orders.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // An order to the supplier for a local internal requisition (international IRs have none), the second step of
 // IR → purchase order → GRN. It doesn't move stock. Saving the first PO of a pending IR approves the IR in the same
@@ -126,11 +127,14 @@ export async function createPurchaseOrder(
   { internalRequisitionId, items, ...data }: CreatePurchaseOrderBody,
   actor: Actor,
   permissions: readonly PermissionKey[],
+  requestKey?: string,
 ) {
   const { timezone, vatRate } = await getSettings()
   await assertActiveSupplier(data.supplierId)
 
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "PurchaseOrder", requestKey)
+    if (made) return { id: made }
     // Locks the IR, so it can't be approved, rejected, cancelled or given another PO meanwhile.
     await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${internalRequisitionId} FOR UPDATE`
     const requisition = await tx.internalRequisition.findUnique({
@@ -162,6 +166,7 @@ export async function createPurchaseOrder(
       data: {
         ...data,
         purchaseOrderNumber: await nextDocumentNumber(tx, "PO", actor.branchId),
+        requestKey,
         internalRequisitionId,
         purchaseOrderDate: data.purchaseOrderDate ?? today(timezone),
         status,

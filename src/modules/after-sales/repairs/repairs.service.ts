@@ -27,6 +27,7 @@ import {
 import { LIVE_STATUSES as LIVE_INVOICE_STATUSES } from "#modules/after-sales/repair-invoices/repair-invoices.rules.js"
 import { allows, makesFree, OPEN_STATUSES, partChanges, picksToRelease, type PartLine } from "./repairs.rules.js"
 import type { CreateRepairBody, ListRepairsQuery, ScanRepairSerialBody, UpdateRepairBody } from "./repairs.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // Repairs (docs/plans/after-sales.md step 3, D19–D21): the old GPR, made from a repair received note confirmed for
 // repair, at most one per note, ever. In progress, its spare parts are held and their units scanned; Complete
@@ -146,9 +147,12 @@ export async function createRepair(
   { repairReceivedNoteId, parts, reportDate, ...data }: CreateRepairBody,
   actor: Actor,
   granted: readonly PermissionKey[],
+  requestKey?: string,
 ) {
   const { timezone } = await getSettings()
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "Repair", requestKey)
+    if (made) return { id: made }
     const note = await lockNote(tx, repairReceivedNoteId)
     const existing = await tx.repair.findUnique({ where: { repairReceivedNoteId }, select: { repairNumber: true } })
     if (existing) throw new RepairExistsError(note.repairReceivedNoteNumber, existing.repairNumber)
@@ -161,6 +165,7 @@ export async function createRepair(
       data: {
         ...data,
         repairNumber: await nextDocumentNumber(tx, "RP", actor.branchId),
+        requestKey,
         repairReceivedNoteId,
         reportDate: reportDate ?? today(timezone),
         branchId: actor.branchId,

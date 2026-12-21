@@ -143,6 +143,7 @@ model User {
   modifiedSalesOrders              SalesOrder[]                    @relation("SalesOrderModifiedBy")
   salesManagerQuotations           Quotation[]                     @relation("QuotationSalesManager")
   confirmedQuotations              Quotation[]                     @relation("QuotationConfirmedBy")
+  cancelledQuotations              Quotation[]                     @relation("QuotationCancelledBy")
   createdQuotations                Quotation[]                     @relation("QuotationCreatedBy")
   modifiedQuotations               Quotation[]                     @relation("QuotationModifiedBy")
   createdQuotationItems            QuotationItem[]                 @relation("QuotationItemCreatedBy")
@@ -153,6 +154,8 @@ model User {
   confirmedInvoices                Invoice[]                       @relation("InvoiceConfirmedBy")
   finalizedInvoices                Invoice[]                       @relation("InvoiceFinalizedBy")
   cancelledInvoices                Invoice[]                       @relation("InvoiceCancelledBy")
+  cancelRequestedInvoices          Invoice[]                       @relation("InvoiceCancelRequestedBy")
+  preparedInvoices                 Invoice[]                       @relation("InvoiceItemPreparer")
   createdInvoices                  Invoice[]                       @relation("InvoiceCreatedBy")
   modifiedInvoices                 Invoice[]                       @relation("InvoiceModifiedBy")
   createdInvoiceItems              InvoiceItem[]                   @relation("InvoiceItemCreatedBy")
@@ -161,6 +164,7 @@ model User {
   issuedDeliveryNotes              DeliveryNote[]                  @relation("DeliveryNoteItemIssuer")
   createdDeliveryNotes             DeliveryNote[]                  @relation("DeliveryNoteCreatedBy")
   modifiedDeliveryNotes            DeliveryNote[]                  @relation("DeliveryNoteModifiedBy")
+  deliveredDeliveryNotes           DeliveryNote[]                  @relation("DeliveryNoteDeliveredBy")
   cancelledInternalRequisitions    InternalRequisition[]           @relation("InternalRequisitionCancelledBy")
   createdInternalRequisitions      InternalRequisition[]           @relation("InternalRequisitionCreatedBy")
   modifiedInternalRequisitions     InternalRequisition[]           @relation("InternalRequisitionModifiedBy")
@@ -941,8 +945,13 @@ model Quotation {
   isPreOrdered       Boolean         @default(false)
   confirmedById      String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
   confirmedBy        User?           @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
+  cancelReason       String? // why it was last cancelled (the server's for autoCancelled); kept when reopened
+  canceller          User?           @relation("QuotationCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  cancelledBy        String?
+  cancelledAt        DateTime?       @db.Timestamptz(3)
   items              QuotationItem[]
   invoices           Invoice[] // at most one that isn't cancelled (index "Invoice_quotationId_live_key")
+  requestKey         String?         @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId           Int // the branch of the user who made it; never changes
   branch             Branch          @relation("QuotationBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator            User?           @relation("QuotationCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -958,6 +967,7 @@ model Quotation {
   @@index([status, id]) // the list: filtered by status, newest first
   @@index([quotationDate])
   @@index([confirmedById])
+  @@index([cancelledBy])
   @@index([quotationNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Quotation_quotationNumber_trgm_idx") // overview searches (`contains`)
   @@index([branchId])
 }
@@ -1093,6 +1103,16 @@ model Invoice {
   canceller             User?                 @relation("InvoiceCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
   cancelledBy           String?
   cancelledAt           DateTime?             @db.Timestamptz(3)
+  cancelReason          String? // why it was cancelled (sales invoices; imported ones have none)
+  // A cancel waiting for approval (Admin → Approvals, INVOICE_CANCELLATIONS): who asked, when, and cancelReason. Cleared
+  // when rejected or withdrawn; kept when approved. Nothing moves until it is approved. Hand-written CHECK
+  // "Invoice_cancel_request_check".
+  cancelRequester       User?                 @relation("InvoiceCancelRequestedBy", fields: [cancelRequestedBy], references: [id], onDelete: Restrict)
+  cancelRequestedBy     String?
+  cancelRequestedAt     DateTime?             @db.Timestamptz(3)
+  // Who prepared the goods (ITEM_PREPARER dropdown); a sales invoice needs one to be finalized. Imported ones have it in notes.
+  itemPreparer          User?                 @relation("InvoiceItemPreparer", fields: [itemPreparerId], references: [id], onDelete: Restrict)
+  itemPreparerId        String?
   items                 InvoiceItem[]
   deliveryNote          DeliveryNote?
   serialItems           SerialItem[]
@@ -1106,6 +1126,7 @@ model Invoice {
   // Imported from the old system (scripts/import-old-invoices.ts): read only. It can't be cancelled here, because its
   // stock and units are as the old system left them.
   isImported            Boolean               @default(false)
+  requestKey            String?               @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId              Int // the branch of the user who made it; never changes
   branch                Branch                @relation("InvoiceBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?                 @relation("InvoiceCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1129,6 +1150,9 @@ model Invoice {
   @@index([oldSerialItemId])
   @@index([finalizedBy])
   @@index([cancelledBy])
+  @@index([cancelRequestedBy])
+  @@index([cancelRequestedAt]) // the cancel requests waiting for a decision
+  @@index([itemPreparerId])
   @@index([invoiceNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Invoice_invoiceNumber_trgm_idx") // overview searches (`contains`)
   @@index([draftNumber(ops: raw("gin_trgm_ops"))], type: Gin, map: "Invoice_draftNumber_trgm_idx")
   @@index([branchId])
@@ -1212,18 +1236,20 @@ model InvoiceSerialItem {
 
 // ─── Delivery notes ─────────────────────────────────────────────────────────────
 
-// draft (made when a sales or warranty invoice is finalized) → issued (item verifier and item issuer added).
-// Cancelling the invoice cancels its note.
+// draft (made when a sales or warranty invoice is finalized) → issued (item verifier and item issuer added) → delivered
+// (confirmed delivered; no stock moves, it left when issued). Cancelling the invoice cancels its note.
 enum DeliveryNoteStatus {
   draft
   issued
+  delivered
   cancelled
 }
 
 // One per finalized invoice that has product lines (not service invoices); the products and quantities are the
 // invoice's lines, so the note has none of its own. The verifier and the issuer are picked from the ITEM_VERIFIER and
 // ITEM_ISSUER dropdowns (Admin → Dropdowns) and must be two different users.
-// Hand-written SQL (20261109090000_delivery_notes): the CHECKs "DeliveryNote_people_check" and "DeliveryNote_issued_check".
+// Hand-written SQL (20261109090000_delivery_notes, 20261221160000_delivery_note_dispatch): the CHECKs
+// "DeliveryNote_people_check", "DeliveryNote_issued_check" and "DeliveryNote_delivered_check".
 model DeliveryNote {
   id                  Int                @id @default(autoincrement())
   deliveryNoteNumber  String             @unique // DN26DEC01000004-draft, the final DN26DEC01000002 when issued (modules/system/numbers); old GPDN-1
@@ -1242,6 +1268,12 @@ model DeliveryNote {
   isImported          Boolean            @default(false)
   oldItemVerifierName String?
   oldItemIssuerName   String?
+  // Set while issued, as in the old system (20261221160000_delivery_note_dispatch); the method is free text there too.
+  dispatchDate        DateTime?          @db.Date
+  deliveryMethod      String?
+  deliveredAt         DateTime?          @db.Timestamptz(3) // required once delivered: DeliveryNote_delivered_check
+  deliveredById       String?
+  deliveredBy         User?              @relation("DeliveryNoteDeliveredBy", fields: [deliveredById], references: [id], onDelete: Restrict)
   branchId            Int // the branch of the user who made it; never changes
   branch              Branch             @relation("DeliveryNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator             User?              @relation("DeliveryNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1302,6 +1334,8 @@ model ApprovalRule {
 enum ApprovalDecision {
   approved
   rejected
+  requested // an invoice's cancel request (its reason), kept when rejected or withdrawn
+  withdrawn // the one who asked took the request back
 }
 
 // Every approve or reject decision on any document, appended and never edited, so a document rejected, resubmitted and
@@ -1359,6 +1393,7 @@ model InternalRequisition {
   items                     InternalRequisitionItem[]
   purchaseOrder             PurchaseOrder? // local IRs only
   goodsReceivedNotes        GoodsReceivedNote[] // from its approved PO (local) or from the IR itself (international)
+  requestKey                String?                   @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId                  Int // the branch of the user who made it; never changes
   branch                    Branch                    @relation("InternalRequisitionBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator                   User?                     @relation("InternalRequisitionCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1441,6 +1476,7 @@ model PurchaseOrder {
   cancelledBy           String?
   cancelledAt           DateTime?           @db.Timestamptz(3)
   items                 PurchaseOrderItem[]
+  requestKey            String?             @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId              Int // the branch of the user who made it; never changes
   branch                Branch              @relation("PurchaseOrderBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?               @relation("PurchaseOrderCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1516,6 +1552,7 @@ model GoodsReceivedNote {
   items                 GoodsReceivedNoteItem[]
   deliveries            GoodsReceivedNoteDelivery[]
   stockMovements        StockMovement[]
+  requestKey            String?                     @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId              Int // the branch of the user who made it; never changes
   branch                Branch                      @relation("GoodsReceivedNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?                       @relation("GoodsReceivedNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1568,6 +1605,7 @@ model GoodsReceivedNoteDelivery {
   goodsReceivedNoteId   Int
   goodsReceivedNote     GoodsReceivedNote               @relation(fields: [goodsReceivedNoteId], references: [id], onDelete: Restrict)
   deliveryNo            Int // 1, 2, 3, … within the GRN
+  requestKey            String?                         @unique // the request's Idempotency-Key, so a repeated save returns without recording it again (platform/http/requestKey.ts)
   receivedDate          DateTime                        @db.Date // today by default, can be chosen
   supplierInvoiceNumber String?
   remarks               String?
@@ -1655,6 +1693,7 @@ model StockTransfer {
   receipts            StockTransferReceipt[]
   stockMovements      StockMovement[]
   serialItemMovements SerialItemMovement[]
+  requestKey          String?                 @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId            Int // the branch of the user who made it; never changes
   branch              Branch                  @relation("StockTransferBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator             User?                   @relation("StockTransferCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1712,6 +1751,7 @@ model StockTransferShipment {
   stockTransferId Int
   stockTransfer   StockTransfer               @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
   shipmentNo      Int // 1, 2, 3, … within the transfer
+  requestKey      String?                     @unique // the request's Idempotency-Key, so a repeated save returns without recording it again (platform/http/requestKey.ts)
   remarks         String?
   items           StockTransferShipmentItem[]
   serialItems     StockTransferSerialItem[]   @relation("StockTransferSerialItemSent")
@@ -1753,6 +1793,7 @@ model StockTransferReceipt {
   stockTransferId Int
   stockTransfer   StockTransfer              @relation(fields: [stockTransferId], references: [id], onDelete: Restrict)
   receiptNo       Int // 1, 2, 3, … within the transfer
+  requestKey      String?                    @unique // the request's Idempotency-Key, so a repeated save returns without recording it again (platform/http/requestKey.ts)
   remarks         String?
   items           StockTransferReceiptItem[]
   serialItems     StockTransferSerialItem[]  @relation("StockTransferSerialItemReceived")
@@ -1866,6 +1907,7 @@ model RepairReceivedNote {
   items                    RepairReceivedNoteItem[]
   repair                   Repair? // its repair, once made (plan D20: at most one, ever)
   events                   RepairJobEvent[] // the job's history
+  requestKey               String?                  @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId                 Int // the branch of the user who made it; never changes
   branch                   Branch                   @relation("RepairReceivedNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator                  User?                    @relation("RepairReceivedNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1948,6 +1990,7 @@ model Repair {
   picks                RepairSerialItem[]
   events               RepairJobEvent[]
   invoices             Invoice[] // its repair invoices: at most one isn't cancelled
+  requestKey           String?            @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId             Int // the branch of the user who made it; never changes
   branch               Branch             @relation("RepairBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator              User?              @relation("RepairCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -2176,6 +2219,7 @@ model Troubleshoot {
   faultyUnitReceived    Boolean                 @default(false) // the old Issue Replacement's two ticks, set with the warranty invoice
   letterReceived        Boolean                 @default(false) // the customer's signed acceptance letter
   invoices              Invoice[]               @relation("WarrantyClaimInvoices") // its warranty invoices; one at most isn't cancelled
+  requestKey            String?                 @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId              Int // the branch of the user who made it; never changes
   branch                Branch                  @relation("TroubleshootBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator               User?                   @relation("TroubleshootCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)

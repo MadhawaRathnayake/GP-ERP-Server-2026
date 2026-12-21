@@ -11,8 +11,9 @@ import { calculateAmounts, checkExpectedTotal, fromHundredths, toHundredths } fr
 import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
 import { roundMoney } from "#money/lineAmounts.js"
 import { QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
-import { permissionsForChange } from "./quotations.rules.permissions.js"
+import { cancelledStatuses, permissionsForChange } from "./quotations.rules.permissions.js"
 import { type CreateQuotationBody, type ListQuotationsQuery, type QuotationItemInput, type UpdateQuotationBody } from "./quotations.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // A quotation and its lines are saved together. The server works out every amount from the lines
 // (platform/money/documentAmounts.ts, rules in docs/decisions/document-amounts.md) and copies the product's price, cost
@@ -99,7 +100,7 @@ export async function getQuotation(id: number): Promise<QuotationDetail> {
 /** The users who can be picked as a quotation's sales manager (Admin → Dropdowns). */
 export const listSalesManagers = () => dropdownUsers("SALES_MANAGER")
 
-export async function createQuotation({ items, expectedGrandTotal, ...data }: CreateQuotationBody, actor: Actor) {
+export async function createQuotation({ items, expectedGrandTotal, ...data }: CreateQuotationBody, actor: Actor, requestKey?: string) {
   const settings = await getSettings()
   const quotationDate = data.quotationDate ?? today(settings.timezone)
   assertValidUntil(quotationDate, data.validUntil)
@@ -109,6 +110,8 @@ export async function createQuotation({ items, expectedGrandTotal, ...data }: Cr
   checkExpectedTotal("quotation", expectedGrandTotal, { lines, totals })
 
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "Quotation", requestKey)
+    if (made) return { id: made }
     // A quotation starts a sales order, in its branch; its invoices join that order (modules/sales/sales-overview).
     const order = await tx.salesOrder.create({
       data: { orderNumber: await nextDocumentNumber(tx, "SO", actor.branchId), branchId: actor.branchId, createdBy: actor.id },
@@ -117,6 +120,7 @@ export async function createQuotation({ items, expectedGrandTotal, ...data }: Cr
       data: {
         ...data,
         quotationNumber: await nextDocumentNumber(tx, "QT", actor.branchId),
+        requestKey,
         salesOrderId: order.id,
         quotationDate,
         ...totals,
@@ -137,7 +141,7 @@ export async function createQuotation({ items, expectedGrandTotal, ...data }: Cr
 // Each change needs its own permission (quotations.rules.permissions.ts), checked against `permissions`, the actor's.
 export async function updateQuotation(
   id: number,
-  { items, expectedGrandTotal, ...data }: UpdateQuotationBody,
+  { items, expectedGrandTotal, cancelReason, ...data }: UpdateQuotationBody,
   actor: Actor,
   permissions: readonly PermissionKey[],
 ) {
@@ -167,7 +171,9 @@ export async function updateQuotation(
     const after = { status: status ?? before.status, isDeleted: data.isDeleted ?? before.isDeleted }
     const missing = permissionsForChange(before, after, changesContent).find((key) => !permissions.includes(key))
     if (missing) throw new ForbiddenError(missing)
-
+    const cancels = after.status !== before.status && cancelledStatuses.includes(after.status)
+    if (cancels && !cancelReason) throw new BadRequestError("Give a reason for cancelling the quotation")
+    if (!cancels && cancelReason) throw new BadRequestError("A reason is only given when cancelling the quotation")
 
     if ((changesContent || data.isDeleted === true) && before.status !== "active") throw new QuotationNotActiveError(id)
     assertValidUntil(data.quotationDate ?? before.quotationDate, data.validUntil === undefined ? before.validUntil : data.validUntil)
@@ -196,6 +202,7 @@ export async function updateQuotation(
         status,
         ...built?.totals,
         ...confirmedBy(before.status, after.status, actor),
+        ...(cancels && { cancelReason, cancelledBy: actor.id, cancelledAt: modified.modifiedAt }),
         ...modified,
       },
     })

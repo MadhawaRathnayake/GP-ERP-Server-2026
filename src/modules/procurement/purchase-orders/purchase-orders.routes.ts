@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
 import {
@@ -70,7 +71,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "PURCHASE_ORDERS.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createPurchaseOrder(req.body, actorOf(req), req.user.permissions)),
+    async (req, reply) => reply.status(201).send(await createPurchaseOrder(req.body, actorOf(req), req.user.permissions, readRequestKey(req.headers))),
   )
 
   app.patch(

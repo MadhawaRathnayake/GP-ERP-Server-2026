@@ -51,6 +51,7 @@ beforeAll(async () => {
     "INVOICES.FINALIZE",
     "INVOICES.CANCEL",
     "INVOICES.CANCEL_FINALIZED",
+    "INVOICES.APPROVE_CANCEL",
     "DELIVERY_NOTES.SET_VERIFIER",
     "DELIVERY_NOTES.SET_ISSUER",
   ])
@@ -310,6 +311,7 @@ describe("moving an invoice's stock", () => {
     })
     expect(draft.statusCode).toBe(201)
     const invoiceId: number = draft.json().id
+    await db.invoice.update({ where: { id: invoiceId }, data: { itemPreparerId: user.id } }) // a sale is finalized with its preparer
     expect((await app.inject({ method: "POST", url: `/api/v1/invoices/${invoiceId}/finalize`, headers: { cookie: user.cookie } })).statusCode).toBe(200)
     return invoiceId
   }
@@ -356,8 +358,11 @@ describe("moving an invoice's stock", () => {
     const made = await create([{ productId, quantity: 1, invoiceId }])
     const { id } = made.json()
 
-    const cancelled = await app.inject({ method: "POST", url: `/api/v1/invoices/${invoiceId}/cancel`, headers: { cookie: user.cookie } })
-    expect(cancelled.statusCode).toBe(200)
+    const invoices = (url: string, payload?: object) => app.inject({ method: "POST", url: `/api/v1/invoices/${invoiceId}${url}`, headers: { cookie: user.cookie }, payload })
+    let cancelled = await invoices("/cancel", { reason: "Test" })
+    // Whether invoice cancellations need approval is the admin's setting (Admin → Approvals).
+    if (cancelled.json().cancelRequestedAt && cancelled.json().status === "finalized") cancelled = await invoices("/cancel/approve")
+    expect(cancelled.json().status).toBe("cancelledAfterFinalized")
     // One was still committed and is released; the other is on the transfer.
     expect(await figures()).toMatchObject({ available: before.available + 1, committed: before.committed - 2, main: { reserved: 1 } })
     await expectStockRight()
@@ -372,5 +377,127 @@ describe("moving an invoice's stock", () => {
   it("refuses a line for an invoice that isn't finalized", async () => {
     const invoice = await db.invoice.findFirstOrThrow({ where: { customerId, status: "cancelledAfterFinalized" } })
     expect((await create([{ productId, quantity: 1, invoiceId: invoice.id }])).json().error.code).toBe("STOCK_TRANSFER_INVOICE")
+  })
+})
+
+describe("a create sent twice with one Idempotency-Key", () => {
+  it("makes one transfer and reserves its stock once, one after the other or at the same instant", async () => {
+    const send = async (key: string) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/v1/stock-transfers",
+        headers: { cookie: user.cookie, "idempotency-key": key },
+        payload: { fromWarehouseId: mainId, toWarehouseId: replacementId, items: [{ productId, quantity: 1 }] },
+      })
+      if (res.statusCode === 201) transferIds.push(res.json().id)
+      return res
+    }
+    const before = await figures()
+
+    const key = crypto.randomUUID()
+    const first = await send(key)
+    const again = await send(key)
+    expect([first.statusCode, again.statusCode]).toEqual([201, 201])
+    expect(again.json()).toEqual(first.json())
+
+    const together = crypto.randomUUID()
+    const [a, b] = await Promise.all([send(together), send(together)])
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201])
+    expect(a.json().id).toBe(b.json().id)
+
+    expect(await db.stockTransfer.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+    expect(await db.stockMovement.count({ where: { stockTransferId: { in: [first.json().id, a.json().id] } } })).toBe(2)
+    expect((await figures()).main.reserved).toBe(before.main.reserved + 2)
+    await expectStockRight()
+  })
+})
+
+describe("a shipment or receipt saved twice with one Idempotency-Key", () => {
+  let id: number
+  let lineId: number
+
+  const batch = (kind: "shipments" | "receipts", quantity: number, key?: string) =>
+    app.inject({
+      method: "POST",
+      url: `/api/v1/stock-transfers/${id}/${kind}`,
+      headers: key ? { cookie: user.cookie, "idempotency-key": key } : { cookie: user.cookie },
+      payload: { items: [{ stockTransferItemId: lineId, quantity }] },
+    })
+
+  const movements = (kind: "sent" | "transferReceived") => db.stockMovement.count({ where: { stockTransferId: id, kind } })
+
+  beforeAll(async () => {
+    // The earlier tests leave too little free stock in Main: add 4, as a worker would.
+    const added = await app.inject({
+      method: "POST",
+      url: `/api/v1/products/${productId}/stock-adjustments`,
+      headers: { cookie: user.cookie },
+      payload: { warehouseId: mainId, quantity: 4, reason: "Test" },
+    })
+    expect(added.statusCode).toBe(200)
+    const made = await create([{ productId, quantity: 4 }])
+    expect(made.statusCode).toBe(201)
+    id = made.json().id
+    lineId = made.json().items[0].id
+    expect((await call("POST", `/${id}/approve`)).json().status).toBe("approved")
+  })
+
+  it("sends each shipment once: no key as before, one key twice in a row or at once, and another key's shipment too", async () => {
+    const start = await figures()
+
+    expect((await batch("shipments", 1)).statusCode).toBe(201)
+
+    const key = crypto.randomUUID()
+    const first = await batch("shipments", 1, key)
+    const again = await batch("shipments", 1, key)
+    expect([first.statusCode, again.statusCode]).toEqual([201, 201])
+    expect(again.json()).toEqual(first.json())
+
+    const together = crypto.randomUUID()
+    const [a, b] = await Promise.all([batch("shipments", 1, together), batch("shipments", 1, together)])
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201])
+
+    const other = await batch("shipments", 1, crypto.randomUUID())
+    expect(other.json()).toMatchObject({ items: [{ sentQuantity: 4, receivedQuantity: 0 }] })
+    expect(other.json().shipments.map((shipment: { shipmentNo: number }) => shipment.shipmentNo)).toEqual([1, 2, 3, 4])
+
+    expect(await db.stockTransferShipment.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+    expect(await movements("sent")).toBe(4)
+    expect(await figures()).toMatchObject({
+      inTransit: start.inTransit + 4,
+      main: { onHand: start.main.onHand - 4, reserved: start.main.reserved - 4 },
+    })
+    await expectStockRight()
+  })
+
+  it("receives each receipt once the same way, and completes on the last real one", async () => {
+    const start = await figures()
+
+    expect((await batch("receipts", 1)).statusCode).toBe(201)
+
+    const key = crypto.randomUUID()
+    const first = await batch("receipts", 1, key)
+    const again = await batch("receipts", 1, key)
+    expect([first.statusCode, again.statusCode]).toEqual([201, 201])
+    expect(again.json()).toEqual(first.json())
+
+    const together = crypto.randomUUID()
+    const [a, b] = await Promise.all([batch("receipts", 1, together), batch("receipts", 1, together)])
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201])
+    expect(a.json().items[0].receivedQuantity).toBe(3)
+
+    const other = await batch("receipts", 1, crypto.randomUUID())
+    expect(other.json()).toMatchObject({ status: "completed", items: [{ sentQuantity: 4, receivedQuantity: 4 }] })
+    expect(other.json().receipts).toHaveLength(4)
+
+    expect(await db.stockTransferReceipt.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+    expect(await movements("transferReceived")).toBe(4)
+    expect(await figures()).toMatchObject({
+      inTransit: start.inTransit - 4,
+      available: start.available + 4,
+      main: start.main,
+      replacement: { onHand: start.replacement.onHand + 4 },
+    })
+    await expectStockRight()
   })
 })

@@ -24,6 +24,7 @@ import {
   type PartPrice,
 } from "./repair-invoices.rules.js"
 import type { CreateRepairInvoiceBody, ListRepairInvoicesQuery, UpdateRepairInvoiceBody } from "./repair-invoices.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // Repair invoices (docs/plans/after-sales.md step 5, D22): the invoice of a completed repair, an `Invoice` of type
 // service with `repairId`, numbered like every invoice. Its lines are the repair's spare parts (priced from the product,
@@ -153,9 +154,12 @@ export async function createRepairInvoice(
   { repairId, customerId, prices, serviceCharge, dueDate, ...data }: CreateRepairInvoiceBody,
   actor: Actor,
   granted: readonly PermissionKey[],
+  requestKey?: string,
 ) {
   const settings = await getSettings()
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "Invoice", requestKey)
+    if (made) return { id: made }
     const { note, repair } = await lockJob(tx, repairId)
     if (repair.status !== "completed") throw new RepairStatusError(repair.repairNumber, repair.status, "invoiced")
     const existing = await liveInvoiceOf(tx, repairId)
@@ -171,6 +175,7 @@ export async function createRepairInvoice(
       data: {
         ...data,
         draftNumber: await nextDocumentNumber(tx, "IN", actor.branchId, { draft: true }),
+        requestKey,
         type: "service",
         repairId,
         customerId: billed,

@@ -22,6 +22,7 @@ let viewer: TestUser
 let customerId: string
 let noteId: number
 let smallNoteId: number // issued from smallId
+let draftOnlyId: number // stays a draft
 let mainId: number // the Main warehouse
 let smallId: number // a test warehouse one person runs: separateVerifierAndIssuer off
 let restoreVerifiers: () => Promise<void>
@@ -30,7 +31,13 @@ const stamp = Date.now()
 
 beforeAll(async () => {
   app = await startApp()
-  user = await signIn(app, ["DELIVERY_NOTES.VIEW", "DELIVERY_NOTES.SET_VERIFIER", "DELIVERY_NOTES.SET_ISSUER"])
+  user = await signIn(app, [
+    "DELIVERY_NOTES.VIEW",
+    "DELIVERY_NOTES.SET_VERIFIER",
+    "DELIVERY_NOTES.SET_ISSUER",
+    "DELIVERY_NOTES.SET_DISPATCH",
+    "DELIVERY_NOTES.CONFIRM_DELIVERED",
+  ])
   other = await signIn(app, [])
   viewer = await signIn(app, ["DELIVERY_NOTES.VIEW"])
   // This file changes the real ITEM_VERIFIER and ITEM_ISSUER dropdowns; afterAll puts them back.
@@ -58,6 +65,7 @@ beforeAll(async () => {
   }
   noteId = await draftNote("")
   smallNoteId = await draftNote("-S")
+  draftOnlyId = await draftNote("-D")
   mainId = await mainWarehouseId()
   smallId = (await db.warehouse.create({ data: { name: `TEST-WH-${stamp}`, separateVerifierAndIssuer: false } })).id
 })
@@ -141,5 +149,50 @@ describe("delivery notes", () => {
     expect(res.json().deliveryNoteNumber).toMatch(/^DN\d{2}[A-Z]{3}01\d{6}$/) // the draft's final number, in its branch (01)
     expect(res.json().issuedAt).not.toBeNull()
     expect((await post(user, "verifier", other.id)).json().error.code).toBe("DELIVERY_NOTE_NOT_DRAFT")
+  })
+})
+
+describe("dispatch and delivered", () => {
+  const today = new Date().toISOString().slice(0, 10)
+  const dispatch = (who: TestUser, payload: object, id = noteId) =>
+    app.inject({ method: "POST", url: `/api/v1/delivery-notes/${id}/dispatch`, headers: { cookie: who.cookie }, payload })
+  const deliver = (who: TestUser, id = noteId) =>
+    app.inject({ method: "POST", url: `/api/v1/delivery-notes/${id}/delivered`, headers: { cookie: who.cookie } })
+
+  it("needs DELIVERY_NOTES.SET_DISPATCH and DELIVERY_NOTES.CONFIRM_DELIVERED", async () => {
+    expect((await dispatch(viewer, { dispatchDate: today, deliveryMethod: "Courier" })).statusCode).toBe(403)
+    expect((await deliver(viewer)).statusCode).toBe(403)
+  })
+
+  it("refuses a draft", async () => {
+    expect((await deliver(user, draftOnlyId)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
+    expect((await dispatch(user, { dispatchDate: today, deliveryMethod: null }, draftOnlyId)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
+  })
+
+  it("refuses a date more than a year away, or a method too long", async () => {
+    expect((await dispatch(user, { dispatchDate: "2020-01-01", deliveryMethod: null })).statusCode).toBe(400)
+    expect((await dispatch(user, { dispatchDate: today, deliveryMethod: "x".repeat(201) })).statusCode).toBe(400)
+  })
+
+  it("sets and changes the dispatch date and method of an issued note; an empty method is none", async () => {
+    const first = await dispatch(user, { dispatchDate: today, deliveryMethod: "  Company lorry " })
+    expect(first.statusCode).toBe(200)
+    expect(first.json()).toMatchObject({ status: "issued", dispatchDate: today, deliveryMethod: "Company lorry" })
+    expect((await dispatch(user, { dispatchDate: today, deliveryMethod: "" })).json().deliveryMethod).toBeNull()
+  })
+
+  it("confirms it delivered, with when and by whom, then refuses both again", async () => {
+    const res = await deliver(user)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ status: "delivered", deliveredById: user.id, deliveredBy: { id: user.id } })
+    expect(res.json().deliveredAt).not.toBeNull()
+    expect((await deliver(user)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
+    expect((await dispatch(user, { dispatchDate: today, deliveryMethod: "Courier" })).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
+  })
+
+  it("refuses a cancelled note", async () => {
+    await db.deliveryNote.update({ where: { id: smallNoteId }, data: { status: "cancelled" } })
+    expect((await deliver(user, smallNoteId)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
+    expect((await dispatch(user, { dispatchDate: today, deliveryMethod: null }, smallNoteId)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
   })
 })

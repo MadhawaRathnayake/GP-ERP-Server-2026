@@ -55,3 +55,8 @@ A purchase: **IR → PO → GRN**. An international IR has no PO: its GRN is mad
 
 Read only (`PURCHASE_OVERVIEW.VIEW`). An order is an IR with its PO and GRN (no table of its own). Stage and steps:
 `purchase-overview.rules.lifecycle.ts`; search and sort: `purchase-overview.service.query.ts`. Changes nothing.
+
+## Creating a document twice
+
+Every document create here takes the `Idempotency-Key` header: a repeated create with the same key returns the
+first document and takes no second number or stock (`platform/http/requestKey.ts`).

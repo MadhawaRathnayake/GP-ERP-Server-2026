@@ -83,3 +83,31 @@ export class InvoiceImportedError extends AppError {
     super(409, "INVOICE_IMPORTED", `Invoice ${id} was imported from the old system, so it can't be cancelled here`)
   }
 }
+
+/** A request to cancel the invoice waits for a decision: nothing else may change it, and it can't be asked again. */
+export class InvoiceCancelRequestedError extends AppError {
+  constructor(id: number) {
+    super(409, "INVOICE_CANCEL_REQUESTED", `Invoice ${id} has a request to cancel it waiting for a decision`)
+  }
+}
+
+/** Approving, rejecting or withdrawing needs a request waiting for a decision. */
+export class NoCancelRequestError extends AppError {
+  constructor(id: number) {
+    super(409, "NO_CANCEL_REQUEST", `Invoice ${id} has no request to cancel it waiting for a decision`)
+  }
+}
+
+/** A sales invoice is finalized only once someone is named as the one who prepared its goods. */
+export class ItemPreparerRequiredError extends AppError {
+  constructor(id: number) {
+    super(409, "ITEM_PREPARER_REQUIRED", `Invoice ${id} needs an item preparer before it can be finalized`)
+  }
+}
+
+/** Only the one who asked to cancel may withdraw the request; an approver rejects it instead. */
+export class NotCancelRequesterError extends AppError {
+  constructor(id: number) {
+    super(403, "NOT_CANCEL_REQUESTER", `Only the one who asked to cancel invoice ${id} may withdraw the request: reject it instead`)
+  }
+}

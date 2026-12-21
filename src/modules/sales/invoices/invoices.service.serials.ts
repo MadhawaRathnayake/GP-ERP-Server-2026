@@ -6,6 +6,7 @@ import { SerialItemsNotAvailableError } from "#modules/warehouse/serial-items/se
 import { findUnitId, lockUnitRows, moveUnits, registerUnits, recordWarehouseOfUnits } from "#modules/warehouse/serial-items/serial-items.service.units.js"
 import { pickedWarehouse } from "#modules/warehouse/warehouses/warehouses.service.js"
 import {
+  InvoiceCancelRequestedError,
   InvoiceNotDraftError,
   RepairInvoiceError,
   SerialNotAvailableError,
@@ -150,6 +151,7 @@ async function lockDraft(tx: Tx, invoiceId: number, warrantyClaim: boolean) {
       draftNumber: true,
       repairId: true,
       warrantyClaimId: true,
+      cancelRequestedAt: true,
       items: { where: { isDeleted: false }, select: { productId: true, quantity: true, product: { select: { sku: true } } } },
     },
   })
@@ -158,6 +160,7 @@ async function lockDraft(tx: Tx, invoiceId: number, warrantyClaim: boolean) {
   if (warrantyClaim && invoice.warrantyClaimId === null) throw new NotFoundError("Warranty invoice", String(invoiceId))
   if (!warrantyClaim && invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(invoiceId)
   if (invoice.status !== "draft") throw new InvoiceNotDraftError(invoiceId)
+  if (invoice.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(invoiceId)
   return { draftNumber: invoice.draftNumber, lines: invoice.items }
 }
 

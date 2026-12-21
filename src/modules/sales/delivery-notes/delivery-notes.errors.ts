@@ -20,6 +20,13 @@ export class DeliveryNoteWarehouseRequiredError extends AppError {
   }
 }
 
+/** The dispatch details and Confirm Delivered are for an issued note only, as in the old system. */
+export class DeliveryNoteNotIssuedError extends AppError {
+  constructor(id: number, status: string) {
+    super(409, "DELIVERY_NOTE_NOT_ISSUED", `Delivery note ${id} is ${status}: only an issued note can be dispatched or confirmed delivered`)
+  }
+}
+
 /** Only where the note's warehouse says so (Warehouse.separateVerifierAndIssuer, Admin → Warehouses). */
 export class SameVerifierAndIssuerError extends AppError {
   constructor(warehouseName: string) {

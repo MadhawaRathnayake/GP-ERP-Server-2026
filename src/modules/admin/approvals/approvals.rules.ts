@@ -10,6 +10,9 @@ export const APPROVAL_SCREENS = {
   INTERNAL_REQUISITIONS: "Internal requisitions",
   PURCHASE_ORDERS: "Purchase orders",
   STOCK_TRANSFERS: "Stock transfers",
+  // Not a document's approval but its cancellation's: an invoice stays as it is while a request waits, and approving it
+  // cancels the invoice (modules/sales/invoices/invoices.service.ts). Its permissions are INVOICES.APPROVE_CANCEL and REJECT_CANCEL.
+  INVOICE_CANCELLATIONS: "Invoice cancellations",
 } as const satisfies Record<string, string>
 
 export type ApprovalScreen = keyof typeof APPROVAL_SCREENS

@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { dropdownUserList } from "#modules/admin/dropdowns/dropdowns.schema.js"
 import {
@@ -98,7 +99,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "REPAIRS.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createRepair(req.body, actorOf(req), req.user.permissions)),
+    async (req, reply) => reply.status(201).send(await createRepair(req.body, actorOf(req), req.user.permissions, readRequestKey(req.headers))),
   )
 
   app.patch(

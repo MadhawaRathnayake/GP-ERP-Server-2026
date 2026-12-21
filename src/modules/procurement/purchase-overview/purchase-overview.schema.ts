@@ -89,7 +89,7 @@ export const procurementOrderPage = pageResult(procurementOrderSummary)
 
 const approval = z.object({
   document: z.enum(["requisition", "purchaseOrder"]),
-  decision: z.enum(["approved", "rejected"]),
+  decision: z.enum(["approved", "rejected", "requested", "withdrawn"]).describe("only approved and rejected here; the others are an invoice's cancel request"),
   isAutomatic: z.boolean().describe("Approved on save, because approval was off"),
   reason: z.string().nullable(),
   createdAt: z.date(),

@@ -24,7 +24,7 @@ export type RejectBody = z.infer<typeof rejectBody>
 
 export const approval = z.object({
   id: z.number().int(),
-  decision: z.enum(["approved", "rejected"]),
+  decision: z.enum(["approved", "rejected", "requested", "withdrawn"]).describe("requested and withdrawn: an invoice's cancel request"),
   isAutomatic: z.boolean().describe("approved on save because the screen didn't need approval then"),
   reason: z.string().nullable(),
   createdAt: z.date(),

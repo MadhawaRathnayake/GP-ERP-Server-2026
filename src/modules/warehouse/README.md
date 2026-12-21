@@ -63,3 +63,8 @@
 
 Read with any session; changes need `WAREHOUSES.*`. A warehouse holding stock or units, or one an open transfer uses,
 can't be deleted. Not tied to branches: the worker picks one wherever goods are handled.
+
+## Creating a document twice
+
+Every document create here takes the `Idempotency-Key` header: a repeated create with the same key returns the
+first document and takes no second number or stock (`platform/http/requestKey.ts`).

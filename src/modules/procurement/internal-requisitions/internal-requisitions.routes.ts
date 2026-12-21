@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
 import {
@@ -67,7 +68,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "INTERNAL_REQUISITIONS.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createInternalRequisition(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createInternalRequisition(req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.patch(

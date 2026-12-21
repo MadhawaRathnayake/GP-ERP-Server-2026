@@ -6,6 +6,7 @@ import { vatMethod } from "#modules/admin/settings/settings.schema.js"
 import { trackingType } from "#modules/master-data/products/products.schema.js"
 import { pickedWarehouseId } from "#modules/warehouse/warehouses/warehouses.schema.js"
 import { deliveryNoteStatus } from "#modules/sales/delivery-notes/delivery-notes.schema.js"
+import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { paymentProblems } from "./invoices.rules.js"
 
 const customerId = z.string().regex(/^CUST\d{6,}$/, "Must be a customer id like CUST000001")
@@ -110,6 +111,10 @@ export const invoiceSummary = z.object({
   finalizedAt: z.date().nullable(),
   cancelledBy: z.string().nullable(),
   cancelledAt: z.date().nullable(),
+  cancelReason: z.string().nullable().describe("Why it was cancelled, or why a waiting request asks to"),
+  cancelRequestedBy: z.string().nullable().describe("Who asked to cancel it (Admin → Approvals: Invoice cancellations); kept once approved"),
+  cancelRequestedAt: z.date().nullable().describe("Set while a request waits (status not cancelled) and once approved"),
+  itemPreparerId: z.string().nullable().describe("Who prepared the goods; a sales invoice needs one to be finalized"),
   isImported: z.boolean().describe("Imported from the old system: read only, can't be cancelled (409 INVOICE_IMPORTED)"),
   branchId: z.number().int().describe("The branch of the user who made it; GET /branches has its name"),
   createdBy: z.string().nullable(),
@@ -166,6 +171,9 @@ export const invoice = invoiceSummary.extend({
   creator: party.nullable(),
   finalizer: party.nullable(),
   canceller: party.nullable(),
+  cancelRequester: party.nullable(),
+  itemPreparer: party.nullable(),
+  cancelApprovals: approvalList.describe("Decisions on requests to cancel it, oldest first (screen INVOICE_CANCELLATIONS)"),
 })
 
 export const invoicePage = pageResult(invoiceSummary)
@@ -180,6 +188,7 @@ export const listInvoicesQuery = pageQuery.extend({
   type: invoiceType.optional().describe("service and warranty: imported old invoices"),
   customerId: customerId.optional(),
   quotationId: intId.optional(),
+  cancelRequested: z.stringbool().default(false).describe("Only the invoices whose request to cancel waits for a decision"),
 }).refine(...onlySearchesAbove100)
 
 export const invoiceIdsQuery = z.object({
@@ -254,6 +263,10 @@ export const scanSerialResult = z.object({
   skipped: z.number().int().describe("Units of a scanned pallet that couldn't be added (not on the invoice, line full, …)"),
   isNew: z.boolean().describe("The serial was registered by this scan"),
 })
+
+export const cancelInvoiceBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
+
+export const setItemPreparerBody = z.object({ userId: userId.describe("One of GET /invoices/item-preparers") })
 
 export const invoiceSerialParams = z.object({ id: intId, serialItemId: intId })
 

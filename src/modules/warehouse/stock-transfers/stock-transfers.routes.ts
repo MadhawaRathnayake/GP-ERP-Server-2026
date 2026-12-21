@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
 import {
@@ -86,7 +87,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "STOCK_TRANSFERS.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createStockTransfer(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createStockTransfer(req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.patch(
@@ -156,7 +157,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "STOCK_TRANSFERS.SEND" },
     },
-    async (req, reply) => reply.status(201).send(await sendShipment(req.params.id, req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await sendShipment(req.params.id, req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.post(
@@ -172,7 +173,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "STOCK_TRANSFERS.RECEIVE" },
     },
-    async (req, reply) => reply.status(201).send(await receiveGoods(req.params.id, req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await receiveGoods(req.params.id, req.body, actorOf(req), readRequestKey(req.headers))),
   )
 }
 

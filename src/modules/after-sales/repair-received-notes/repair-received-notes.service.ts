@@ -18,6 +18,7 @@ import type {
   RepairReceivedNoteItemInput,
   UpdateRepairReceivedNoteBody,
 } from "./repair-received-notes.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // Repair received notes (docs/plans/after-sales.md, steps 1 and 3): an item a customer brings in for repair, the old RRN.
 // Saved as received; Confirm Repair makes it repairConfirmed; making its repair (modules/after-sales/repairs) repairCreated, and
@@ -121,8 +122,10 @@ export async function lookUpSerial(serialNumber: string) {
 }
 
 /** Saved as received. */
-export async function createRepairReceivedNote({ items, receivedAt, ...data }: CreateRepairReceivedNoteBody, actor: Actor) {
+export async function createRepairReceivedNote({ items, receivedAt, ...data }: CreateRepairReceivedNoteBody, actor: Actor, requestKey?: string) {
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "RepairReceivedNote", requestKey)
+    if (made) return { id: made }
     await assertTechnician(data.receivedById)
     const owner = { isNonGp: data.isNonGp, customerId: data.customerId, oldInvoiceId: data.oldInvoiceId }
     await assertReferencesFit({ buyerId: owner.customerId ?? undefined, oldInvoiceId: owner.oldInvoiceId, oldSerialItemId: null }, tx)
@@ -132,6 +135,7 @@ export async function createRepairReceivedNote({ items, receivedAt, ...data }: C
         ...data,
         ...(await referenceNumbers({ oldInvoiceId: data.oldInvoiceId }, tx)),
         repairReceivedNoteNumber: await nextDocumentNumber(tx, "RN", actor.branchId),
+        requestKey,
         receivedAt: receivedTime(receivedAt),
         branchId: actor.branchId,
         createdBy: actor.id,

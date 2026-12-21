@@ -82,6 +82,9 @@ export const quotationSummary = z.object({
   status: quotationStatus,
   confirmedById: z.string().nullable().describe("Who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened"),
   confirmedBy: party.nullable(),
+  cancelReason: z.string().nullable().describe("Why it was last cancelled (the server's reason when autoCancelled); kept when reopened"),
+  cancelledBy: z.string().nullable(),
+  cancelledAt: z.date().nullable(),
   subtotal: money,
   discountTotal: money,
   taxTotal: money,
@@ -203,6 +206,12 @@ export const createQuotationBody = quotationFields
 export const updateQuotationBody = quotationFields
   .extend({
     status: settableStatus.describe("active, cancelled, creditConfirmed or paymentConfirmed"),
+    cancelReason: z
+      .string()
+      .trim()
+      .min(1, "Give a reason")
+      .max(500)
+      .describe("Required with status cancelled when the quotation isn't cancelled yet; not allowed otherwise"),
     isDeleted: z.boolean().describe("true = deleted: hidden from lists by default"),
     expectedGrandTotal,
   })

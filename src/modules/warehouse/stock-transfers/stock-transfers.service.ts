@@ -2,6 +2,7 @@ import { Prisma, type StockTransferStatus } from "#generated/prisma/client.js"
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { documentMadeWith } from "#http/requestKey.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
@@ -109,8 +110,10 @@ export async function getStockTransfer(id: number) {
 }
 
 /** Saved as pending, or approved when transfers don't need approval; its lines are reserved in the source at once. */
-export async function createStockTransfer({ fromWarehouseId, toWarehouseId, remarks, items }: CreateStockTransferBody, actor: Actor) {
+export async function createStockTransfer({ fromWarehouseId, toWarehouseId, remarks, items }: CreateStockTransferBody, actor: Actor, requestKey?: string) {
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "StockTransfer", requestKey)
+    if (made) return { id: made }
     const from = await pickedWarehouse(tx, fromWarehouseId)
     await pickedWarehouse(tx, toWarehouseId)
     await lockForLines(tx, items)
@@ -119,6 +122,7 @@ export async function createStockTransfer({ fromWarehouseId, toWarehouseId, rema
     const transfer = await tx.stockTransfer.create({
       data: {
         stockTransferNumber: await nextDocumentNumber(tx, "ST", actor.branchId),
+        requestKey,
         fromWarehouseId,
         toWarehouseId,
         remarks,
@@ -223,8 +227,9 @@ export async function cancelStockTransfer(id: number, reason: string, actor: Act
 }
 
 /** Sends a shipment: per line, up to what is still to send. Its goods leave the source (on hand and reserved down) and are in transit. */
-export async function sendShipment(id: number, { remarks, items }: BatchBody, actor: Actor) {
+export async function sendShipment(id: number, { remarks, items }: BatchBody, actor: Actor, requestKey?: string) {
   await db.$transaction(async (tx) => {
+    if (await documentMadeWith(tx, "StockTransferShipment", requestKey)) return
     const transfer = await lockTransfer(tx, id)
     if (transfer.status !== "approved" && transfer.status !== "inTransit") {
       throw new StockTransferStatusError(`${transfer.stockTransferNumber} is ${transfer.status}: only an approved transfer can be sent`)
@@ -233,7 +238,13 @@ export async function sendShipment(id: number, { remarks, items }: BatchBody, ac
     await lockProducts(tx, lines.map(({ line }) => line.productId))
 
     const shipment = await tx.stockTransferShipment.create({
-      data: { stockTransferId: id, shipmentNo: (await tx.stockTransferShipment.count({ where: { stockTransferId: id } })) + 1, remarks, createdBy: actor.id },
+      data: {
+        stockTransferId: id,
+        shipmentNo: (await tx.stockTransferShipment.count({ where: { stockTransferId: id } })) + 1,
+        requestKey,
+        remarks,
+        createdBy: actor.id,
+      },
     })
     const remarksText = `Sent on ${transfer.stockTransferNumber} (shipment ${shipment.shipmentNo})`
     for (const { line, item } of lines) {
@@ -257,8 +268,9 @@ export async function sendShipment(id: number, { remarks, items }: BatchBody, ac
  * available, or committed again to the invoice whose stock the line moves (if it is still finalized). Completed once
  * every line is fully sent and received.
  */
-export async function receiveGoods(id: number, { remarks, items }: BatchBody, actor: Actor) {
+export async function receiveGoods(id: number, { remarks, items }: BatchBody, actor: Actor, requestKey?: string) {
   await db.$transaction(async (tx) => {
+    if (await documentMadeWith(tx, "StockTransferReceipt", requestKey)) return
     const transfer = await lockTransfer(tx, id)
     if (transfer.status !== "inTransit") {
       throw new StockTransferStatusError(`${transfer.stockTransferNumber} is ${transfer.status}: there is nothing in transit to receive`)
@@ -268,7 +280,13 @@ export async function receiveGoods(id: number, { remarks, items }: BatchBody, ac
     await lockProducts(tx, lines.map(({ line }) => line.productId))
 
     const receipt = await tx.stockTransferReceipt.create({
-      data: { stockTransferId: id, receiptNo: (await tx.stockTransferReceipt.count({ where: { stockTransferId: id } })) + 1, remarks, createdBy: actor.id },
+      data: {
+        stockTransferId: id,
+        receiptNo: (await tx.stockTransferReceipt.count({ where: { stockTransferId: id } })) + 1,
+        requestKey,
+        remarks,
+        createdBy: actor.id,
+      },
     })
     const remarksText = `Received on ${transfer.stockTransferNumber} (receipt ${receipt.receiptNo})`
     for (const { line, item } of lines) {

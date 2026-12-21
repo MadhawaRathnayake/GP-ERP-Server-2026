@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import {
   cancelRepairInvoiceBody,
@@ -76,7 +77,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "REPAIR_INVOICES.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createRepairInvoice(req.body, actorOf(req), req.user.permissions)),
+    async (req, reply) => reply.status(201).send(await createRepairInvoice(req.body, actorOf(req), req.user.permissions, readRequestKey(req.headers))),
   )
 
   app.patch(

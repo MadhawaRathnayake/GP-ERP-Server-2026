@@ -162,3 +162,29 @@ describe("internal requisitions", () => {
     expect(bySupplier.json().total).toBe(ids.length)
   })
 })
+
+describe("a create sent twice with one Idempotency-Key", () => {
+  it("makes one IR, one after the other or at the same instant", async () => {
+    const send = async (key: string) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/v1/internal-requisitions",
+        headers: { cookie: user.cookie, "idempotency-key": key },
+        payload: { supplierId, items: [{ productId, quantity: 20 }] },
+      })
+      if (res.statusCode === 201) ids.push(res.json().id)
+      return res
+    }
+    const key = crypto.randomUUID()
+    const first = await send(key)
+    const again = await send(key)
+    expect([first.statusCode, again.statusCode]).toEqual([201, 201])
+    expect(again.json()).toEqual(first.json())
+
+    const together = crypto.randomUUID()
+    const [a, b] = await Promise.all([send(together), send(together)])
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201])
+    expect(a.json().id).toBe(b.json().id)
+    expect(await db.internalRequisition.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+  })
+})

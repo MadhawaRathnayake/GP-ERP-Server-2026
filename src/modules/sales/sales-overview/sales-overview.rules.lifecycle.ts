@@ -1,11 +1,11 @@
 import type { DeliveryNoteStatus, InvoiceStatus, QuotationStatus, SalesDocumentType } from "#generated/prisma/client.js"
 
 // How far a sales order has got, worked out from its documents on every read (nothing about it is stored):
-//   quotation → confirmed (payment or credit) → invoiceDraft → invoiced → verified → issued
+//   quotation → confirmed (payment or credit) → invoiceDraft → invoiced → verified → issued → delivered
 // A direct invoice has no quotation steps. Service orders end at invoiced (they get no delivery note), and so does an
 // invoice imported from the old system without one. Pure: no database.
 
-export const SALES_STEPS = ["quotation", "confirmed", "invoiceDraft", "invoiced", "verified", "issued"] as const
+export const SALES_STEPS = ["quotation", "confirmed", "invoiceDraft", "invoiced", "verified", "issued", "delivered"] as const
 export type SalesStepKey = (typeof SALES_STEPS)[number]
 
 /** Where an order is, in one word; the client words it ("Payment confirmed in quotation"). */
@@ -25,6 +25,7 @@ export const SALES_STAGES = [
   "cancelledAfterInvoiced", // a direct invoice cancelled after it was finalized
   "deliveryVerified",
   "deliveryIssued",
+  "delivered",
 ] as const
 export type SalesStage = (typeof SALES_STAGES)[number]
 
@@ -66,6 +67,8 @@ export interface LifecycleDeliveryNote {
   issuedAt: Date | null
   itemIssuer: { name: string } | null
   oldItemIssuerName: string | null
+  deliveredAt: Date | null
+  deliveredBy: { name: string } | null
 }
 
 export interface LifecycleOrder<I extends LifecycleInvoice = LifecycleInvoice> {
@@ -95,6 +98,7 @@ export function salesStage(order: LifecycleOrder): SalesStage {
   if (invoice && !isCancelledInvoice(invoice.status)) {
     if (invoice.status === "draft") return "invoiceDraft"
     const note = liveDeliveryNote(invoice)
+    if (note?.status === "delivered") return "delivered"
     if (note?.status === "issued") return "deliveryIssued"
     if (note && (note.itemVerifier || note.oldItemVerifierName)) return "deliveryVerified"
     return "invoiced"
@@ -140,6 +144,7 @@ const REACHED: Record<SalesStage, { step: SalesStepKey; stopped: boolean }> = {
   cancelledAfterInvoiced: { step: "invoiced", stopped: true },
   deliveryVerified: { step: "verified", stopped: false },
   deliveryIssued: { step: "issued", stopped: false },
+  delivered: { step: "delivered", stopped: false },
 }
 
 /** The steps this order goes through, each with its state, and when and by whom it was reached where that's known. */
@@ -149,7 +154,7 @@ export function salesSteps(order: LifecycleOrder, stage: SalesStage = salesStage
   const delivers =
     order.type !== "service" && stage !== "invoiceNotLinked" && !(invoice?.isImported && !invoice.deliveryNote)
   const keys = SALES_STEPS.filter(
-    (key) => (order.quotation || (key !== "quotation" && key !== "confirmed")) && (delivers || (key !== "verified" && key !== "issued")),
+    (key) => (order.quotation || (key !== "quotation" && key !== "confirmed")) && (delivers || (key !== "verified" && key !== "issued" && key !== "delivered")),
   )
 
   const recorded: Record<SalesStepKey, Pick<SalesStep, "at" | "by">> = {
@@ -159,6 +164,7 @@ export function salesSteps(order: LifecycleOrder, stage: SalesStage = salesStage
     invoiced: { at: invoice?.finalizedAt ?? null, by: person(invoice?.finalizer) },
     verified: { at: null, by: person(note?.itemVerifier) ?? note?.oldItemVerifierName ?? null }, // no date is stored
     issued: { at: note?.issuedAt ?? null, by: person(note?.itemIssuer) ?? note?.oldItemIssuerName ?? null },
+    delivered: { at: note?.deliveredAt ?? null, by: person(note?.deliveredBy) },
   }
 
   const { step, stopped } = REACHED[stage]

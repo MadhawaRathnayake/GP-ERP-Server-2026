@@ -18,6 +18,7 @@ import type {
   ListInternalRequisitionsQuery,
   UpdateInternalRequisitionBody,
 } from "./internal-requisitions.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // A request to buy products from one supplier, the first step of IR → purchase order → GRN. It doesn't move stock.
 // Saving starts it as pending, or as approved (an automatic Approval row) when Admin → Approvals says internal
@@ -115,16 +116,19 @@ export async function getInternalRequisition(id: number) {
   return { ...requisition, approvals }
 }
 
-export async function createInternalRequisition({ items, ...data }: CreateInternalRequisitionBody, actor: Actor) {
+export async function createInternalRequisition({ items, ...data }: CreateInternalRequisitionBody, actor: Actor, requestKey?: string) {
   await assertActiveSupplier(data.supplierId)
   const lines = await buildLines(items)
 
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "InternalRequisition", requestKey)
+    if (made) return { id: made }
     const status = await savedStatus(SCREEN, tx)
     const requisition = await tx.internalRequisition.create({
       data: {
         ...data,
         internalRequisitionNumber: await nextDocumentNumber(tx, "IR", actor.branchId),
+        requestKey,
         status,
         branchId: actor.branchId,
         createdBy: actor.id,

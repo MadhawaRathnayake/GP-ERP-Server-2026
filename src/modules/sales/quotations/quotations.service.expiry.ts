@@ -9,6 +9,7 @@ import { getSettings, today } from "#modules/admin/settings/settings.service.js"
 
 const SYSTEM_USER_EMAIL = "system@gundapower.com"
 const DAY_MS = 24 * 60 * 60 * 1000
+export const AUTO_CANCEL_REASON = "No activity for 3 months"
 
 const log = logger.child({ module: "quotations" })
 
@@ -17,6 +18,7 @@ export async function autoCancelOldQuotations(): Promise<number> {
   const cutoff = today((await getSettings()).timezone)
   cutoff.setUTCMonth(cutoff.getUTCMonth() - 3)
   const system = await db.user.findUnique({ where: { email: SYSTEM_USER_EMAIL }, select: { id: true } })
+  const now = new Date()
   if (!system) log.warn(`${SYSTEM_USER_EMAIL} not found: auto-cancelled quotations are recorded without a user`)
   const { count } = await db.quotation.updateMany({
     where: {
@@ -26,7 +28,14 @@ export async function autoCancelOldQuotations(): Promise<number> {
       // A change by a person gives it 3 more months. modifiedBy null is the import or a migration, not a person.
       OR: [{ modifiedBy: null }, { modifiedAt: { lt: cutoff } }],
     },
-    data: { status: "autoCancelled", modifiedBy: system?.id ?? null, modifiedAt: new Date() },
+    data: {
+      status: "autoCancelled",
+      cancelReason: AUTO_CANCEL_REASON,
+      cancelledBy: system?.id ?? null,
+      cancelledAt: now,
+      modifiedBy: system?.id ?? null,
+      modifiedAt: now,
+    },
   })
   if (count > 0) log.info({ count, cutoff }, "auto-cancelled old active quotations")
   return count

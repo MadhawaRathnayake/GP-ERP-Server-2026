@@ -132,6 +132,8 @@ export const salesOrder = salesOrderSummary.extend({
       createdAt: z.date(),
       itemVerifier: z.string().nullable(),
       itemIssuer: z.string().nullable(),
+      deliveredAt: z.date().nullable(),
+      deliveredBy: z.string().nullable(),
     })
     .nullable(),
   lines: z.array(line).describe("The products: the current invoice's lines, else the quotation's"),

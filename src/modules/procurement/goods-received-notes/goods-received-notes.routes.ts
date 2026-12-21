@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import {
   addSerialsBody,
@@ -105,7 +106,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "GOODS_RECEIVED_NOTES.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createGoodsReceivedNote(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createGoodsReceivedNote(req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.post(
@@ -119,7 +120,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "GOODS_RECEIVED_NOTES.CREATE" },
     },
-    (req) => addDelivery(req.params.id, req.body, actorOf(req)),
+    (req) => addDelivery(req.params.id, req.body, actorOf(req), readRequestKey(req.headers)),
   )
 
   app.post(

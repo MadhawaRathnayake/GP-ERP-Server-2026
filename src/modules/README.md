@@ -87,6 +87,7 @@ The ones taking a `tx` run inside the caller's transaction.
 | `invoiceStockOnTransfers(tx, invoiceId)`: an invoice's committed stock that is on stock transfers | `warehouse/stock-transfers` | invoices (cancel), delivery-notes (verify, issue) |
 | `addUnits`, `removeUnits`, `countUnitsInStock` (tx, …) and every rule about serial units | `warehouse/serial-items` (`serial-items.service.units.ts`) | products, goods-received-notes, invoices, delivery-notes, repairs |
 | `nextDocumentNumber(tx, type, branchId, { draft })` | `system/numbers` | every document |
+| `readRequestKey()`, `documentMadeWith(tx, table, key)`: every document create takes `Idempotency-Key`, so a repeated create returns the first document | `platform/http/requestKey.ts` | every document create |
 | `referenceNumbers()`, `assertReferencesFit()`: the old invoice and unit an after-sales document is about | `sales/quotations` (`quotations.service.references.ts`) | repair-received-notes, troubleshoots |
 | `documentAmounts`, `lineAmounts()`, `roundMoney()`: line and document amounts | `platform/money` | quotations, invoices, purchase-orders, repair-invoices, warranty-invoices |
 | `revenue(filter, client?)`, `checkInvoiceAmounts()` | `reports/revenue` | reports (no routes yet) |

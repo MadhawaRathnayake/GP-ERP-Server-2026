@@ -27,6 +27,7 @@ import {
   type SendEmailBody,
   type UpdateTroubleshootBody,
 } from "./troubleshoots.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // Troubleshoots (docs/plans/after-sales.md §3.2, step 7): a warranty claim for a faulty inverter, the old
 // Troubleshooting (TRSF). Saved in progress; Confirm Replacement (the manufacturer approved) makes it
@@ -109,8 +110,10 @@ export async function getTroubleshoot(id: number) {
 }
 
 /** Saved in progress. */
-export async function createTroubleshoot({ reportedAt, serialNumber, productId, model, ...data }: CreateTroubleshootBody, actor: Actor) {
+export async function createTroubleshoot({ reportedAt, serialNumber, productId, model, ...data }: CreateTroubleshootBody, actor: Actor, requestKey?: string) {
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "Troubleshoot", requestKey)
+    if (made) return { id: made }
     const unit = await faultyUnit(tx, { ...data, serialNumber, productId, model }, null)
     const troubleshoot = await tx.troubleshoot.create({
       data: {
@@ -118,6 +121,7 @@ export async function createTroubleshoot({ reportedAt, serialNumber, productId, 
         ...unit,
         ...(await referenceNumbers({ oldInvoiceId: data.oldInvoiceId }, tx)),
         troubleshootNumber: await nextDocumentNumber(tx, "TS", actor.branchId),
+        requestKey,
         reportedAt: reportedTime(reportedAt),
         branchId: actor.branchId,
         createdBy: actor.id,

@@ -20,7 +20,7 @@ const invoiceInclude = {
   creator: party,
   finalizer: party,
   canceller: party,
-  deliveryNote: { include: { itemVerifier: party, itemIssuer: party } },
+  deliveryNote: { include: { itemVerifier: party, itemIssuer: party, deliveredBy: party } },
 } satisfies Prisma.InvoiceInclude
 
 const quotationInclude = { customer, salesManager: party, creator: party, confirmedBy: party } satisfies Prisma.QuotationInclude
@@ -118,6 +118,7 @@ function toDetail(order: DetailRow) {
       ...deliveryNote,
       itemVerifier: deliveryNote.itemVerifier?.name ?? deliveryNote.oldItemVerifierName,
       itemIssuer: deliveryNote.itemIssuer?.name ?? deliveryNote.oldItemIssuerName,
+      deliveredBy: deliveryNote.deliveredBy?.name ?? null,
     },
     lines: leading.items.map((item) => ({ ...item, sku: item.product.sku })),
     linesFrom: leading === order.quotation ? ("quotation" as const) : ("invoice" as const),

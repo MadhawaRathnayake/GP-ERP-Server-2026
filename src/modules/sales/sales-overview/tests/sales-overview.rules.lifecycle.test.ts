@@ -21,6 +21,8 @@ const note = (changes: Partial<LifecycleDeliveryNote> = {}): LifecycleDeliveryNo
   issuedAt: null,
   itemIssuer: null,
   oldItemIssuerName: null,
+  deliveredAt: null,
+  deliveredBy: null,
   ...changes,
 })
 
@@ -109,6 +111,7 @@ describe("salesSteps", () => {
       "invoiced:pending",
       "verified:pending",
       "issued:pending",
+      "delivered:pending",
     ])
   })
 
@@ -120,11 +123,12 @@ describe("salesSteps", () => {
       "invoiced:pending",
       "verified:pending",
       "issued:pending",
+      "delivered:pending",
     ])
   })
 
   it("starts a direct invoice at its draft", () => {
-    expect(states(order(null, [invoice("draft")]))).toEqual(["invoiceDraft:current", "invoiced:pending", "verified:pending", "issued:pending"])
+    expect(states(order(null, [invoice("draft")]))).toEqual(["invoiceDraft:current", "invoiced:pending", "verified:pending", "issued:pending", "delivered:pending"])
   })
 
   it("ends a service order at invoiced, all done", () => {
@@ -140,9 +144,16 @@ describe("salesSteps", () => {
     expect(states(order(null, [invoice("finalized", { isImported: true })]))).toEqual(["invoiceDraft:done", "invoiced:done"])
   })
 
-  it("is all done once the delivery note is issued", () => {
+  it("waits at issued until the delivery note is confirmed delivered", () => {
     const issued = note({ status: "issued", itemVerifier: ann, itemIssuer: { name: "Bob" }, issuedAt: at })
-    expect(salesSteps(order("invoiceCreated", [invoice("finalized", { deliveryNote: issued })])).every((s) => s.state === "done")).toBe(true)
+    expect(states(order("invoiceCreated", [invoice("finalized", { deliveryNote: issued })])).slice(-2)).toEqual(["issued:current", "delivered:pending"])
+  })
+
+  it("is all done once the delivery note is delivered, with when and by whom", () => {
+    const delivered = note({ status: "delivered", itemVerifier: ann, itemIssuer: { name: "Bob" }, issuedAt: at, deliveredAt: at, deliveredBy: { name: "Dan" } })
+    const steps = salesSteps(order("invoiceCreated", [invoice("finalized", { deliveryNote: delivered })]))
+    expect(steps.every((s) => s.state === "done")).toBe(true)
+    expect(steps.at(-1)).toMatchObject({ key: "delivered", at, by: "Dan" })
   })
 
   it("tells when and by whom the reached steps were done, and nothing for the pending ones", () => {

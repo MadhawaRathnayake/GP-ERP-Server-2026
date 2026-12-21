@@ -11,7 +11,7 @@ export interface QuotationState {
   isDeleted: boolean
 }
 
-const CANCELLED: readonly QuotationStatus[] = ["cancelled", "cancelledAfterCredit", "cancelledAfterPayment", "autoCancelled"]
+export const cancelledStatuses: readonly QuotationStatus[] = ["cancelled", "cancelledAfterCredit", "cancelledAfterPayment", "autoCancelled"]
 // Cancelling keeps the confirmation (cancelledAfter…), so reopening one of those undoes it.
 const CONFIRMED: readonly QuotationStatus[] = ["paymentConfirmed", "creditConfirmed", "cancelledAfterPayment", "cancelledAfterCredit"]
 
@@ -22,8 +22,8 @@ export function permissionsForChange(from: QuotationState, to: QuotationState, c
   if (to.isDeleted !== from.isDeleted) keys.push(to.isDeleted ? "QUOTATIONS.DELETE" : "QUOTATIONS.RESTORE")
   if (to.status === from.status) return keys
 
-  if (CANCELLED.includes(to.status)) return [...keys, "QUOTATIONS.CANCEL"]
-  if (CANCELLED.includes(from.status)) keys.push("QUOTATIONS.REOPEN")
+  if (cancelledStatuses.includes(to.status)) return [...keys, "QUOTATIONS.CANCEL"]
+  if (cancelledStatuses.includes(from.status)) keys.push("QUOTATIONS.REOPEN")
   if (CONFIRMED.includes(from.status)) keys.push("QUOTATIONS.UNDO_CONFIRMATION")
   if (to.status === "paymentConfirmed") keys.push("QUOTATIONS.CONFIRM_PAYMENT")
   if (to.status === "creditConfirmed") keys.push("QUOTATIONS.CONFIRM_CREDIT")

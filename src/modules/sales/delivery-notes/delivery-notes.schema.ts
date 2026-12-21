@@ -11,8 +11,8 @@ const intId = z.coerce.number().int().positive().max(2147483647)
 export const deliveryNoteIdParams = z.object({ id: intId })
 
 export const deliveryNoteStatus = z
-  .enum(["draft", "issued", "cancelled"])
-  .describe("draft (made on invoice finalize) → issued (verifier and issuer added); cancelled with its invoice")
+  .enum(["draft", "issued", "delivered", "cancelled"])
+  .describe("draft (made on invoice finalize) → issued (verifier and issuer added) → delivered (confirmed); cancelled with its invoice")
 
 const party = z.object({ id: z.string(), name: z.string() })
 
@@ -50,6 +50,11 @@ export const deliveryNoteSummary = z.object({
   isImported: z.boolean().describe("Imported from the old system; an issued one may have no verifier or issuer user"),
   oldItemVerifierName: z.string().nullable().describe("Imported notes: the verifier's name in the old system"),
   oldItemIssuerName: z.string().nullable().describe("Imported notes: the issuer's name in the old system"),
+  dispatchDate: dateOnly.nullable().describe("Set while issued (POST /delivery-notes/:id/dispatch)"),
+  deliveryMethod: z.string().nullable().describe("Free text, as in the old system; set with the dispatch date"),
+  deliveredAt: z.date().nullable().describe("When it was confirmed delivered"),
+  deliveredById: z.string().nullable(),
+  deliveredBy: party.nullable(),
   branchId: z.number().int().describe("The branch of the user who finalized its invoice; GET /branches has its name"),
   createdBy: z.string().nullable(),
   createdAt: z.date(),
@@ -132,5 +137,18 @@ export const setItemIssuerBody = z.object({
   userId: userId.describe("One of GET /delivery-notes/item-issuers; not the item verifier where the note's warehouse requires it (separateVerifierAndIssuer)"),
 })
 
+// Both are sent each time (the dialog shows the current ones); a cleared method is null.
+export const setDispatchBody = z.object({
+  dispatchDate: dateOnly.describe("The day the goods were (or will be) sent; within a year of today"),
+  deliveryMethod: z
+    .string()
+    .trim()
+    .max(200)
+    .transform((text) => text || null)
+    .nullable()
+    .describe("How the goods go, in words (e.g. Company lorry, Courier: Domex); empty or null for none"),
+})
+
 export type ListDeliveryNotesQuery = z.infer<typeof listDeliveryNotesQuery>
 export type SetItemVerifierBody = z.infer<typeof setItemVerifierBody>
+export type SetDispatchBody = z.infer<typeof setDispatchBody>

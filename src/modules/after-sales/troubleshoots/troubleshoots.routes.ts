@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import {
   cancelTroubleshootBody,
@@ -76,7 +77,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "TROUBLESHOOTS.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createTroubleshoot(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createTroubleshoot(req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.patch(

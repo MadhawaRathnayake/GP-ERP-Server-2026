@@ -8,15 +8,18 @@ import {
   deliveryNotePage,
   deliveryNoteSummaryList,
   listDeliveryNotesQuery,
+  setDispatchBody,
   setItemIssuerBody,
   setItemVerifierBody,
 } from "./delivery-notes.schema.js"
 import {
+  confirmDelivered,
   getDeliveryNote,
   listDeliveryNotes,
   listDeliveryNotesByIds,
   listItemIssuers,
   listItemVerifiers,
+  setDispatch,
   setItemIssuer,
   setItemVerifier,
 } from "./delivery-notes.service.js"
@@ -106,6 +109,37 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "DELIVERY_NOTES.SET_ISSUER" },
     },
     (req) => setItemIssuer(req.params.id, req.body.userId, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/dispatch",
+    {
+      schema: {
+        params: deliveryNoteIdParams,
+        body: setDispatchBody,
+        response: { 200: deliveryNote },
+        description:
+          "Sets or changes the dispatch date and delivery method. Issued notes only (409 `DELIVERY_NOTE_NOT_ISSUED`); " +
+          "400 when the date isn't within a year of today.",
+      },
+      config: { permission: "DELIVERY_NOTES.SET_DISPATCH" },
+    },
+    (req) => setDispatch(req.params.id, req.body, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/delivered",
+    {
+      schema: {
+        params: deliveryNoteIdParams,
+        response: { 200: deliveryNote },
+        description:
+          "Confirms the note delivered, with when and by whom; no stock moves. Issued notes only (409 `DELIVERY_NOTE_NOT_ISSUED`). " +
+          "Cancelling the invoice afterwards still returns its goods.",
+      },
+      config: { permission: "DELIVERY_NOTES.CONFIRM_DELIVERED" },
+    },
+    (req) => confirmDelivered(req.params.id, actorOf(req)),
   )
 }
 

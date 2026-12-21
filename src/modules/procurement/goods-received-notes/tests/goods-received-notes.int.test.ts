@@ -262,3 +262,66 @@ describe("goods received notes", () => {
     expect(res.json()).toMatchObject({ status: "partiallyCompleted", internalRequisition: { isInternational: true, purchaseOrder: null } })
   })
 })
+
+describe("a delivery saved twice with one Idempotency-Key", () => {
+  let id: number
+  let createKey: string
+
+  const keyed = (url: string, payload: object, key?: string) =>
+    app.inject({
+      method: "POST",
+      url: `/api/v1/goods-received-notes${url}`,
+      headers: key ? { cookie: user.cookie, "idempotency-key": key } : { cookie: user.cookie },
+      payload,
+    })
+  const addDelivery = (key?: string) => keyed(`/${id}/deliveries`, delivery(1, 0), key)
+  const onHandInMain = async () =>
+    (await db.stockLevel.findUnique({ where: { productId_warehouseId: { productId, warehouseId: mainId } }, select: { onHand: true } }))?.onHand ?? 0
+  const movements = () => db.stockMovement.count({ where: { goodsReceivedNoteId: id, productId } })
+
+  beforeAll(async () => {
+    const { irId } = await approvedOrder()
+    createKey = crypto.randomUUID()
+    const res = await keyed("", { internalRequisitionId: irId, ...delivery(1, 0) }, createKey)
+    expect(res.statusCode).toBe(201)
+    id = res.json().id
+  })
+
+  it("records each delivery once: no key as before, one key twice in a row or at once, and another key's delivery too", async () => {
+    const onHand = await onHandInMain()
+
+    expect((await addDelivery()).statusCode).toBe(200)
+
+    const key = crypto.randomUUID()
+    const first = await addDelivery(key)
+    const again = await addDelivery(key)
+    expect([first.statusCode, again.statusCode]).toEqual([200, 200])
+    expect(again.json()).toEqual(first.json())
+
+    const together = crypto.randomUUID()
+    const [a, b] = await Promise.all([addDelivery(together), addDelivery(together)])
+    expect([a.statusCode, b.statusCode]).toEqual([200, 200])
+
+    const other = await addDelivery(crypto.randomUUID())
+    expect(other.json()).toMatchObject({
+      status: "partiallyCompleted",
+      items: [{ productId, orderedQuantity: 8, receivedQuantity: 5, outstandingQuantity: 3 }, { productId: serialProductId, receivedQuantity: 0 }],
+    })
+    expect(other.json().deliveries.map((row: { deliveryNo: number }) => row.deliveryNo)).toEqual([1, 2, 3, 4, 5])
+
+    expect(await db.goodsReceivedNoteDelivery.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+    expect(await movements()).toBe(5)
+    expect(await onHandInMain()).toBe(onHand + 4)
+    expect(await checkStock([productId, serialProductId])).toEqual([])
+  })
+
+  it("doesn't record the first delivery again when the create's retry arrives as a later delivery", async () => {
+    const onHand = await onHandInMain()
+    const retry = await keyed(`/${id}/deliveries`, delivery(1, 0), createKey)
+    expect(retry.statusCode).toBe(200)
+    expect(retry.json().deliveries).toHaveLength(5)
+    expect(retry.json().items[0].receivedQuantity).toBe(5)
+    expect(await movements()).toBe(5)
+    expect(await onHandInMain()).toBe(onHand)
+  })
+})

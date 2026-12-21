@@ -226,3 +226,29 @@ describe("a repair received note's life", () => {
     expect((await call("POST", `/${id}/reopen`, { reason: "Again" })).json().error.code).toBe("REPAIR_RECEIVED_NOTE_STATUS")
   })
 })
+
+describe("a create sent twice with one Idempotency-Key", () => {
+  it("makes one note, one after the other or at the same instant", async () => {
+    const send = async (key: string) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/v1/repair-received-notes",
+        headers: { cookie: user.cookie, "idempotency-key": key },
+        payload: { receivedById: user.id, customerId, items: [{ model: "X" }] },
+      })
+      if (res.statusCode === 201) noteIds.push(res.json().id)
+      return res
+    }
+    const key = crypto.randomUUID()
+    const first = await send(key)
+    const again = await send(key)
+    expect([first.statusCode, again.statusCode]).toEqual([201, 201])
+    expect(again.json()).toEqual(first.json())
+
+    const together = crypto.randomUUID()
+    const [a, b] = await Promise.all([send(together), send(together)])
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201])
+    expect(a.json().id).toBe(b.json().id)
+    expect(await db.repairReceivedNote.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+  })
+})

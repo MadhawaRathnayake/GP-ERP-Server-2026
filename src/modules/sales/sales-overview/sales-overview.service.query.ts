@@ -72,7 +72,7 @@ function where({ search, show, branchId, timezone }: SalesOrderFilter) {
   ]
   if (branchId !== undefined) conditions.push(Prisma.sql`so."branchId" = ${branchId}`)
   if (show === "invoiced") conditions.push(Prisma.sql`inv."status" = 'finalized'`)
-  if (show === "delivery") conditions.push(Prisma.sql`dn."status" IN ('draft', 'issued')`)
+  if (show === "delivery") conditions.push(Prisma.sql`dn."status" IN ('draft', 'issued', 'delivered')`)
   if (search) conditions.push(Prisma.sql`so."id" IN (${matchingOrderIds(search, timezone)})`)
   return Prisma.sql`WHERE ${Prisma.join(conditions, " AND ")}`
 }

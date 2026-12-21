@@ -3,7 +3,7 @@ import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import { cleanupTestUsers, keepUserDropdown, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
-import { autoCancelOldQuotations } from "../quotations.service.expiry.js"
+import { AUTO_CANCEL_REASON, autoCancelOldQuotations } from "../quotations.service.expiry.js"
 
 let app: App
 let user: TestUser // every quotation permission
@@ -173,8 +173,21 @@ describe("quotations", () => {
     expect((await patch(user, id, { status: "invoiceCreated" })).statusCode).toBe(400)
   })
 
+  it("cancels only with a reason, and keeps who, when and why", async () => {
+    const res = await patch(user, id, { status: "cancelled" })
+    expect(res.statusCode).toBe(400)
+    expect((await patch(user, id, { status: "cancelled", cancelReason: "   " })).statusCode).toBe(400)
+    expect((await patch(user, id, { notes: "x", cancelReason: "Not cancelling" })).statusCode).toBe(400)
+    expect(await db.quotation.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "paymentConfirmed", cancelReason: null })
+  })
+
   it("remembers the confirmation a cancelled quotation had", async () => {
-    expect((await patch(user, id, { status: "cancelled" })).json()).toMatchObject({ status: "cancelledAfterPayment", confirmedById: user.id })
+    expect((await patch(user, id, { status: "cancelled", cancelReason: " Customer bought elsewhere " })).json()).toMatchObject({
+      status: "cancelledAfterPayment",
+      confirmedById: user.id,
+      cancelReason: "Customer bought elsewhere",
+      cancelledBy: user.id,
+    })
     expect((await patch(user, id, { status: "cancelled" })).json().status).toBe("cancelledAfterPayment")
     expect((await patch(user, id, { status: "cancelledAfterCredit" })).statusCode).toBe(400)
     expect((await patch(user, id, { status: "paymentConfirmed" })).json().status).toBe("paymentConfirmed")
@@ -293,10 +306,43 @@ describe("automatic cancelling", () => {
     expect(await statusOf(imported)).toBe("autoCancelled")
     expect(await statusOf(confirmed)).toBe("paymentConfirmed")
     expect(await statusOf(editedLately)).toBe("active")
+    expect(await db.quotation.findUniqueOrThrow({ where: { id: stale } })).toMatchObject({
+      cancelReason: AUTO_CANCEL_REASON,
+      cancelledAt: expect.any(Date),
+    })
 
     expect((await patch(seller, stale, { status: "active" })).statusCode).toBe(403)
     expect((await patch(user, stale, { status: "active" })).json().status).toBe("active")
     await autoCancelOldQuotations()
     expect(await statusOf(stale)).toBe("active")
+  })
+})
+
+describe("a create sent twice with one Idempotency-Key", () => {
+  const send = (key: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/v1/quotations",
+      headers: { cookie: seller.cookie, "idempotency-key": key },
+      payload: { salesManagerId: seller.id, customerId, items: [{ productId, quantity: 1 }] },
+    })
+
+  it("makes one quotation, one after the other or at the same instant", async () => {
+    const key = crypto.randomUUID()
+    const first = await send(key)
+    const again = await send(key)
+    expect(first.statusCode).toBe(201)
+    expect(again.statusCode).toBe(201)
+    expect(again.json()).toEqual(first.json())
+
+    const together = crypto.randomUUID()
+    const [a, b] = await Promise.all([send(together), send(together)])
+    expect([a.statusCode, b.statusCode]).toEqual([201, 201])
+    expect(a.json().id).toBe(b.json().id)
+    expect(await db.quotation.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
+  })
+
+  it("refuses a key that isn't a UUID", async () => {
+    expect((await send("not-a-uuid")).statusCode).toBe(400)
   })
 })

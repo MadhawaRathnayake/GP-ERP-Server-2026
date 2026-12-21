@@ -4,6 +4,7 @@ export const USER_DROPDOWNS = {
   SALES_MANAGER: "Sales manager on quotations",
   ITEM_VERIFIER: "Item verifier on delivery notes",
   ITEM_ISSUER: "Item issuer on delivery notes",
+  ITEM_PREPARER: "Item preparer on invoices",
   TECHNICIAN: "Technician on repair received notes",
 } as const satisfies Record<string, string>
 

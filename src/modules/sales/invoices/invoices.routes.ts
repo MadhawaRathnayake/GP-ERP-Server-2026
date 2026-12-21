@@ -1,7 +1,10 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { dropdownUserList } from "#modules/admin/dropdowns/dropdowns.schema.js"
+import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
 import {
+  cancelInvoiceBody,
   createDirectInvoiceBody,
   createInvoiceBody,
   findInvoicesQuery,
@@ -15,19 +18,24 @@ import {
   listInvoicesQuery,
   scanSerialBody,
   scanSerialResult,
+  setItemPreparerBody,
   updateInvoiceBody,
 } from "./invoices.schema.js"
 import { assertMayFindInvoices, FIND_INVOICE_PERMISSIONS, findInvoices } from "./invoices.service.find.js"
 import { releaseSerial, scanSerial } from "./invoices.service.serials.js"
 import {
+  approveCancel,
   cancelInvoice,
+  clearCancelRequest,
   createDirectInvoice,
   createInvoice,
   finalizeInvoice,
   getInvoice,
   listInvoices,
   listInvoicesByIds,
+  listItemPreparers,
   listSalesManagers,
+  setItemPreparer,
   updateInvoice,
 } from "./invoices.service.js"
 
@@ -61,6 +69,16 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "INVOICES.CREATE_DIRECT", cache: ["UserDropdown", "UserDropdownUser", "UserDropdownRole", "User"] },
     },
     () => listSalesManagers(),
+  )
+
+  // For the item preparer dropdown of a draft (Admin → Dropdowns).
+  app.get(
+    "/item-preparers",
+    {
+      schema: { response: { 200: dropdownUserList } },
+      config: { permission: "INVOICES.SET_PREPARER", cache: ["UserDropdown", "UserDropdownUser", "UserDropdownRole", "User"] },
+    },
+    () => listItemPreparers(),
   )
 
   // The invoice an item was sold on, for the screens that take an item back. Its permission is any of several (checked
@@ -107,6 +125,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
           "User",
           "Product",
           "DeliveryNote",
+          "Approval",
         ],
       },
     },
@@ -125,7 +144,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       },
       config: { permission: "INVOICES.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createInvoice(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createInvoice(req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.post(
@@ -134,7 +153,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { body: createDirectInvoiceBody, response: { 201: invoice }, description: "A draft invoice without a quotation." },
       config: { permission: "INVOICES.CREATE_DIRECT" },
     },
-    async (req, reply) => reply.status(201).send(await createDirectInvoice(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createDirectInvoice(req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.patch(
@@ -160,7 +179,8 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description:
           "Gives the invoice number, commits the stock (no longer available; it leaves the warehouse when the delivery note is issued), sells the scanned units, starts each line's " +
           "warranty and, for sales and warranty invoices, makes a draft delivery note. 409 `INSUFFICIENT_STOCK`, " +
-          "409 `SERIALS_MISSING` (a serial-tracked line without all its units scanned).",
+          "409 `SERIALS_MISSING` (a serial-tracked line without all its units scanned), `ITEM_PREPARER_REQUIRED`, " +
+          "`INVOICE_CANCEL_REQUESTED`.",
       },
       config: { permission: "INVOICES.FINALIZE" },
     },
@@ -168,19 +188,77 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   )
 
   app.post(
+    "/:id/item-preparer",
+    {
+      schema: {
+        params: invoiceIdParams,
+        body: setItemPreparerBody,
+        response: { 200: invoice },
+        description: "Sets or changes who prepared the goods. Drafts only (409 `INVOICE_NOT_DRAFT`, `INVOICE_CANCEL_REQUESTED`).",
+      },
+      config: { permission: "INVOICES.SET_PREPARER" },
+    },
+    (req) => setItemPreparer(req.params.id, req.body.userId, actorOf(req)),
+  )
+
+  app.post(
     "/:id/cancel",
+    {
+      schema: {
+        params: invoiceIdParams,
+        body: cancelInvoiceBody,
+        response: { 200: invoice },
+        description:
+          "When invoice cancellations need approval (Admin → Approvals), only asks to: the reason and who asked are kept and " +
+          "nothing else changes (409 `INVOICE_CANCEL_REQUESTED` when already asked). Otherwise cancels at once: gives back " +
+          "the stock and the sold units (finalized only) and the quotation's status before it was invoiced, releases the " +
+          "scanned units, and cancels the delivery note; a finalized one then also needs `INVOICES.CANCEL_FINALIZED` (403).",
+      },
+      config: { permission: "INVOICES.CANCEL" },
+    },
+    (req) => cancelInvoice(req.params.id, req.body.reason, actorOf(req), req.user.permissions),
+  )
+
+  app.post(
+    "/:id/cancel/approve",
     {
       schema: {
         params: invoiceIdParams,
         response: { 200: invoice },
         description:
-          "Gives back the stock and the sold units (finalized only) and the quotation's status before it was invoiced, " +
-          "releases the scanned units, and cancels the delivery note. A finalized one also needs " +
+          "Cancels the invoice as its waiting request asks (409 `NO_CANCEL_REQUEST`). A finalized one also needs " +
           "`INVOICES.CANCEL_FINALIZED` (403).",
+      },
+      config: { permission: "INVOICES.APPROVE_CANCEL" },
+    },
+    (req) => approveCancel(req.params.id, actorOf(req), req.user.permissions),
+  )
+
+  app.post(
+    "/:id/cancel/reject",
+    {
+      schema: {
+        params: invoiceIdParams,
+        body: rejectBody,
+        response: { 200: invoice },
+        description: "Refuses the waiting request, with a reason; the invoice stays as it is. 409 `NO_CANCEL_REQUEST`.",
+      },
+      config: { permission: "INVOICES.REJECT_CANCEL" },
+    },
+    (req) => clearCancelRequest(req.params.id, actorOf(req), { reject: req.body.reason }),
+  )
+
+  app.post(
+    "/:id/cancel/withdraw",
+    {
+      schema: {
+        params: invoiceIdParams,
+        response: { 200: invoice },
+        description: "Takes back the waiting request; only the one who asked (403 `NOT_CANCEL_REQUESTER`). 409 `NO_CANCEL_REQUEST`.",
       },
       config: { permission: "INVOICES.CANCEL" },
     },
-    (req) => cancelInvoice(req.params.id, actorOf(req), req.user.permissions),
+    (req) => clearCancelRequest(req.params.id, actorOf(req), "withdraw"),
   )
 
   app.post(

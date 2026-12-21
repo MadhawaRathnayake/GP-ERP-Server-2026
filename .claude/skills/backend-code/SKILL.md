@@ -89,6 +89,9 @@ src/modules/<area>/<name>/
   Pass `tx` down; inside a transaction never use `db`.
 - Lock before checking what you're about to change (`SELECT … FOR UPDATE`, ordered by id so two requests can't
   deadlock), using the owner's lock function.
+- Every document create takes `Idempotency-Key`: the route passes `readRequestKey(req.headers)` to the service, whose
+  transaction starts with `documentMadeWith(tx, table, requestKey)` (return that id if found, before any number, lock
+  or stock move) and saves `requestKey` on the document (`#http/requestKey.js`).
 - Stock changes only through the stock module's movement functions; document numbers only through
   `nextDocumentNumber`; approvals only through the approvals module.
 - Every table ends with the audit columns; set `createdBy` / `modifiedBy` / `modifiedAt` from the actor, never from the

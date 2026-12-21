@@ -69,3 +69,8 @@ What each status allows: `STATUSES_FOR` in `troubleshoots.rules.ts`. The email: 
 Some permission keys depend on what is changed, so the service checks them (the route passes `req.user.permissions`):
 `REPAIRS.NO_CHARGE`, `REPAIR_INVOICES.CHANGE_PRICES`, `WARRANTY_INVOICES.CHANGE_FEE`,
 `REPAIR_RECEIVED_NOTES.CANCEL_COMPLETED`, `WARRANTY_INVOICES.REVERSE_ISSUE`, `TROUBLESHOOTS.RESEND_EMAIL`.
+
+## Creating a document twice
+
+Every document create here takes the `Idempotency-Key` header: a repeated create with the same key returns the
+first document and takes no second number or stock (`platform/http/requestKey.ts`).

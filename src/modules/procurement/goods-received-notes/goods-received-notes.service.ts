@@ -2,6 +2,7 @@ import type { GoodsReceivedNoteStatus, Prisma } from "#generated/prisma/client.j
 import { db } from "#core/db.js"
 import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
+import { documentMadeWith } from "#http/requestKey.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { registerUnits } from "#modules/warehouse/serial-items/serial-items.service.units.js"
@@ -173,9 +174,11 @@ export async function getOrderReceipt(internalRequisitionId: number) {
 }
 
 /** The order's first delivery: makes its GRN, with one line per order line. */
-export async function createGoodsReceivedNote({ internalRequisitionId, ...delivery }: CreateGoodsReceivedNoteBody, actor: Actor) {
+export async function createGoodsReceivedNote({ internalRequisitionId, ...delivery }: CreateGoodsReceivedNoteBody, actor: Actor, requestKey?: string) {
   const { timezone } = await getSettings()
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "GoodsReceivedNote", requestKey)
+    if (made) return { id: made }
     // Locks the IR, so its order can't be cancelled or given another GRN meanwhile.
     await lockRequisition(tx, internalRequisitionId)
     const order = await loadOrder(internalRequisitionId, tx)
@@ -191,6 +194,7 @@ export async function createGoodsReceivedNote({ internalRequisitionId, ...delive
     const note = await tx.goodsReceivedNote.create({
       data: {
         grnNumber: await nextDocumentNumber(tx, "GR", actor.branchId),
+        requestKey,
         internalRequisitionId,
         supplierId: order.supplier.id,
         status: "partiallyCompleted",
@@ -207,21 +211,23 @@ export async function createGoodsReceivedNote({ internalRequisitionId, ...delive
         createdBy: actor.id,
       })),
     })
-    await recordDelivery(tx, note, order, delivery, timezone, actor)
+    // The first delivery keeps the key too: a retry that arrives as a later delivery (the form saw the GRN) finds it.
+    await recordDelivery(tx, note, order, delivery, timezone, actor, requestKey)
     return note
   })
   return getGoodsReceivedNote(id)
 }
 
 /** A later batch of the order's goods, on its GRN. */
-export async function addDelivery(id: number, delivery: DeliveryBody, actor: Actor) {
+export async function addDelivery(id: number, delivery: DeliveryBody, actor: Actor, requestKey?: string) {
   const { timezone } = await getSettings()
   await db.$transaction(async (tx) => {
+    if (await documentMadeWith(tx, "GoodsReceivedNoteDelivery", requestKey)) return
     const note = await lockGoodsReceivedNote(tx, id)
     const order = await orderOf(tx, note)
     const problem = deliveryProblem(order)
     if (problem) throw new GoodsReceivedNoteSourceError(problem)
-    await recordDelivery(tx, note, order, delivery, timezone, actor)
+    await recordDelivery(tx, note, order, delivery, timezone, actor, requestKey)
   })
   return getGoodsReceivedNote(id)
 }
@@ -357,6 +363,7 @@ async function recordDelivery(
   { warehouseId, receivedDate, supplierInvoiceNumber, remarks, items }: DeliveryBody,
   timezone: string,
   actor: Actor,
+  requestKey: string | undefined,
 ) {
   const received = items.filter((item) => item.quantity > 0)
   for (const item of received) {
@@ -375,6 +382,7 @@ async function recordDelivery(
     data: {
       goodsReceivedNoteId: note.id,
       deliveryNo,
+      requestKey,
       warehouseId,
       receivedDate: receivedDate ?? today(timezone),
       supplierInvoiceNumber,

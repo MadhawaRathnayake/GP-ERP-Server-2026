@@ -1,4 +1,5 @@
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
+import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { dropdownUserList } from "#modules/admin/dropdowns/dropdowns.schema.js"
 import {
@@ -71,7 +72,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       schema: { body: createQuotationBody, response: { 201: quotation } },
       config: { permission: "QUOTATIONS.CREATE" },
     },
-    async (req, reply) => reply.status(201).send(await createQuotation(req.body, actorOf(req))),
+    async (req, reply) => reply.status(201).send(await createQuotation(req.body, actorOf(req), readRequestKey(req.headers))),
   )
 
   app.patch(

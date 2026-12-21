@@ -57,8 +57,9 @@ export async function cancelStock(
   if (invoice.status === "finalized") {
     const needs = quantitiesByProduct(invoice.items)
     const source = { invoiceId, reference: invoice.invoiceNumber, remarks: "Invoice cancelled" }
-    // DeliveryNote_issued_warehouse_check: an issued note always has its warehouse.
-    const issuedFrom = invoice.deliveryNote?.status === "issued" ? invoice.deliveryNote.warehouseId! : null
+    // DeliveryNote_issued_warehouse_check: an issued note always has its warehouse. A delivered one was issued first.
+    const left = invoice.deliveryNote?.status === "issued" || invoice.deliveryNote?.status === "delivered"
+    const issuedFrom = left ? invoice.deliveryNote!.warehouseId! : null
     await lockProducts(tx, needs.map((need) => need.productId))
     if (issuedFrom === null) await release(tx, await stillCommitted(tx, invoiceId, needs), source, actor)
     else await returnIssued(tx, issuedFrom, needs, source, actor)

@@ -21,6 +21,7 @@ import { WarrantyChoiceError, WarrantyInvoiceExistsError, WarrantyInvoiceStatusE
 import { buildLines, currentLines, feePricing } from "./warranty-invoices.service.lines.js"
 import { ALLOWED_FROM, canFinalize, changesFee, LIVE_STATUSES, OPEN_STATUSES, warrantyEnd, type warrantyInvoiceTotals } from "./warranty-invoices.rules.js"
 import type { CreateWarrantyInvoiceBody, ListWarrantyInvoicesQuery, UpdateWarrantyInvoiceBody } from "./warranty-invoices.schema.js"
+import { documentMadeWith } from "#http/requestKey.js"
 
 // Warranty invoices (docs/plans/after-sales.md step 9, D5, D6, D24, D26): every warranty claim is issued on one, even a
 // free one. An `Invoice` of type warranty with `warrantyClaimId`, made from an emailed Troubleshoot: its lines are the
@@ -172,9 +173,12 @@ export async function createWarrantyInvoice(
   { troubleshootId, customerId, fee, addVat, lines, dueDate, faultyUnitReceived, letterReceived, ...data }: CreateWarrantyInvoiceBody,
   actor: Actor,
   granted: readonly PermissionKey[],
+  requestKey?: string,
 ) {
   const settings = await getSettings()
   const { id } = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "Invoice", requestKey)
+    if (made) return { id: made }
     const claim = await lockClaim(tx, troubleshootId)
     if (!allows("createInvoice", claim.status)) throw new TroubleshootStatusError(claim.troubleshootNumber, claim.status, "invoiced")
     assertFeeAllowed(changesFee(fee, claim.fee, addVat, true), granted)
@@ -190,6 +194,7 @@ export async function createWarrantyInvoice(
       data: {
         ...data,
         draftNumber: await nextDocumentNumber(tx, "IN", actor.branchId, { draft: true }),
+        requestKey,
         type: "warranty",
         warrantyClaimId: troubleshootId,
         customerId: billed,

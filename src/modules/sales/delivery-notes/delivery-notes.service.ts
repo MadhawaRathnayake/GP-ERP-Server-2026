@@ -15,17 +15,20 @@ import { pickedWarehouse } from "#modules/warehouse/warehouses/warehouses.servic
 import { issueWarrantyClaim, lockClaimOfInvoice } from "#modules/after-sales/warranty-invoices/warranty-invoices.service.js"
 import {
   DeliveryNoteNotDraftError,
+  DeliveryNoteNotIssuedError,
   DeliveryNoteWarehouseRequiredError,
   ItemVerifierRequiredError,
   SameVerifierAndIssuerError,
 } from "./delivery-notes.errors.js"
-import type { ListDeliveryNotesQuery, SetItemVerifierBody } from "./delivery-notes.schema.js"
+import type { ListDeliveryNotesQuery, SetDispatchBody, SetItemVerifierBody } from "./delivery-notes.schema.js"
 
 // A note is made as a draft when a sales or warranty invoice is finalized, and cancelled with it (invoices.service.ts).
 // Here: a draft gets its item verifier and the warehouse the goods leave from (both can be changed while it's a draft),
 // then its item issuer, a different user, which issues it. The users come from their dropdowns (Admin → Dropdowns).
 // Issuing takes the invoice's goods (sold and committed when it was finalized) out of that warehouse; a warranty claim's
-// invoice's note also issues its claim (modules/after-sales/warranty-invoices).
+// invoice's note also issues its claim (modules/after-sales/warranty-invoices). An issued note then gets its dispatch
+// date and delivery method (changeable until delivered) and is confirmed delivered, as in the old system; neither moves
+// stock.
 
 const person = { select: { id: true, name: true } } as const
 
@@ -43,6 +46,7 @@ const summaryInclude = {
   },
   itemVerifier: person,
   itemIssuer: person,
+  deliveredBy: person,
 } satisfies Prisma.DeliveryNoteInclude
 
 const detailInclude = {
@@ -204,6 +208,39 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
     if (claimId !== null) await issueWarrantyClaim(tx, claimId, note.invoiceId, deliveryNoteNumber, actor)
   })
   return getDeliveryNote(id)
+}
+
+// A typed day far from today is a mistake (a wrong year); the old system took any.
+const DISPATCH_RANGE_DAYS = 366
+
+/** Sets or changes the dispatch date and delivery method of an issued note. */
+export async function setDispatch(id: number, { dispatchDate, deliveryMethod }: SetDispatchBody, actor: Actor) {
+  const days = Math.abs(dispatchDate.getTime() - Date.now()) / 86_400_000
+  if (days > DISPATCH_RANGE_DAYS) throw new BadRequestError("The dispatch date must be within a year of today")
+  // The condition is in the update, so it can't race with confirming delivered or cancelling.
+  const { count } = await db.deliveryNote.updateMany({
+    where: { id, status: "issued" },
+    data: { dispatchDate, deliveryMethod, modifiedBy: actor.id, modifiedAt: new Date() },
+  })
+  if (count === 0) await refuseNotIssued(id)
+  return getDeliveryNote(id)
+}
+
+/** Confirms an issued note delivered. No stock moves: the goods left when it was issued. */
+export async function confirmDelivered(id: number, actor: Actor) {
+  const now = new Date()
+  const { count } = await db.deliveryNote.updateMany({
+    where: { id, status: "issued" },
+    data: { status: "delivered", deliveredAt: now, deliveredById: actor.id, modifiedBy: actor.id, modifiedAt: now },
+  })
+  if (count === 0) await refuseNotIssued(id)
+  return getDeliveryNote(id)
+}
+
+async function refuseNotIssued(id: number): Promise<never> {
+  const note = await db.deliveryNote.findUnique({ where: { id }, select: { status: true } })
+  if (!note) throw new NotFoundError("Delivery note", String(id))
+  throw new DeliveryNoteNotIssuedError(id, note.status)
 }
 
 type Warehouse = Awaited<ReturnType<typeof pickedWarehouse>>
