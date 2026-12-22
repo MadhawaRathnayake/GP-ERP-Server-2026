@@ -174,6 +174,7 @@ describe("app wiring", () => {
     ["GET", "/api/v1/item-report/excel?from=2026-12-01&to=2026-12-31", "ITEM_REPORT.VIEW"],
     ["GET", "/api/v1/quotation-report?from=2026-12-01&to=2026-12-31", "QUOTATION_REPORT.VIEW"],
     ["GET", "/api/v1/quotation-report/excel?from=2026-12-01&to=2026-12-31", "QUOTATION_REPORT.VIEW"],
+    ["GET", "/api/v1/sales-summary?month=2026-12", "SALES_SUMMARY.VIEW"],
     ["GET", "/api/v1/internal-requisitions", "INTERNAL_REQUISITIONS.VIEW"],
     ["GET", "/api/v1/internal-requisitions/by-ids?ids=1", "INTERNAL_REQUISITIONS.VIEW"],
     ["GET", `/api/v1/internal-requisitions/${anInternalRequisitionId}`, "INTERNAL_REQUISITIONS.VIEW"],

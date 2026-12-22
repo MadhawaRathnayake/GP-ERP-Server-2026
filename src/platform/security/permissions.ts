@@ -211,7 +211,7 @@ export const PERMISSIONS = {
   INVOICE_REPORT: { VIEW: "Open the invoice report and export it to PDF and Excel" },
   ITEM_REPORT: { VIEW: "Open the item report (invoice lines with cost) and export it to PDF and Excel" },
   QUOTATION_REPORT: { VIEW: "Open the quotation report and export it to PDF and Excel" },
-  SALES_SUMMARY: { VIEW: "Open the sales summary and export it to PDF and Excel" },
+  SALES_SUMMARY: { VIEW: "Open the sales summary and export it to PDF" },
 } as const satisfies Record<string, Record<string, string>>
 
 export type ScreenCode = keyof typeof PERMISSIONS
