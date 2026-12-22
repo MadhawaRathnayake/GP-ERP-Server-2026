@@ -34,4 +34,18 @@ describe("invoice report", () => {
   it("refuses a period over a year", async () => {
     await expect(invoiceReport({ from: "2025-01-01", to: "2026-12-31" })).rejects.toThrow("one year or less")
   })
+
+  it("only amounts in the range when asked", async () => {
+    const report = await invoiceReport({ from: "2026-12-01", to: "2026-12-31", minAmount: "1000", maxAmount: "50000" })
+    expect(report.rows.every((row) => row.grandTotal.gte(1000) && row.grandTotal.lte(50000))).toBe(true)
+  })
+
+  it("only the status asked, and every status for all", async () => {
+    const drafts = await invoiceReport({ from: "2026-12-01", to: "2026-12-31", status: "draft" })
+    expect(drafts.rows.every((row) => row.status === "draft")).toBe(true)
+    expect(drafts.cancelled).toBeNull()
+    const finalized = await invoiceReport({ from: "2026-12-01", to: "2026-12-31" })
+    const all = await invoiceReport({ from: "2026-12-01", to: "2026-12-31", status: "all" })
+    expect(all.totals.invoices).toBeGreaterThanOrEqual(finalized.totals.invoices + drafts.totals.invoices)
+  })
 })

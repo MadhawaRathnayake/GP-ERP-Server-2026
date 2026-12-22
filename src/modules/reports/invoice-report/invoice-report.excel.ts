@@ -1,16 +1,22 @@
-import ExcelJS from "exceljs"
+// exceljs is loaded on the first export, not at startup: it is slow to import and the server must start fast.
+import type ExcelJS from "exceljs"
 import type { Prisma } from "#generated/prisma/client.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
 import type { InvoiceReportQuery } from "./invoice-report.schema.js"
 import { invoiceReport, invoiceReportDetails } from "./invoice-report.service.js"
 
-// The invoice report's Excel: every detail of each invoice (the screen and its PDF show only a few columns), and a
-// second sheet with their lines. Amounts are the stored numbers with a money format; the totals row is the database's
-// sums, the same as on the screen.
-
 const moneyFormat = "#,##0.00"
 
 const paymentMethods: Record<string, string> = { cash: "Cash", credit: "Credit", cheque: "Cheque", bankTransfer: "Bank Transfer" }
+
+const statusWords: Record<string, string> = {
+  draft: "Draft",
+  paymentConfirmed: "Payment confirmed",
+  creditConfirmed: "Credit confirmed",
+  finalized: "Finalized",
+  cancelled: "Cancelled",
+  cancelledAfterFinalized: "Cancelled after finalized",
+}
 
 const discountTypes: Record<string, string> = { none: "", percentage: "%", fixed: "Fixed" }
 
@@ -21,7 +27,7 @@ const invoiceColumns: Column[] = [
   { header: "Type", key: "type", width: 10 },
   { header: "Invoice date", key: "finalizedAt", width: 20 },
   { header: "Due date", key: "dueDate", width: 12 },
-  { header: "Status", key: "status", width: 11 },
+  { header: "Status", key: "status", width: 24 },
   { header: "Quotation No.", key: "quotation", width: 18 },
   { header: "Customer code", key: "customerCode", width: 14 },
   { header: "Customer", key: "customerName", width: 32 },
@@ -67,14 +73,14 @@ const lineColumns: Column[] = [
   { header: "Warranty (months)", key: "warrantyMonths", width: 10 },
 ]
 
-/** The workbook, as the bytes of an .xlsx file. */
 export async function invoiceReportExcel(query: InvoiceReportQuery) {
   const [invoices, report, { timezone }] = await Promise.all([invoiceReportDetails(query), invoiceReport(query), getSettings()])
   const dateTime = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, dateStyle: "short", timeStyle: "short", hourCycle: "h23" })
   const at = (date: Date | null) => (date ? dateTime.format(date) : "")
   const amount = (value: Prisma.Decimal | null) => value?.toNumber() ?? null
 
-  const book = new ExcelJS.Workbook()
+  const { Workbook } = (await import("exceljs")).default
+  const book = new Workbook()
   const invoiceSheet = sheet(book, "Invoices", invoiceColumns)
   for (const invoice of invoices) {
     invoiceSheet.addRow({
@@ -82,7 +88,7 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
       type: invoiceTypes[invoice.type],
       finalizedAt: at(invoice.finalizedAt),
       dueDate: invoice.dueDate.toISOString().slice(0, 10),
-      status: invoice.status,
+      status: statusWords[invoice.status] ?? invoice.status,
       quotation: invoice.quotation?.quotationNumber ?? "",
       customerCode: invoice.customer.code,
       customerName: invoice.customer.name,
@@ -143,7 +149,6 @@ export async function invoiceReportExcel(query: InvoiceReportQuery) {
   return Buffer.from(await book.xlsx.writeBuffer())
 }
 
-// A sheet with a bold, frozen header row and the money columns formatted.
 function sheet(book: ExcelJS.Workbook, name: string, columns: Column[]) {
   const result = book.addWorksheet(name, { views: [{ state: "frozen", ySplit: 1 }] })
   result.columns = columns.map(({ money, ...column }) => (money ? { ...column, style: { numFmt: moneyFormat } } : column))

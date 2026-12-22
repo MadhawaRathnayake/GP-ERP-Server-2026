@@ -1,25 +1,23 @@
 import { db } from "#core/db.js"
 import { Prisma } from "#generated/prisma/client.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
-import { checkPeriod, checkRowCount } from "./invoice-report.rules.js"
+import { checkAmountRange, checkPeriod, checkRowCount, statusIn } from "./invoice-report.rules.js"
 import type { InvoiceReportQuery } from "./invoice-report.schema.js"
 
-// The invoice report: invoices of every kind (sales, service, warranty) finalized in a period (by their finalized date, the date printed on them), read
-// straight from the database on every request. Rows and totals are the invoices still finalized; those finalized in the
-// period and cancelled since are counted apart. Amounts are the stored ones, summed by the database.
-
-/** The screen's report: a few columns per invoice and the totals. */
 export async function invoiceReport(query: InvoiceReportQuery) {
   const where = await finalizedIn(query)
+  const finalizedView = (query.status ?? "finalized") === "finalized"
   const [rows, sums, cancelled] = await Promise.all([
     db.invoice.findMany({
       where,
-      orderBy: [{ finalizedAt: "asc" }, { id: "asc" }],
+      orderBy: [{ finalizedAt: "desc" }, { id: "desc" }],
       select: {
         id: true,
         invoiceNumber: true,
         type: true,
+        status: true,
         finalizedAt: true,
+        createdAt: true,
         paymentMethod: true,
         grandTotal: true,
         branchId: true,
@@ -29,14 +27,16 @@ export async function invoiceReport(query: InvoiceReportQuery) {
       },
     }),
     db.invoice.aggregate({ where, _count: true, _sum: { subtotal: true, discountTotal: true, taxTotal: true, grandTotal: true } }),
-    db.invoice.aggregate({ where: { ...where, status: "cancelledAfterFinalized" }, _count: true, _sum: { grandTotal: true } }),
+    finalizedView
+      ? db.invoice.aggregate({ where: { ...where, status: "cancelledAfterFinalized" }, _count: true, _sum: { grandTotal: true } })
+      : null,
   ])
   return {
-    rows: rows.map(({ customer, salesManager, branch, invoiceNumber, finalizedAt, ...row }) => ({
+    rows: latestFirst(rows).map(({ customer, salesManager, branch, invoiceNumber, finalizedAt, createdAt, ...row }) => ({
       ...row,
-      // Always set on a finalized invoice; the fallbacks only satisfy the types.
+      // A draft has no number yet.
       invoiceNumber: invoiceNumber ?? "",
-      finalizedAt: finalizedAt ?? new Date(0),
+      date: finalizedAt ?? createdAt,
       customerName: customer.name,
       salesManagerName: salesManager.name,
       branchName: branch.name,
@@ -48,17 +48,15 @@ export async function invoiceReport(query: InvoiceReportQuery) {
       vat: sums._sum.taxTotal ?? zero(),
       total: sums._sum.grandTotal ?? zero(),
     },
-    cancelled: { invoices: cancelled._count, total: cancelled._sum.grandTotal ?? zero() },
+    cancelled: cancelled && { invoices: cancelled._count, total: cancelled._sum.grandTotal ?? zero() },
   }
 }
 
-/** Every detail of the same invoices, with their lines, for the Excel. */
 export async function invoiceReportDetails(query: InvoiceReportQuery) {
   const where = await finalizedIn(query)
   const party = { select: { name: true } } as const
-  return db.invoice.findMany({
+  const invoices = await db.invoice.findMany({
     where,
-    // Excel files always list the latest first.
     orderBy: [{ finalizedAt: "desc" }, { id: "desc" }],
     include: {
       customer: { select: { code: true, name: true, phones: true, email: true, contactPerson: true, vatNumber: true } },
@@ -75,11 +73,13 @@ export async function invoiceReportDetails(query: InvoiceReportQuery) {
       },
     },
   })
+  return latestFirst(invoices)
 }
 
-// The filter both use, after checking the period and the number of invoices (the report's limits).
-async function finalizedIn({ from, to, branch, type }: InvoiceReportQuery) {
+async function finalizedIn(query: InvoiceReportQuery) {
+  const { from, to, branch, type, customer, salesManager, paymentMethod, minAmount, maxAmount } = query
   checkPeriod(from, to)
+  checkAmountRange(minAmount, maxAmount)
   const { timezone } = await getSettings()
   // The two days' midnights in the company's timezone, worked out by the database like the other date filters.
   const [period] = await db.$queryRaw<{ start: Date; end: Date }[]>`
@@ -87,14 +87,25 @@ async function finalizedIn({ from, to, branch, type }: InvoiceReportQuery) {
            ((${to}::date + 1)::timestamp AT TIME ZONE ${timezone}) AS "end"`
   if (!period) throw new Error("The period could not be worked out")
   const where = {
-    status: "finalized",
+    ...statusIn(query.status, period.start, period.end),
     isDeleted: false,
-    finalizedAt: { gte: period.start, lt: period.end },
     ...(branch === undefined ? {} : { branchId: branch }),
     ...(type === undefined ? {} : { type }),
+    ...(customer === undefined ? {} : { customerId: customer }),
+    ...(salesManager === undefined ? {} : { salesManagerId: salesManager }),
+    ...(paymentMethod === undefined ? {} : { paymentMethod }),
+    ...(minAmount === undefined && maxAmount === undefined
+      ? {}
+      : { grandTotal: { ...(minAmount === undefined ? {} : { gte: minAmount }), ...(maxAmount === undefined ? {} : { lte: maxAmount }) } }),
   } satisfies Prisma.InvoiceWhereInput
   checkRowCount(await db.invoice.count({ where }))
   return where
+}
+
+// Every report lists the latest first, by the date the row shows (statusIn mixes finalizedAt and createdAt), then id.
+function latestFirst<T extends { id: number; finalizedAt: Date | null; createdAt: Date }>(invoices: T[]) {
+  const time = (invoice: T) => (invoice.finalizedAt ?? invoice.createdAt).getTime()
+  return invoices.sort((a, b) => time(b) - time(a) || b.id - a.id)
 }
 
 function zero() {

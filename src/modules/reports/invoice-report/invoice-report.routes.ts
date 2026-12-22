@@ -3,7 +3,6 @@ import { invoiceReportExcel } from "./invoice-report.excel.js"
 import { invoiceReport, invoiceReportQuery } from "./invoice-report.schema.js"
 import { invoiceReport as runInvoiceReport } from "./invoice-report.service.js"
 
-// The invoice report: read live from the database on every request, never cached.
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",

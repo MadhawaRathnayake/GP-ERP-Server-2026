@@ -209,7 +209,9 @@ export const PERMISSIONS = {
   // Reports, Summaries and AI reports in the sidebar show with REPORTS.VIEW; each report under them needs its own VIEW.
   REPORTS: { VIEW: "See the Reports, Summaries and AI reports sections in the sidebar (each report needs its own permission)" },
   INVOICE_REPORT: { VIEW: "Open the invoice report and export it to PDF and Excel" },
+  ITEM_REPORT: { VIEW: "Open the item report (invoice lines with cost) and export it to PDF and Excel" },
   QUOTATION_REPORT: { VIEW: "Open the quotation report and export it to PDF and Excel" },
+  SALES_SUMMARY: { VIEW: "Open the sales summary and export it to PDF and Excel" },
 } as const satisfies Record<string, Record<string, string>>
 
 export type ScreenCode = keyof typeof PERMISSIONS
