@@ -15,7 +15,8 @@ const statusLabels: Record<string, string> = {
   creditConfirmed: "Credit confirmed",
   paymentConfirmed: "Payment confirmed",
   invoiceCreated: "Invoice created",
-  autoCancelled: "Automatically cancelled",
+  expired: "Expired",
+  cancelledAfterFinalized: "Cancelled after invoiced",
 }
 
 const discountTypes: Record<string, string> = { none: "", percentage: "%", fixed: "Fixed" }

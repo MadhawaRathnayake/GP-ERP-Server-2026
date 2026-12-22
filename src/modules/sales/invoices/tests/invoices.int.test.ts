@@ -4,6 +4,7 @@ import { db } from "#core/db.js"
 import { checkStock } from "#modules/warehouse/stock/stock.service.js"
 import {
   cleanupTestUsers,
+  keepApprovalRule,
   keepUserDropdown,
   mainBranchId,
   mainWarehouseId,
@@ -31,6 +32,7 @@ let restoreVerifiers: () => Promise<void>
 let restoreIssuers: () => Promise<void>
 let restorePreparers: () => Promise<void>
 let savedRule: Awaited<ReturnType<typeof db.approvalRule.findUnique>>
+let restoreAdjustmentRule: () => Promise<void>
 const stamp = Date.now()
 
 beforeAll(async () => {
@@ -46,7 +48,9 @@ beforeAll(async () => {
     "INVOICES.SET_PREPARER",
     "INVOICES.APPROVE_CANCEL",
     "INVOICES.REJECT_CANCEL",
+    "INVOICES.CREATE_DELIVERY_NOTE",
     "DELIVERY_NOTES.SET_VERIFIER",
+    "DELIVERY_NOTES.CANCEL",
     "DELIVERY_NOTES.SET_ISSUER",
     "DELIVERY_NOTES.CONFIRM_DELIVERED",
     "PRODUCTS.ADJUST_STOCK",
@@ -62,6 +66,7 @@ beforeAll(async () => {
   // Cancelling at once, until the tests of approval turn it on.
   savedRule = await db.approvalRule.findUnique({ where: { id: "INVOICE_CANCELLATIONS" } })
   await cancelNeedsApproval(false)
+  restoreAdjustmentRule = await keepApprovalRule("STOCK_ADJUSTMENTS", false)
   // Test rows' names and codes start with TEST-, so afterAll can remove them.
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
   productId = (
@@ -118,6 +123,7 @@ afterAll(async () => {
   await db.serialItemMovement.deleteMany({ where: units })
   await db.serialItem.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
   await db.deliveryNote.deleteMany({ where: { invoice: { customerId } } })
+  await db.stockAdjustment.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
   // Before the invoices: a finalized or cancelled invoice's stock movements point to it.
   await db.stockMovement.deleteMany({ where: { OR: [{ invoice: { customerId } }, { product: { sku: { startsWith: `TEST-${stamp}` } } }] } })
   await db.stockLevel.deleteMany({ where: { product: { sku: { startsWith: `TEST-${stamp}` } } } })
@@ -134,6 +140,7 @@ afterAll(async () => {
   await restorePreparers()
   // No row meant "required", so the row is kept as required rather than removed.
   await cancelNeedsApproval(savedRule?.isRequired ?? true)
+  await restoreAdjustmentRule()
   await cleanupTestUsers()
   await app.close()
 })
@@ -152,8 +159,37 @@ const stock = async () => ({
   ...(await db.product.findUniqueOrThrow({ where: { id: productId }, select: { stockAvailable: true, stockCommitted: true } })),
   inMain: (await db.stockLevel.findUnique({ where: { productId_warehouseId: { productId, warehouseId: mainId } } }))?.onHand ?? 0,
 })
+const liveNote = (invoiceId: number) => db.deliveryNote.findFirstOrThrow({ where: { invoiceId, status: { not: "cancelled" } } })
+const cancelNote = async (invoiceId: number) => {
+  const note = await liveNote(invoiceId)
+  return app.inject({ method: "POST", url: `/api/v1/delivery-notes/${note.id}/cancel`, headers: { cookie: user.cookie }, payload: { reason: "Test: wrong note" } })
+}
+// A quotation can be invoiced once: a cancelled invoice leaves it invoiceCreated, so each test that needs a new one makes one.
+let quotations = 0
+const confirmedQuotation = async () => {
+  quotations += 1
+  const quotation = await db.quotation.create({
+    data: {
+      quotationNumber: `TEST-QT-${stamp}-Q${quotations}`,
+      salesOrderId: (await db.salesOrder.create({ data: { orderNumber: `TEST-SO-${stamp}-Q${quotations}`, branchId } })).id,
+      customerId,
+      salesManagerId: user.id,
+      quotationDate: new Date(),
+      status: "paymentConfirmed",
+      grandTotal: 2000,
+      branchId,
+    },
+  })
+  return quotation.id
+}
+const finalizedInvoice = async () => {
+  const draft = await post(user, "", { quotationId: await confirmedQuotation(), paymentMethod: "cash", dueDate: "2026-12-01", items: [line(2)] })
+  const invoiceId = draft.json().id as number
+  expect((await finalize(invoiceId)).statusCode).toBe(200)
+  return invoiceId
+}
 const issueNote = async (invoiceId: number) => {
-  const note = await db.deliveryNote.findFirstOrThrow({ where: { invoiceId } })
+  const note = await liveNote(invoiceId)
   const set = (action: "verifier" | "issuer", payload: object) =>
     app.inject({ method: "POST", url: `/api/v1/delivery-notes/${note.id}/${action}`, headers: { cookie: user.cookie }, payload })
   // The goods are in Main, so verifying from Replacement is refused.
@@ -217,6 +253,36 @@ describe("invoices", () => {
     expect(edit.json().error.code).toBe("INVOICE_NOT_DRAFT")
   })
 
+  it("refuses to cancel a finalized invoice while its delivery note isn't cancelled", async () => {
+    const res = await post(user, `/${id}/cancel`, { reason: "Test" })
+    expect(res.statusCode).toBe(409)
+    const { deliveryNoteNumber } = await liveNote(id)
+    expect(res.json().error).toMatchObject({
+      code: "DELIVERY_NOTE_NOT_CANCELLED",
+      message: `Delivery note ${deliveryNoteNumber} has already been created. Cancel it before cancelling this invoice.`,
+    })
+    expect((await db.invoice.findUniqueOrThrow({ where: { id } })).status).toBe("finalized")
+  })
+
+  it("cancels a draft delivery note: nothing moves, the stock stays committed and the invoice stays finalized", async () => {
+    const res = await cancelNote(id)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ status: "cancelled", cancelReason: "Test: wrong note", canceller: { id: user.id } })
+    expect(await stock()).toEqual({ stockAvailable: 3, stockCommitted: 2, inMain: 5 })
+    expect(await checkStock([productId])).toEqual([])
+    expect((await db.invoice.findUniqueOrThrow({ where: { id } })).status).toBe("finalized")
+  })
+
+  it("makes a new delivery note for the invoice, only while it has none that is live", async () => {
+    const res = await post(user, `/${id}/delivery-note`)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ status: "finalized", deliveryNote: { status: "draft" } })
+    expect(await db.deliveryNote.count({ where: { invoiceId: id } })).toBe(2)
+    expect((await post(user, `/${id}/delivery-note`)).json().error.code).toBe("DELIVERY_NOTE_EXISTS")
+    expect(await stock()).toEqual({ stockAvailable: 3, stockCommitted: 2, inMain: 5 })
+    expect((await cancelNote(id)).statusCode).toBe(200)
+  })
+
   it("cancelling a finalized invoice needs INVOICES.CANCEL_FINALIZED too", async () => {
     const drafter = await signIn(app, ["INVOICES.VIEW", "INVOICES.CANCEL"])
     const res = await post(drafter, `/${id}/cancel`, { reason: "Test" })
@@ -225,52 +291,41 @@ describe("invoices", () => {
     expect((await db.invoice.findUniqueOrThrow({ where: { id } })).status).toBe("finalized")
   })
 
-  it("cancels before the delivery note is issued: releases the stock and gives back the quotation's status", async () => {
+  it("cancels once the delivery note is cancelled: releases the stock and leaves the quotation invoiceCreated", async () => {
     const res = await post(user, `/${id}/cancel`, { reason: "Test" })
     expect(res.statusCode).toBe(200)
     expect(res.json().status).toBe("cancelledAfterFinalized")
-    expect(res.json().deliveryNote.status).toBe("cancelled")
     expect(await stock()).toEqual({ stockAvailable: 5, stockCommitted: 0, inMain: 5 })
     expect(await checkStock([productId])).toEqual([])
-    expect((await db.quotation.findUniqueOrThrow({ where: { id: quotationId } })).status).toBe("paymentConfirmed")
+    expect((await db.quotation.findUniqueOrThrow({ where: { id: quotationId } })).status).toBe("invoiceCreated")
+    expect((await post(user, "", { quotationId, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(1)] })).json().error.code).toBe("INVOICE_EXISTS")
   })
 
-  it("issuing the delivery note takes the goods out of Main; cancelling then returns them there", async () => {
-    const draft = await post(user, "", { quotationId, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(2)] })
-    const invoiceId = draft.json().id
-    expect((await finalize(invoiceId)).statusCode).toBe(200)
-
+  it("never cancels an issued delivery note, so its invoice can't be cancelled either", async () => {
+    const invoiceId = await finalizedInvoice()
     const issued = await issueNote(invoiceId)
-    expect(issued.statusCode).toBe(200)
-    expect(issued.json().status).toBe("issued")
-    expect((await db.deliveryNote.findFirstOrThrow({ where: { invoiceId } })).warehouseId).toBe(mainId)
+    expect(issued.json()).toMatchObject({ status: "issued", warehouseId: mainId })
     expect(await stock()).toEqual({ stockAvailable: 3, stockCommitted: 0, inMain: 3 })
-    expect(await checkStock([productId])).toEqual([])
 
-    expect((await post(user, `/${invoiceId}/cancel`, { reason: "Test" })).statusCode).toBe(200)
-    expect(await stock()).toEqual({ stockAvailable: 5, stockCommitted: 0, inMain: 5 })
+    expect((await cancelNote(invoiceId)).json().error.code).toBe("DELIVERY_NOTE_MOVED_GOODS")
+    expect((await post(user, `/${invoiceId}/cancel`, { reason: "Test" })).json().error.code).toBe("DELIVERY_NOTE_NOT_CANCELLED")
+    expect(await stock()).toEqual({ stockAvailable: 3, stockCommitted: 0, inMain: 3 })
     expect(await checkStock([productId])).toEqual([])
     const kinds = await db.stockMovement.findMany({ where: { invoiceId }, orderBy: { id: "asc" }, select: { kind: true, warehouseId: true } })
     expect(kinds).toEqual([
       { kind: "committed", warehouseId: null },
       { kind: "issued", warehouseId: mainId },
-      { kind: "returned", warehouseId: mainId },
     ])
   })
 
-  it("cancelling after the delivery note is confirmed delivered also returns the goods to Main", async () => {
-    const draft = await post(user, "", { quotationId, paymentMethod: "cash", dueDate: "2026-12-01", items: [line(2)] })
-    const invoiceId = draft.json().id
-    expect((await finalize(invoiceId)).statusCode).toBe(200)
+  it("never cancels a delivered note either", async () => {
+    const invoiceId = await finalizedInvoice()
     const noteId = (await issueNote(invoiceId)).json().id
     const delivered = await app.inject({ method: "POST", url: `/api/v1/delivery-notes/${noteId}/delivered`, headers: { cookie: user.cookie } })
     expect(delivered.json().status).toBe("delivered")
-    expect(await stock()).toEqual({ stockAvailable: 3, stockCommitted: 0, inMain: 3 }) // confirming moves no stock
-
-    expect((await post(user, `/${invoiceId}/cancel`, { reason: "Test: delivered, then cancelled" })).statusCode).toBe(200)
-    expect(await stock()).toEqual({ stockAvailable: 5, stockCommitted: 0, inMain: 5 })
+    expect((await cancelNote(invoiceId)).json().error.code).toBe("DELIVERY_NOTE_MOVED_GOODS")
+    expect(await stock()).toEqual({ stockAvailable: 1, stockCommitted: 0, inMain: 1 })
     expect(await checkStock([productId])).toEqual([])
-    expect((await db.deliveryNote.findUniqueOrThrow({ where: { id: noteId } })).status).toBe("cancelled")
   })
 })
 
@@ -295,11 +350,22 @@ describe("item preparer and cancelling with approval", () => {
     expect(res.statusCode).toBe(201)
     return res.json().id as number
   }
+  const finalizedWithoutNote = async () => {
+    const invoiceId = await draft()
+    expect((await finalize(invoiceId)).statusCode).toBe(200)
+    expect((await cancelNote(invoiceId)).statusCode).toBe(200)
+    return invoiceId
+  }
   const decisions = (invoiceId: number) =>
     db.approval.findMany({ where: { screen: "INVOICE_CANCELLATIONS", documentId: invoiceId }, orderBy: { id: "asc" }, select: { decision: true, isAutomatic: true, reason: true } })
 
   beforeAll(async () => {
     requester = await signIn(app, ["INVOICES.VIEW", "INVOICES.CANCEL"])
+    // Most tests here finalize a sale and cancel its delivery note, which keeps the stock committed: they need more stock.
+    await db.$transaction([
+      db.stockLevel.update({ where: { productId_warehouseId: { productId, warehouseId: mainId } }, data: { onHand: { increment: 20 } } }),
+      db.product.update({ where: { id: productId }, data: { stockAvailable: { increment: 20 } } }),
+    ])
   })
 
   afterAll(() => cancelNeedsApproval(false))
@@ -322,35 +388,68 @@ describe("item preparer and cancelling with approval", () => {
     expect(list.json().map((u: { id: string }) => u.id)).toEqual(expect.arrayContaining([user.id, viewer.id]))
   })
 
+  it("is prepared once the preparer is named; changing its lines takes it back to draft", async () => {
+    const invoiceId = await draft()
+    expect((await post(user, `/${invoiceId}/item-preparer`, { userId: viewer.id })).json().status).toBe("prepared")
+    const same = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${invoiceId}`, headers: { cookie: user.cookie }, payload: { items: [line(1)] } })
+    expect(same.json()).toMatchObject({ status: "prepared" })
+    const edit = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${invoiceId}`, headers: { cookie: user.cookie }, payload: { items: [line(2)] } })
+    expect(edit.json()).toMatchObject({ status: "draft" })
+    expect((await post(user, `/${invoiceId}/item-preparer`, { userId: viewer.id })).json().status).toBe("prepared")
+  })
+
+  it("makes a new delivery note only for a finalized sale with no cancel request, not imported", async () => {
+    await cancelNeedsApproval(true)
+    const notFinalized = await draft()
+    expect((await post(user, `/${notFinalized}/delivery-note`)).json().error.code).toBe("INVOICE_NOT_FINALIZED")
+    const imported = await finalizedWithoutNote()
+    await db.invoice.update({ where: { id: imported }, data: { isImported: true } })
+    expect((await post(user, `/${imported}/delivery-note`)).json().error.code).toBe("INVOICE_IMPORTED")
+    const requested = await finalizedWithoutNote()
+    await post(requester, `/${requested}/cancel`, { reason: "Duplicate" })
+    expect((await post(user, `/${requested}/delivery-note`)).json().error.code).toBe("INVOICE_CANCEL_REQUESTED")
+  })
+
+  it("cancels a prepared invoice at once, even with approval on", async () => {
+    await cancelNeedsApproval(true)
+    const invoiceId = await draft()
+    await post(user, `/${invoiceId}/item-preparer`, { userId: viewer.id })
+    const res = await post(requester, `/${invoiceId}/cancel`, { reason: "Wrong customer" })
+    expect(res.json()).toMatchObject({ status: "cancelledAfterPrepared", cancelRequestedAt: null })
+  })
+
   it("needs a reason to cancel", async () => {
     const invoiceId = await draft()
     expect((await post(user, `/${invoiceId}/cancel`)).statusCode).toBe(400)
     expect((await post(user, `/${invoiceId}/cancel`, { reason: "  " })).statusCode).toBe(400)
   })
 
-  it("cancels at once when approval is off: keeps the reason and records an automatic approval", async () => {
-    await cancelNeedsApproval(false)
+  it("cancels a draft at once, with no approval to record", async () => {
+    await cancelNeedsApproval(true)
     const invoiceId = await draft()
+    const res = await post(requester, `/${invoiceId}/cancel`, { reason: "Customer changed their mind" })
+    expect(res.json()).toMatchObject({ status: "cancelled", cancelReason: "Customer changed their mind", cancelRequestedAt: null, canceller: { id: requester.id } })
+    expect(res.json().cancelApprovals).toEqual([])
+  })
+
+  it("cancels a finalized one at once when approval is off: keeps the reason and records an automatic approval", async () => {
+    await cancelNeedsApproval(false)
+    const invoiceId = await finalizedWithoutNote()
     const res = await post(user, `/${invoiceId}/cancel`, { reason: "Customer changed their mind" })
-    expect(res.json()).toMatchObject({ status: "cancelled", cancelReason: "Customer changed their mind", cancelRequestedAt: null, canceller: { id: user.id } })
+    expect(res.json()).toMatchObject({ status: "cancelledAfterFinalized", cancelReason: "Customer changed their mind", cancelRequestedAt: null, canceller: { id: user.id } })
     expect(res.json().cancelApprovals).toMatchObject([{ decision: "approved", isAutomatic: true }])
   })
 
-  it("with approval on, asking changes nothing but the request, and blocks the draft meanwhile", async () => {
+  it("with approval on, asking changes nothing but the request, and blocks a new delivery note meanwhile", async () => {
     await cancelNeedsApproval(true)
-    const invoiceId = await draft()
+    const invoiceId = await finalizedWithoutNote()
     const before = await stock()
     const res = await post(requester, `/${invoiceId}/cancel`, { reason: "Wrong customer" })
     expect(res.statusCode).toBe(200)
-    expect(res.json()).toMatchObject({ status: "draft", cancelReason: "Wrong customer", cancelRequestedBy: requester.id, cancelRequester: { id: requester.id } })
+    expect(res.json()).toMatchObject({ status: "finalized", cancelReason: "Wrong customer", cancelRequestedBy: requester.id, cancelRequester: { id: requester.id } })
     expect(await stock()).toEqual(before)
     expect((await post(user, `/${invoiceId}/cancel`, { reason: "Again" })).json().error.code).toBe("INVOICE_CANCEL_REQUESTED")
-    expect((await post(user, `/${invoiceId}/item-preparer`, { userId: viewer.id })).json().error.code).toBe("INVOICE_CANCEL_REQUESTED")
-    const edit = await app.inject({ method: "PATCH", url: `/api/v1/invoices/${invoiceId}`, headers: { cookie: user.cookie }, payload: { notes: "x" } })
-    expect(edit.json().error.code).toBe("INVOICE_CANCEL_REQUESTED")
-    await db.invoice.update({ where: { id: invoiceId }, data: { itemPreparerId: viewer.id } })
-    expect((await post(user, `/${invoiceId}/finalize`)).json().error.code).toBe("INVOICE_CANCEL_REQUESTED")
-    expect((await post(user, `/${invoiceId}/serials/scan`, { code: "TEST-X", warehouseId: mainId })).json().error.code).toBe("INVOICE_CANCEL_REQUESTED")
+    expect((await post(user, `/${invoiceId}/delivery-note`)).json().error.code).toBe("INVOICE_CANCEL_REQUESTED")
 
     const waiting = await app.inject({ method: "GET", url: "/api/v1/invoices?cancelRequested=true", headers: { cookie: user.cookie } })
     expect(waiting.json().data.map((row: { id: number }) => row.id)).toContain(invoiceId)
@@ -358,11 +457,11 @@ describe("item preparer and cancelling with approval", () => {
 
   it("lets only the one who asked withdraw; the invoice stays as it was", async () => {
     await cancelNeedsApproval(true)
-    const invoiceId = await draft()
+    const invoiceId = await finalizedWithoutNote()
     await post(requester, `/${invoiceId}/cancel`, { reason: "Duplicate" })
     expect((await post(user, `/${invoiceId}/cancel/withdraw`)).json().error.code).toBe("NOT_CANCEL_REQUESTER")
     const res = await post(requester, `/${invoiceId}/cancel/withdraw`)
-    expect(res.json()).toMatchObject({ status: "draft", cancelReason: null, cancelRequestedBy: null, cancelRequestedAt: null })
+    expect(res.json()).toMatchObject({ status: "finalized", cancelReason: null, cancelRequestedBy: null, cancelRequestedAt: null })
     // The request and who took it back stay in the history.
     expect(res.json().cancelApprovals).toMatchObject([
       { decision: "requested", reason: "Duplicate", creator: { id: requester.id } },
@@ -373,12 +472,12 @@ describe("item preparer and cancelling with approval", () => {
 
   it("rejects with a reason (INVOICES.REJECT_CANCEL): the request is cleared, its reason kept in the history", async () => {
     await cancelNeedsApproval(true)
-    const invoiceId = await draft()
+    const invoiceId = await finalizedWithoutNote()
     await post(requester, `/${invoiceId}/cancel`, { reason: "Duplicate" })
     expect((await post(requester, `/${invoiceId}/cancel/reject`, { reason: "No" })).statusCode).toBe(403)
     expect((await post(user, `/${invoiceId}/cancel/reject`)).statusCode).toBe(400)
     const res = await post(user, `/${invoiceId}/cancel/reject`, { reason: "It is not a duplicate" })
-    expect(res.json()).toMatchObject({ status: "draft", cancelRequestedAt: null, cancelReason: null })
+    expect(res.json()).toMatchObject({ status: "finalized", cancelRequestedAt: null, cancelReason: null })
     expect(res.json().cancelApprovals).toMatchObject([
       { decision: "requested", reason: "Duplicate", isAutomatic: false, creator: { id: requester.id } },
       { decision: "rejected", reason: "It is not a duplicate", isAutomatic: false, creator: { id: user.id } },
@@ -390,6 +489,8 @@ describe("item preparer and cancelling with approval", () => {
     const invoiceId = await draft()
     expect((await finalize(invoiceId)).statusCode).toBe(200)
     const committed = await stock()
+    expect((await post(requester, `/${invoiceId}/cancel`, { reason: "Price was wrong" })).json().error.code).toBe("DELIVERY_NOTE_NOT_CANCELLED")
+    expect((await cancelNote(invoiceId)).statusCode).toBe(200)
     // Asking doesn't need CANCEL_FINALIZED, and moves nothing.
     expect((await post(requester, `/${invoiceId}/cancel`, { reason: "Price was wrong" })).json()).toMatchObject({ status: "finalized" })
     expect(await stock()).toEqual(committed)
@@ -401,7 +502,6 @@ describe("item preparer and cancelling with approval", () => {
 
     const res = await post(user, `/${invoiceId}/cancel/approve`)
     expect(res.json()).toMatchObject({ status: "cancelledAfterFinalized", cancelReason: "Price was wrong", cancelRequestedBy: requester.id, canceller: { id: user.id } })
-    expect(res.json().deliveryNote.status).toBe("cancelled")
     expect(await stock()).toEqual({ ...committed, stockAvailable: committed.stockAvailable + 1, stockCommitted: committed.stockCommitted - 1 })
     expect(await checkStock([productId])).toEqual([])
     expect(await decisions(invoiceId)).toEqual([
@@ -464,8 +564,8 @@ describe("serial numbers on invoices", () => {
     expect(res.statusCode).toBe(400)
   })
 
-  it("refuses to finalize before every unit is scanned", async () => {
-    const res = await finalize(id)
+  it("refuses to prepare before every unit is scanned", async () => {
+    const res = await post(user, `/${id}/item-preparer`, { userId: viewer.id })
     expect(res.statusCode).toBe(409)
     expect(res.json().error).toMatchObject({ code: "SERIALS_MISSING", details: { lines: [{ quantity: 2, scanned: 0 }] } })
   })
@@ -530,6 +630,7 @@ describe("serial numbers on invoices", () => {
   })
 
   it("cancels: the units go back into stock", async () => {
+    expect((await cancelNote(id)).statusCode).toBe(200)
     const res = await post(user, `/${id}/cancel`, { reason: "Test" })
     expect(res.json().serialPicks).toEqual([])
     expect(await db.serialItem.count({ where: { productId: serialProductId, status: "inStock", warehouseId: mainId } })).toBe(3)
@@ -659,7 +760,7 @@ describe("new serial numbers scanned on an invoice", () => {
     const product = await productWithStock("SWITCH", "serial", 1)
     const invoiceId = await draftFor(product, 1)
     await db.product.update({ where: { id: product }, data: { trackingType: "quantity" } })
-    const refused = await finalize(invoiceId)
+    const refused = await post(user, `/${invoiceId}/item-preparer`, { userId: viewer.id })
     expect(refused.json().error.code).toBe("SERIALS_MISSING")
   })
 })

@@ -1,4 +1,4 @@
-import type { InvoicePaymentMethod, SalesDocumentType } from "#generated/prisma/client.js"
+import type { InvoicePaymentMethod, InvoiceStatus, SalesDocumentType } from "#generated/prisma/client.js"
 import { BadRequestError } from "#http/errors.js"
 
 // Plain rules with no database access, so invoices.rules.test.ts can check them directly. Also used by repair and
@@ -20,6 +20,18 @@ export function assertPayment(type: SalesDocumentType, method: InvoicePaymentMet
   if (Object.keys(problems).length > 0) throw new BadRequestError(Object.values(problems).join(". "), { fields: problems })
 }
 
+/** Until finalized, an invoice can be edited and scanned (docs/decisions/document-lifecycles.md rule 9). */
+export const editableStatuses: InvoiceStatus[] = ["draft", "prepared"]
+
+export const cancelledInvoiceStatuses: InvoiceStatus[] = ["cancelled", "cancelledAfterPrepared", "cancelledAfterFinalized"]
+
+/** The status a cancelled invoice gets: it says the stage it was cancelled at. */
+export function cancelledStatusOf(status: InvoiceStatus): InvoiceStatus {
+  if (status === "finalized") return "cancelledAfterFinalized"
+  if (status === "prepared") return "cancelledAfterPrepared"
+  return "cancelled"
+}
+
 export interface StockNeed {
   productId: string
   quantity: number
@@ -39,6 +51,13 @@ export function quantitiesByProduct(lines: readonly StockNeed[]): StockNeed[] {
   const totals = new Map<string, number>()
   for (const { productId, quantity } of lines) totals.set(productId, (totals.get(productId) ?? 0) + quantity)
   return [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([productId, quantity]) => ({ productId, quantity }))
+}
+
+/** Whether two sets of lines need the same goods: what the item preparer prepared is products and quantities. */
+export function sameGoods(a: readonly StockNeed[], b: readonly StockNeed[]) {
+  const before = quantitiesByProduct(a)
+  const after = quantitiesByProduct(b)
+  return before.length === after.length && before.every((need, i) => need.productId === after[i]?.productId && need.quantity === after[i]?.quantity)
 }
 
 /** The products that don't have enough available. Empty when every line can be met. */

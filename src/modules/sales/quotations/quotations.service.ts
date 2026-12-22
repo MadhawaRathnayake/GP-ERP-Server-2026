@@ -10,7 +10,8 @@ import { getSettings, today, type Settings } from "#modules/admin/settings/setti
 import { calculateAmounts, checkExpectedTotal, fromHundredths, toHundredths } from "#money/cents.js"
 import { CALCULATION_VERSION, lineVatRate } from "#money/documentAmounts.js"
 import { roundMoney } from "#money/lineAmounts.js"
-import { QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
+import { cancelledInvoiceStatuses } from "#modules/sales/invoices/invoices.rules.js"
+import { QuotationInvoiceNotCancelledError, QuotationInvoicedError, QuotationNotActiveError } from "./quotations.errors.js"
 import { cancelledStatuses, permissionsForChange } from "./quotations.rules.permissions.js"
 import { type CreateQuotationBody, type ListQuotationsQuery, type QuotationItemInput, type UpdateQuotationBody } from "./quotations.schema.js"
 import { documentMadeWith } from "#http/requestKey.js"
@@ -19,7 +20,7 @@ import { documentMadeWith } from "#http/requestKey.js"
 // (platform/money/documentAmounts.ts, rules in docs/decisions/document-amounts.md) and copies the product's price, cost
 // and the line's VAT rate onto each line, so a saved quotation never changes when they do.
 // Saving new lines soft-deletes the old ones. Only an active quotation can be edited or deleted; its status can change
-// until it's invoiceCreated, after which nothing can.
+// until it's invoiceCreated, after which it can only be cancelled, once its invoice is (cancelledAfterFinalized).
 
 const summaryInclude = {
   customer: { select: { id: true, code: true, name: true } },
@@ -58,7 +59,9 @@ const detailInclude = {
 export type QuotationDetail = Prisma.QuotationGetPayload<{ include: typeof detailInclude }>
 
 // Quotations that still need someone: not yet invoiced or cancelled. `since` keeps them in a list however old they are.
-const openQuotationStatuses: QuotationStatus[] = ["active", "creditConfirmed", "paymentConfirmed"]
+const openQuotationStatuses: QuotationStatus[] = ["active", "expired", "creditConfirmed", "paymentConfirmed"]
+// Expired is only a mark: the quotation is edited and continued as if it were active.
+const editableStatuses: QuotationStatus[] = ["active", "expired"]
 
 export function listQuotations({ q, since, customerId, salesManagerId, status, from, to, includeDeleted, ...page }: ListQuotationsQuery) {
   const where: Prisma.QuotationWhereInput = {
@@ -165,17 +168,18 @@ export async function updateQuotation(
       },
     })
     if (!before) throw new NotFoundError("Quotation", String(id))
-    if (before.status === "invoiceCreated") throw new QuotationInvoicedError(id)
-
     const status = data.status === "cancelled" ? cancelledStatus(before.status) : data.status
     const after = { status: status ?? before.status, isDeleted: data.isDeleted ?? before.isDeleted }
+    if (before.status === "cancelledAfterFinalized") throw new QuotationInvoicedError(id)
+    if (before.status === "invoiceCreated" && after.status !== "cancelledAfterFinalized") throw new QuotationInvoicedError(id)
+    if (before.status === "invoiceCreated") await assertInvoicesCancelled(tx, id)
     const missing = permissionsForChange(before, after, changesContent).find((key) => !permissions.includes(key))
     if (missing) throw new ForbiddenError(missing)
     const cancels = after.status !== before.status && cancelledStatuses.includes(after.status)
     if (cancels && !cancelReason) throw new BadRequestError("Give a reason for cancelling the quotation")
     if (!cancels && cancelReason) throw new BadRequestError("A reason is only given when cancelling the quotation")
 
-    if ((changesContent || data.isDeleted === true) && before.status !== "active") throw new QuotationNotActiveError(id)
+    if ((changesContent || data.isDeleted === true) && !editableStatuses.includes(before.status)) throw new QuotationNotActiveError(id)
     assertValidUntil(data.quotationDate ?? before.quotationDate, data.validUntil === undefined ? before.validUntil : data.validUntil)
     if (data.customerId && data.customerId !== before.customerId) await assertActiveCustomer(data.customerId)
     if (data.salesManagerId && data.salesManagerId !== before.salesManagerId) await assertSalesManager(data.salesManagerId)
@@ -211,7 +215,7 @@ export async function updateQuotation(
 }
 
 /**
- * Only an active quotation can be deleted. It's soft-deleted and its lines left as they are, so
+ * Only an active (or expired) quotation can be deleted. It's soft-deleted and its lines left as they are, so
  * `PATCH { isDeleted: false }` restores it as it was.
  */
 export async function deleteQuotation(id: number, actor: Actor) {
@@ -229,9 +233,10 @@ function cancelledStatus(current: QuotationStatus): QuotationStatus {
       return "cancelledAfterCredit"
     case "paymentConfirmed":
       return "cancelledAfterPayment"
+    case "invoiceCreated":
+      return "cancelledAfterFinalized"
     case "cancelledAfterCredit":
     case "cancelledAfterPayment":
-    case "autoCancelled":
       return current
     default:
       return "cancelled"
@@ -309,6 +314,16 @@ async function buildLines(items: QuotationItemInput[], settings: Settings) {
     calculationVersion: CALCULATION_VERSION,
   }
   return { lines, totals }
+}
+
+/** Locks the quotation's invoices (after the quotation, as making one does) and refuses while one isn't cancelled. */
+async function assertInvoicesCancelled(tx: Prisma.TransactionClient, quotationId: number) {
+  await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE "quotationId" = ${quotationId} ORDER BY id FOR UPDATE`
+  const live = await tx.invoice.findFirst({
+    where: { quotationId, status: { notIn: cancelledInvoiceStatuses } },
+    select: { invoiceNumber: true, draftNumber: true },
+  })
+  if (live) throw new QuotationInvoiceNotCancelledError(live.invoiceNumber ?? live.draftNumber)
 }
 
 function assertValidUntil(quotationDate: Date, validUntil: Date | null | undefined) {

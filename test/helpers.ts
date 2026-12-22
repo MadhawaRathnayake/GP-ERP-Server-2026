@@ -154,6 +154,16 @@ export async function keepUserDropdown(code: string): Promise<() => Promise<void
   }
 }
 
+/** Sets an approval rule for the test; the returned function puts it back as it was (or removes the row this made). */
+export async function keepApprovalRule(screen: string, isRequired: boolean): Promise<() => Promise<void>> {
+  const saved = await db.approvalRule.findUnique({ where: { id: screen } })
+  await db.approvalRule.upsert({ where: { id: screen }, create: { id: screen, isRequired }, update: { isRequired } })
+  return async () => {
+    if (saved) await db.approvalRule.update({ where: { id: screen }, data: saved })
+    else await db.approvalRule.deleteMany({ where: { id: screen } })
+  }
+}
+
 /** Makes a user dropdown offer exactly these users (source = users). Pair it with keepUserDropdown. */
 export async function pickDropdownUsers(code: string, userIds: string[]) {
   await db.$transaction([

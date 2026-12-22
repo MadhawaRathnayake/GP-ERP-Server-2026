@@ -14,6 +14,7 @@ import {
   SerialsMissingError,
   WarrantyInvoiceError,
 } from "./invoices.errors.js"
+import { editableStatuses } from "./invoices.rules.js"
 import type { ScanSerialBody } from "./invoices.schema.js"
 
 // Serial numbers on invoices (docs/plans/serial-numbers.md §3.5 and §C). Finance makes the draft; the warehouse scans
@@ -71,7 +72,10 @@ export async function scanSerial(invoiceId: number, { code, warehouseId, newSeri
   })
 }
 
-/** Takes a scanned unit off a draft (a wrong scan). A unit registered by its scan stays registered, in stock. */
+/**
+ * Takes a scanned unit off a draft (a wrong scan). A unit registered by its scan stays registered, in stock. A prepared
+ * invoice goes back to draft: its item preparer is added again once its units are scanned again.
+ */
 export async function releaseSerial(invoiceId: number, serialItemId: number, actor: Actor, warrantyClaim = false) {
   await db.$transaction(async (tx) => {
     await lockDraft(tx, invoiceId, warrantyClaim)
@@ -80,6 +84,15 @@ export async function releaseSerial(invoiceId: number, serialItemId: number, act
       data: { releasedAt: new Date(), modifiedBy: actor.id, modifiedAt: new Date() },
     })
     if (count === 0) throw new NotFoundError("Scanned unit", String(serialItemId))
+    await backToDraft(tx, invoiceId, actor)
+  })
+}
+
+/** A prepared invoice whose lines or units change is a draft again, until its item preparer is added again. */
+export async function backToDraft(tx: Tx, invoiceId: number, actor: Actor) {
+  await tx.invoice.updateMany({
+    where: { id: invoiceId, status: "prepared" },
+    data: { status: "draft", modifiedBy: actor.id, modifiedAt: new Date() },
   })
 }
 
@@ -96,24 +109,25 @@ export async function releasePicksBeyondLines(tx: Tx, invoiceId: number, lines: 
 /** Cancelling a draft: its picks are released. */
 export const releaseAllPicks = (tx: Tx, invoiceId: number, actor: Actor) => release(tx, { invoiceId }, actor)
 
+type ScannedLine = { productId: string; quantity: number; trackingType: TrackingType; product: { sku: string } }
+
 /**
- * Finalizing: every serial-tracked line must have exactly its quantity scanned (409 SERIALS_MISSING otherwise). Every
- * scanned unit, still in stock, is sold on the invoice.
+ * Every serial-tracked line must have exactly its quantity scanned (409 SERIALS_MISSING otherwise), before the item
+ * preparer is added and again on finalizing. Returns the live picks.
  */
-export async function sellPickedUnits(
-  tx: Tx,
-  invoiceId: number,
-  invoiceNumber: string,
-  lines: readonly { productId: string; quantity: number; trackingType: TrackingType; product: { sku: string } }[],
-  actor: Actor,
-) {
+export async function assertSerialsScanned(tx: Tx, invoiceId: number, lines: readonly ScannedLine[]) {
   const picks = await tx.invoiceSerialItem.findMany({ where: { invoiceId, ...livePick }, select: { productId: true, serialItemId: true } })
   const missing = lines
     .filter((line) => line.trackingType === "serial")
     .map((line) => ({ sku: line.product.sku, quantity: line.quantity, scanned: picks.filter((pick) => pick.productId === line.productId).length }))
     .filter((line) => line.scanned !== line.quantity)
   if (missing.length > 0) throw new SerialsMissingError(missing)
+  return picks
+}
 
+/** Finalizing: the serials are checked again, and every scanned unit, still in stock, is sold on the invoice. */
+export async function sellPickedUnits(tx: Tx, invoiceId: number, invoiceNumber: string, lines: readonly ScannedLine[], actor: Actor) {
+  const picks = await assertSerialsScanned(tx, invoiceId, lines)
   const ids = picks.map((pick) => pick.serialItemId)
   await lockUnitRows(tx, ids)
   const units = await tx.serialItem.findMany({ where: { id: { in: ids } }, select: { serialNumber: true, status: true } })
@@ -139,7 +153,7 @@ export async function returnSoldUnits(tx: Tx, invoiceId: number, invoiceNumber: 
 // ─── Helpers ───
 
 /**
- * Locks a draft invoice and returns its draft number and lines: a warranty claim's when `warrantyClaim`, else any
+ * Locks a draft or prepared invoice and returns its draft number and lines: a warranty claim's when `warrantyClaim`, else any
  * other but a repair's (a repair's parts are scanned on the repair, and its invoice moves no stock).
  */
 async function lockDraft(tx: Tx, invoiceId: number, warrantyClaim: boolean) {
@@ -159,7 +173,7 @@ async function lockDraft(tx: Tx, invoiceId: number, warrantyClaim: boolean) {
   if (invoice.repairId !== null) throw new RepairInvoiceError(invoiceId)
   if (warrantyClaim && invoice.warrantyClaimId === null) throw new NotFoundError("Warranty invoice", String(invoiceId))
   if (!warrantyClaim && invoice.warrantyClaimId !== null) throw new WarrantyInvoiceError(invoiceId)
-  if (invoice.status !== "draft") throw new InvoiceNotDraftError(invoiceId)
+  if (!editableStatuses.includes(invoice.status)) throw new InvoiceNotDraftError(invoiceId)
   if (invoice.cancelRequestedAt !== null) throw new InvoiceCancelRequestedError(invoiceId)
   return { draftNumber: invoice.draftNumber, lines: invoice.items }
 }

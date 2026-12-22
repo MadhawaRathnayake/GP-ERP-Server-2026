@@ -147,7 +147,7 @@ describe("internal requisitions", () => {
     await requireApproval(false)
     try {
       const ir = await create({ isInternational: true })
-      expect(ir).toMatchObject({ status: "approved", isInternational: true, approvals: [{ decision: "approved", isAutomatic: true }] })
+      expect(ir).toMatchObject({ status: "approved", isInternational: true, approvedAutomatically: true, approvals: [{ decision: "approved", isAutomatic: true }] })
     } finally {
       await requireApproval(true)
     }

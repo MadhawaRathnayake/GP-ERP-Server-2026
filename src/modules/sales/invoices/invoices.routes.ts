@@ -35,6 +35,7 @@ import {
   listInvoicesByIds,
   listItemPreparers,
   listSalesManagers,
+  makeNewDeliveryNote,
   setItemPreparer,
   updateInvoice,
 } from "./invoices.service.js"
@@ -179,8 +180,8 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         description:
           "Gives the invoice number, commits the stock (no longer available; it leaves the warehouse when the delivery note is issued), sells the scanned units, starts each line's " +
           "warranty and, for sales and warranty invoices, makes a draft delivery note. 409 `INSUFFICIENT_STOCK`, " +
-          "409 `SERIALS_MISSING` (a serial-tracked line without all its units scanned), `ITEM_PREPARER_REQUIRED`, " +
-          "`INVOICE_CANCEL_REQUESTED`.",
+          "409 `SERIALS_MISSING` (a serial-tracked line without all its units scanned), `ITEM_PREPARER_REQUIRED` (a sale " +
+          "that isn't prepared), `INVOICE_CANCEL_REQUESTED`.",
       },
       config: { permission: "INVOICES.FINALIZE" },
     },
@@ -194,7 +195,9 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: invoiceIdParams,
         body: setItemPreparerBody,
         response: { 200: invoice },
-        description: "Sets or changes who prepared the goods. Drafts only (409 `INVOICE_NOT_DRAFT`, `INVOICE_CANCEL_REQUESTED`).",
+        description:
+          "Sets or changes who prepared the goods, which makes the invoice prepared. Drafts and prepared ones only (409 " +
+          "`INVOICE_NOT_DRAFT`, `INVOICE_CANCEL_REQUESTED`); every serial-tracked unit must be scanned (409 `SERIALS_MISSING`).",
       },
       config: { permission: "INVOICES.SET_PREPARER" },
     },
@@ -209,10 +212,11 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: cancelInvoiceBody,
         response: { 200: invoice },
         description:
-          "When invoice cancellations need approval (Admin → Approvals), only asks to: the reason and who asked are kept and " +
-          "nothing else changes (409 `INVOICE_CANCEL_REQUESTED` when already asked). Otherwise cancels at once: gives back " +
-          "the stock and the sold units (finalized only) and the quotation's status before it was invoiced, releases the " +
-          "scanned units, and cancels the delivery note; a finalized one then also needs `INVOICES.CANCEL_FINALIZED` (403).",
+          "A draft or prepared invoice is cancelled at once (cancelled / cancelledAfterPrepared) and its scanned units released. " +
+          "A finalized one only once its delivery note is cancelled (409 `DELIVERY_NOTE_NOT_CANCELLED`): when invoice " +
+          "cancellations need approval (Admin → Approvals), this only asks (409 `INVOICE_CANCEL_REQUESTED` when already " +
+          "asked); otherwise it is cancelled at once (needs `INVOICES.CANCEL_FINALIZED`, 403), its committed stock and sold " +
+          "units come back. The quotation never changes.",
       },
       config: { permission: "INVOICES.CANCEL" },
     },
@@ -259,6 +263,21 @@ const routes: FastifyPluginAsyncZod = async (app) => {
       config: { permission: "INVOICES.CANCEL" },
     },
     (req) => clearCancelRequest(req.params.id, actorOf(req), "withdraw"),
+  )
+
+  app.post(
+    "/:id/delivery-note",
+    {
+      schema: {
+        params: invoiceIdParams,
+        response: { 200: invoice },
+        description:
+          "Makes a new draft delivery note for a finalized invoice whose note was cancelled; nothing moves and the invoice's " +
+          "status doesn't change. 409 `INVOICE_NOT_FINALIZED`, `DELIVERY_NOTE_EXISTS`, `INVOICE_CANCEL_REQUESTED`, `INVOICE_IMPORTED`.",
+      },
+      config: { permission: "INVOICES.CREATE_DELIVERY_NOTE" },
+    },
+    (req) => makeNewDeliveryNote(req.params.id, actorOf(req)),
   )
 
   app.post(

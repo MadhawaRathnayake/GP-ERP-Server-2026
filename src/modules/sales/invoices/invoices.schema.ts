@@ -17,10 +17,11 @@ const intId = z.coerce.number().int().positive().max(2147483647)
 export const invoiceIdParams = z.object({ id: intId })
 
 export const invoiceStatus = z
-  .enum(["draft", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterFinalized"])
+  .enum(["draft", "prepared", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterPrepared", "cancelledAfterFinalized"])
   .describe(
-    "draft → finalized (numbered; stock moved, except on a repair invoice). A repair invoice is paymentConfirmed or " +
-      "creditConfirmed in between. Cancelling one not finalized → cancelled, a finalized one → cancelledAfterFinalized",
+    "A sale: draft → prepared (its units scanned and item preparer added) → finalized (numbered; stock committed). A " +
+      "repair invoice is paymentConfirmed or creditConfirmed in between instead. Cancelling names the stage: cancelled " +
+      "(draft or confirmed), cancelledAfterPrepared, cancelledAfterFinalized (only once its delivery note is cancelled)",
   )
 
 export const paymentMethod = z.enum(["cash", "credit", "cheque", "bankTransfer"])

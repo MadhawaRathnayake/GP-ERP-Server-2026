@@ -3,8 +3,8 @@ import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import {
   addSerialsBody,
-  createGoodsReceivedNoteBody,
   deliveryBody,
+  deliveryNoParams,
   goodsReceivedNote,
   goodsReceivedNoteIdParams,
   goodsReceivedNoteIdsQuery,
@@ -13,16 +13,21 @@ import {
   listGoodsReceivedNotesQuery,
   orderParams,
   orderReceipt,
+  reasonBody,
 } from "./goods-received-notes.schema.js"
 import {
   addDelivery,
   addSerials,
-  createGoodsReceivedNote,
+  cancelGoodsReceivedNote,
+  completeGoodsReceivedNote,
+  completeIncompleteGoodsReceivedNote,
   getGoodsReceivedNote,
   getOrderReceipt,
   listGoodsReceivedNotes,
   listGoodsReceivedNotesByIds,
+  markPartiallyCompleted,
 } from "./goods-received-notes.service.js"
+import { editDelivery } from "./goods-received-notes.service.edit.js"
 
 const detailTables = [
   "GoodsReceivedNote",
@@ -37,7 +42,8 @@ const detailTables = [
   "User",
 ]
 
-// No approval: a delivery puts its goods in stock when it is saved; serials can be added any time after (optional).
+// No approval (docs/decisions/document-lifecycles.md, decision 7). A GRN is created as a draft by its PO's or international
+// IR's own action (POST /purchase-orders/:id/goods-received-note, POST /internal-requisitions/:id/goods-received-note).
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",
@@ -66,7 +72,7 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     "/orders/:internalRequisitionId",
     {
       schema: {
-        description: "What an order (an IR, with its PO when local) has received so far, its GRN, and whether a delivery can be recorded",
+        description: "What an order (an IR, with its PO when local) has received so far, its GRN, and whether its GRN can be created",
         params: orderParams,
         response: { 200: orderReceipt },
       },
@@ -97,37 +103,97 @@ const routes: FastifyPluginAsyncZod = async (app) => {
   )
 
   app.post(
-    "/",
-    {
-      schema: {
-        description: "Records an order's first delivery, which makes its GRN; quantity-tracked goods go into the stock of `warehouseId`. Later deliveries: POST /:id/deliveries",
-        body: createGoodsReceivedNoteBody,
-        response: { 201: goodsReceivedNote },
-      },
-      config: { permission: "GOODS_RECEIVED_NOTES.CREATE" },
-    },
-    async (req, reply) => reply.status(201).send(await createGoodsReceivedNote(req.body, actorOf(req), readRequestKey(req.headers))),
-  )
-
-  app.post(
     "/:id/deliveries",
     {
       schema: {
-        description: "Records another delivery of the order's goods, into `warehouseId`",
+        description:
+          "Draft or partially completed: enters a delivery; nothing goes into stock until the GRN is marked partially " +
+          "completed or completed. Any quantity; a line over its ordered quantity needs `excessReason` (409 GOODS_RECEIVED_NOTE_QUANTITY)",
         params: goodsReceivedNoteIdParams,
         body: deliveryBody,
         response: { 200: goodsReceivedNote },
       },
-      config: { permission: "GOODS_RECEIVED_NOTES.CREATE" },
+      config: { permission: "GOODS_RECEIVED_NOTES.EDIT" },
     },
     (req) => addDelivery(req.params.id, req.body, actorOf(req), readRequestKey(req.headers)),
+  )
+
+  app.put(
+    "/:id/deliveries/:deliveryNo",
+    {
+      schema: {
+        description:
+          "Draft or partially completed: replaces a delivery's warehouse, date, supplier invoice, remarks and lines. One " +
+          "already in stock moves the difference, refused (409 GOODS_RECEIVED_NOTE_STOCK) when what comes out is no longer " +
+          "free in that warehouse, is committed, or its serial units were sold. No approval",
+        params: deliveryNoParams,
+        body: deliveryBody,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.EDIT" },
+    },
+    (req) => editDelivery(req.params.id, req.params.deliveryNo, req.body, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/mark-partially-completed",
+    {
+      schema: {
+        description: "Puts every delivery entered since the last time into stock (→ partiallyCompleted); the GRN stays editable",
+        params: goodsReceivedNoteIdParams,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.COMPLETE" },
+    },
+    (req) => markPartiallyCompleted(req.params.id, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/complete",
+    {
+      schema: {
+        description: "Final (→ completed): every line arrived in full. Puts what is still only entered into stock",
+        params: goodsReceivedNoteIdParams,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.COMPLETE" },
+    },
+    (req) => completeGoodsReceivedNote(req.params.id, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/complete-incomplete",
+    {
+      schema: {
+        description: "Final with goods still short (→ completedIncomplete), with the reason. Puts what is still only entered into stock",
+        params: goodsReceivedNoteIdParams,
+        body: reasonBody,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.COMPLETE" },
+    },
+    (req) => completeIncompleteGoodsReceivedNote(req.params.id, req.body.reason, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/cancel",
+    {
+      schema: {
+        description: "Draft only (409 GOODS_RECEIVED_NOTE_STATUS once goods are in stock). Its PO or IR stays GRN created",
+        params: goodsReceivedNoteIdParams,
+        body: reasonBody,
+        response: { 200: goodsReceivedNote },
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.CANCEL" },
+    },
+    (req) => cancelGoodsReceivedNote(req.params.id, req.body.reason, actorOf(req)),
   )
 
   app.post(
     "/:id/serials",
     {
       schema: {
-        description: "Adds serials for units of a serial-tracked line, last seen in `warehouseId`; moves no stock (the delivery did). 409 NO_STOCK_WITHOUT_SERIAL when that much of the product's stock no longer lacks a serial",
+        description: "Adds serials for units of a serial-tracked line already in stock, last seen in `warehouseId`; moves no stock. Any status but cancelled. 409 NO_STOCK_WITHOUT_SERIAL when that much of the product's stock no longer lacks a serial",
         params: goodsReceivedNoteIdParams,
         body: addSerialsBody,
         response: { 200: goodsReceivedNote },

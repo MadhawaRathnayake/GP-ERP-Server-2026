@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, mainWarehouseId, putStockInMain, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepApprovalRule, mainWarehouseId, putStockInMain, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // views and corrects units, adjusts stock
 let outsider: TestUser // signed in, no serial permissions
 let productId: string
 let accessoryId: string
+let restoreAdjustmentRule: () => Promise<void>
 const stamp = Date.now()
 const serial = (n: number) => `TEST-SI-${stamp}-${n}`
 const wifi = (n: number) => `TEST-WF-${stamp}-${n}`
@@ -16,6 +17,7 @@ beforeAll(async () => {
   app = await startApp()
   user = await signIn(app, ["SERIAL_ITEMS.VIEW", "SERIAL_ITEMS.EDIT", "PRODUCTS.ADJUST_STOCK"])
   outsider = await signIn(app, ["DASHBOARD.VIEW"])
+  restoreAdjustmentRule = await keepApprovalRule("STOCK_ADJUSTMENTS", false)
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
   productId = (await db.product.create({ data: { sku: `TEST-${stamp}`, title: "Inverter", categoryId, warrantyMonths: 60, trackingType: "serial" } })).id
   accessoryId = (await db.accessory.create({ data: { name: `TEST-${stamp} WiFi` } })).id
@@ -38,9 +40,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const units = { serialItem: { productId } }
+  await restoreAdjustmentRule()
   await db.serialItemMovement.deleteMany({ where: units })
   await db.serialItemAccessory.deleteMany({ where: units })
   await db.serialItem.deleteMany({ where: { productId } })
+  await db.stockAdjustment.deleteMany({ where: { productId } })
   await db.stockMovement.deleteMany({ where: { productId } })
   await db.stockLevel.deleteMany({ where: { productId } })
   await db.accessory.deleteMany({ where: { name: { startsWith: "TEST-" } } })

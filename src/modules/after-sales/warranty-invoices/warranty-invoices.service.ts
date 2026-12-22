@@ -104,7 +104,7 @@ const detailInclude = {
       oldInvoice: { select: { finalizedAt: true } },
     },
   },
-  deliveryNote: { select: { id: true, deliveryNoteNumber: true, status: true } },
+  deliveryNotes: { orderBy: { id: "desc" }, take: 1, select: { id: true, deliveryNoteNumber: true, status: true } },
   confirmer: person,
   finalizer: person,
   canceller: person,
@@ -155,7 +155,7 @@ export async function getWarrantyInvoice(id: number) {
   if (!invoice || invoice.isDeleted || !invoice.warrantyClaim) throw new NotFoundError("Warranty invoice", String(id))
   const { productId, oldInvoiceId, oldInvoice, ...claim } = invoice.warrantyClaim
   return {
-    ...asWarrantyInvoice(invoice),
+    ...asWarrantyInvoice(withLatestDeliveryNote(invoice)),
     warrantyClaim: {
       ...claim,
       faultyWarrantyEndsAt: await faultyWarrantyEnd(db, { productId, oldInvoiceId }),
@@ -360,7 +360,7 @@ export async function cancelWarrantyInvoice(id: number, reason: string, actor: A
     }
 
     const items = await tx.invoiceItem.findMany({ where: { invoiceId: id, isDeleted: false }, select: { productId: true, quantity: true } })
-    const deliveryNote = await tx.deliveryNote.findUnique({ where: { invoiceId: id }, select: { status: true, warehouseId: true } })
+    const deliveryNote = await tx.deliveryNote.findFirst({ where: { invoiceId: id }, orderBy: { id: "desc" }, select: { status: true, warehouseId: true } })
     await cancelStock(tx, id, { status: invoice.status, invoiceNumber: invoice.invoiceNumber, items, deliveryNote }, actor)
     if (claim.status === "issued") await markFaultyUnit(tx, claim, "sold", id, `Replacement on ${invoice.invoiceNumber} reversed`, actor)
 
@@ -406,6 +406,12 @@ export async function issueWarrantyClaim(tx: Tx, claimId: number, invoiceId: num
 /** A list row as the API shows it: a warranty invoice always has its claim. */
 function asWarrantyInvoice<T extends { warrantyClaimId: number | null; warrantyClaim: object | null }>(invoice: T) {
   return { ...invoice, warrantyClaimId: invoice.warrantyClaimId!, warrantyClaim: invoice.warrantyClaim! }
+}
+
+/** The API shows an invoice's latest delivery note (a sales invoice may have a cancelled one before it). */
+function withLatestDeliveryNote<T extends { deliveryNotes: unknown[] }>({ deliveryNotes, ...invoice }: T) {
+  const deliveryNote: T["deliveryNotes"][number] | null = deliveryNotes[0] ?? null
+  return { ...invoice, deliveryNote }
 }
 
 /** The claim's invoice that isn't cancelled, or null. */

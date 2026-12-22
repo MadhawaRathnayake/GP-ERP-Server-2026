@@ -20,7 +20,9 @@ const invoiceInclude = {
   creator: party,
   finalizer: party,
   canceller: party,
-  deliveryNote: { include: { itemVerifier: party, itemIssuer: party, deliveredBy: party } },
+  itemPreparer: party,
+  // The latest only: the lifecycle reads it (a cancelled draft note may be followed by a new one).
+  deliveryNotes: { orderBy: { id: "desc" }, take: 1, include: { itemVerifier: party, itemIssuer: party, deliveredBy: party } },
 } satisfies Prisma.InvoiceInclude
 
 const quotationInclude = { customer, salesManager: party, creator: party, confirmedBy: party } satisfies Prisma.QuotationInclude

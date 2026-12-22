@@ -11,7 +11,10 @@ export interface QuotationState {
   isDeleted: boolean
 }
 
-export const cancelledStatuses: readonly QuotationStatus[] = ["cancelled", "cancelledAfterCredit", "cancelledAfterPayment", "autoCancelled"]
+export const cancelledStatuses: readonly QuotationStatus[] = ["cancelled", "cancelledAfterCredit", "cancelledAfterPayment", "cancelledAfterFinalized"]
+// Closed quotations a user may reopen. One cancelled after finalized never reopens: its customer gets a new quotation.
+// Expired isn't closed (it's only a mark, the quotation continues as if active), so it isn't here.
+const REOPENABLE: readonly QuotationStatus[] = ["cancelled", "cancelledAfterCredit", "cancelledAfterPayment"]
 // Cancelling keeps the confirmation (cancelledAfter…), so reopening one of those undoes it.
 const CONFIRMED: readonly QuotationStatus[] = ["paymentConfirmed", "creditConfirmed", "cancelledAfterPayment", "cancelledAfterCredit"]
 
@@ -23,7 +26,9 @@ export function permissionsForChange(from: QuotationState, to: QuotationState, c
   if (to.status === from.status) return keys
 
   if (cancelledStatuses.includes(to.status)) return [...keys, "QUOTATIONS.CANCEL"]
-  if (cancelledStatuses.includes(from.status)) keys.push("QUOTATIONS.REOPEN")
+  if (REOPENABLE.includes(from.status)) keys.push("QUOTATIONS.REOPEN")
+  // Taking the Expired mark off is a reopen; confirming an expired quotation needs only the confirm key.
+  if (from.status === "expired" && to.status === "active") keys.push("QUOTATIONS.REOPEN")
   if (CONFIRMED.includes(from.status)) keys.push("QUOTATIONS.UNDO_CONFIRMATION")
   if (to.status === "paymentConfirmed") keys.push("QUOTATIONS.CONFIRM_PAYMENT")
   if (to.status === "creditConfirmed") keys.push("QUOTATIONS.CONFIRM_CREDIT")

@@ -3,20 +3,34 @@ import { syncQuery } from "#http/pagination.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { productAccessoryList, setProductAccessoriesBody } from "#modules/master-data/accessories/accessories.schema.js"
 import { listProductAccessories, setProductAccessories } from "#modules/master-data/accessories/accessories.service.js"
+import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
 import { createImageUploadUrl } from "./products.images.js"
 import {
   createProductBody,
   imageUpload,
   imageUploadBody,
   listProductsQuery,
+  listStockAdjustmentsQuery,
   product,
   productIdParams, productIdsQuery, productList,
   productPage,
   productSync,
   stockAdjustmentBody,
+  stockAdjustmentIdParams,
+  stockAdjustmentPage,
+  stockAdjustmentResult,
   updateProductBody,
 } from "./products.schema.js"
-import { adjustStock, createProduct, deleteProduct, getProduct, listProducts, listProductsByIds, syncProducts, updateProduct } from "./products.service.js"
+import {
+  adjustStock,
+  approveStockAdjustment,
+  cancelStockAdjustment,
+  getStockAdjustmentFor,
+  listStockAdjustments,
+  rejectStockAdjustment,
+  SEE_ADJUSTMENTS_PERMISSIONS,
+} from "./products.service.adjustments.js"
+import { createProduct, deleteProduct, getProduct, listProducts, listProductsByIds, syncProducts, updateProduct } from "./products.service.js"
 
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
@@ -114,14 +128,82 @@ const routes: FastifyPluginAsyncZod = async (app) => {
     {
       schema: {
         description:
-          "Changes stock on hand in `warehouseId` by hand, with a reason: `quantity` or `remove` (units in stock) for any product; `add` or `register` units of a serial-tracked one (409 TRACKING_MISMATCH otherwise). 409 NOT_ENOUGH_STOCK when it would take on hand or available stock below zero; 409 SERIALS_NEEDED when a decrease would take stock that has serial numbers (remove those units instead); 409 NO_STOCK_WITHOUT_SERIAL when `register` gives more serials than the stock without one. 409 SERIAL_ITEMS_PICKED when a unit to remove is scanned on a draft invoice.",
+          "Changes stock on hand in `warehouseId` by hand, with a reason: `quantity` or `remove` (units in stock) for any product; `add` or `register` units of a serial-tracked one (409 TRACKING_MISMATCH otherwise). When stock adjustments need approval (Admin → Approvals) it is saved as `pending` and stock doesn't change until approved; otherwise it is applied at once (`approved`). 409 NOT_ENOUGH_STOCK when it would take on hand or available stock below zero; 409 SERIALS_NEEDED when a decrease would take stock that has serial numbers (remove those units instead); 409 NO_STOCK_WITHOUT_SERIAL when `register` gives more serials than the stock without one. 409 SERIAL_ITEMS_PICKED when a unit to remove is scanned on a draft invoice.",
         params: productIdParams,
         body: stockAdjustmentBody,
-        response: { 200: product },
+        response: { 200: stockAdjustmentResult },
       },
       config: { permission: "PRODUCTS.ADJUST_STOCK" },
     },
     (req) => adjustStock(req.params.id, req.body, actorOf(req)),
+  )
+
+  app.get(
+    "/stock-adjustments",
+    {
+      schema: {
+        querystring: listStockAdjustmentsQuery,
+        response: { 200: stockAdjustmentPage },
+        description: `Newest first. Needs ${SEE_ADJUSTMENTS_PERMISSIONS.join(" or ")}: without STOCK_ADJUSTMENTS.VIEW only the user's own.`,
+      },
+      config: { cache: { tables: ["StockAdjustment", "Product", "User", "Role", "RolePermission"], perUser: true } },
+    },
+    (req) => listStockAdjustments(req.query, req.user),
+  )
+
+  app.get(
+    "/stock-adjustments/:adjustmentId",
+    {
+      schema: {
+        params: stockAdjustmentIdParams,
+        response: { 200: stockAdjustmentResult },
+        description: `Needs ${SEE_ADJUSTMENTS_PERMISSIONS.join(" or ")}: without STOCK_ADJUSTMENTS.VIEW only the user's own (404 otherwise).`,
+      },
+      config: { cache: { tables: ["StockAdjustment", "Approval", "Product", "StockLevel", "User", "Role", "RolePermission"], perUser: true } },
+    },
+    (req) => getStockAdjustmentFor(req.params.adjustmentId, req.user),
+  )
+
+  app.post(
+    "/stock-adjustments/:adjustmentId/approve",
+    {
+      schema: {
+        description:
+          "Applies a pending adjustment, checked again against stock now: the same 409s as making it, and 409 STOCK_ADJUSTMENT_NOT_PENDING.",
+        params: stockAdjustmentIdParams,
+        response: { 200: stockAdjustmentResult },
+      },
+      config: { permission: "STOCK_ADJUSTMENTS.APPROVE" },
+    },
+    (req) => approveStockAdjustment(req.params.adjustmentId, actorOf(req)),
+  )
+
+  app.post(
+    "/stock-adjustments/:adjustmentId/reject",
+    {
+      schema: {
+        description: "Refuses a pending adjustment, with a reason; stock doesn't change. 409 STOCK_ADJUSTMENT_NOT_PENDING.",
+        params: stockAdjustmentIdParams,
+        body: rejectBody,
+        response: { 200: stockAdjustmentResult },
+      },
+      config: { permission: "STOCK_ADJUSTMENTS.REJECT" },
+    },
+    (req) => rejectStockAdjustment(req.params.adjustmentId, req.body.reason, actorOf(req)),
+  )
+
+  app.post(
+    "/stock-adjustments/:adjustmentId/cancel",
+    {
+      schema: {
+        description:
+          "Takes back a pending adjustment; only the one who asked (403 NOT_ADJUSTMENT_REQUESTER). 409 STOCK_ADJUSTMENT_NOT_PENDING.",
+        params: stockAdjustmentIdParams,
+        response: { 200: stockAdjustmentResult },
+      },
+      config: { permission: "PRODUCTS.ADJUST_STOCK" },
+    },
+    (req) => cancelStockAdjustment(req.params.adjustmentId, actorOf(req), req.user),
   )
 
   app.delete(

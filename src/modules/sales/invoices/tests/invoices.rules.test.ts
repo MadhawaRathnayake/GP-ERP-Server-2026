@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { BadRequestError } from "#http/errors.js"
-import { addMonths, assertPayment, paymentProblems, quantitiesByProduct, stockShortages } from "../invoices.rules.js"
+import { addMonths, assertPayment, cancelledStatusOf, paymentProblems, quantitiesByProduct, sameGoods, stockShortages } from "../invoices.rules.js"
 
 describe("paymentProblems", () => {
   it.each(["sales", "service"] as const)("needs a payment method on a %s invoice", (type) => {
@@ -102,5 +102,25 @@ describe("addMonths", () => {
     ["2026-08-31", 18, "2028-02-29"],
   ])("%s + %i months is %s", (from, months, to) => {
     expect(addMonths(day(from), months)).toEqual(day(to))
+  })
+})
+
+describe("cancelledStatusOf", () => {
+  it.each([
+    ["draft", "cancelled"],
+    ["prepared", "cancelledAfterPrepared"],
+    ["finalized", "cancelledAfterFinalized"],
+  ] as const)("cancels a %s invoice as %s", (status, cancelled) => {
+    expect(cancelledStatusOf(status)).toBe(cancelled)
+  })
+})
+
+describe("sameGoods", () => {
+  it("compares products and quantities, however the lines are split or ordered", () => {
+    const a = { productId: "A", quantity: 2 }
+    const b = { productId: "B", quantity: 1 }
+    expect(sameGoods([a, b], [b, { productId: "A", quantity: 1 }, { productId: "A", quantity: 1 }])).toBe(true)
+    expect(sameGoods([a, b], [a])).toBe(false)
+    expect(sameGoods([a], [{ productId: "A", quantity: 3 }])).toBe(false)
   })
 })

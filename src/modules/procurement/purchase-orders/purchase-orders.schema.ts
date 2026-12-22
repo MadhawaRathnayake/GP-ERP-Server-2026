@@ -12,10 +12,11 @@ const intId = z.coerce.number().int().positive().max(2147483647)
 export const purchaseOrderIdParams = z.object({ id: intId })
 
 export const purchaseOrderStatus = z
-  .enum(["pending", "approved", "rejected", "completed", "cancelled", "cancelledAfterApproved"])
+  .enum(["pending", "approved", "rejected", "grnCreated", "cancelled", "cancelledAfterApproved", "cancelledAfterFinalized"])
   .describe(
     "pending → approved | rejected (or approved on save when approval is off). Editing a rejected one → pending. " +
-      "completed is set when its approved GRNs have received every line. Cancelling an approved one → cancelledAfterApproved, any other → cancelled",
+      "approved → grnCreated (its GRN made). Cancelling: cancelled (pending or rejected), cancelledAfterApproved, " +
+      "cancelledAfterFinalized (once its GRN is cancelled)",
   )
 
 const party = z.object({ id: z.string(), name: z.string() })
@@ -81,6 +82,7 @@ export const purchaseOrder = purchaseOrderSummary.extend({
   items: z.array(purchaseOrderItem),
   canceller: party.nullable(),
   approvals: approvalList,
+  approvedAutomatically: z.boolean().describe("Saved while approval was off: it has no Approved step (decision 8)"),
 })
 
 export const purchaseOrderPage = pageResult(purchaseOrderSummary)

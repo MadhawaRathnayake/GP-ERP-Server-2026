@@ -14,10 +14,10 @@ export class QuotationNotConfirmedError extends AppError {
   }
 }
 
-/** Editing and finalizing are for drafts only. */
+/** Editing and finalizing are for drafts and prepared invoices only. */
 export class InvoiceNotDraftError extends AppError {
   constructor(id: number) {
-    super(409, "INVOICE_NOT_DRAFT", `Invoice ${id} isn't a draft, so it can't be changed or finalized`)
+    super(409, "INVOICE_NOT_DRAFT", `Invoice ${id} is already finalized or cancelled, so it can't be changed or finalized`)
   }
 }
 
@@ -80,7 +80,7 @@ export class WarrantyInvoiceError extends AppError {
 /** An invoice imported from the old system can't be cancelled here: its stock and units are as the old system left them. */
 export class InvoiceImportedError extends AppError {
   constructor(id: number) {
-    super(409, "INVOICE_IMPORTED", `Invoice ${id} was imported from the old system, so it can't be cancelled here`)
+    super(409, "INVOICE_IMPORTED", `Invoice ${id} was imported from the old system, so it can't be changed here`)
   }
 }
 
@@ -98,10 +98,29 @@ export class NoCancelRequestError extends AppError {
   }
 }
 
-/** A sales invoice is finalized only once someone is named as the one who prepared its goods. */
+/** A sales invoice is finalized only once prepared: its units scanned and someone named as the one who prepared its goods. */
 export class ItemPreparerRequiredError extends AppError {
   constructor(id: number) {
     super(409, "ITEM_PREPARER_REQUIRED", `Invoice ${id} needs an item preparer before it can be finalized`)
+  }
+}
+
+/** Rule 4 of docs/decisions/document-lifecycles.md: no document points to a cancelled source while it is still alive. */
+export class DeliveryNoteNotCancelledError extends AppError {
+  constructor(deliveryNoteNumber: string) {
+    super(409, "DELIVERY_NOTE_NOT_CANCELLED", `Delivery note ${deliveryNoteNumber} has already been created. Cancel it before cancelling this invoice.`)
+  }
+}
+
+export class InvoiceNotFinalizedError extends AppError {
+  constructor(id: number) {
+    super(409, "INVOICE_NOT_FINALIZED", `Invoice ${id} isn't finalized, so it can't have a delivery note`)
+  }
+}
+
+export class DeliveryNoteExistsError extends AppError {
+  constructor(deliveryNoteNumber: string) {
+    super(409, "DELIVERY_NOTE_EXISTS", `Delivery note ${deliveryNoteNumber} is already made for this invoice. Cancel it first to make a new one.`)
   }
 }
 

@@ -14,21 +14,25 @@ import { invoiceStockOnTransfers } from "#modules/warehouse/stock-transfers/stoc
 import { pickedWarehouse } from "#modules/warehouse/warehouses/warehouses.service.js"
 import { issueWarrantyClaim, lockClaimOfInvoice } from "#modules/after-sales/warranty-invoices/warranty-invoices.service.js"
 import {
+  DeliveryNoteCancelledError,
+  DeliveryNoteMovedGoodsError,
   DeliveryNoteNotDraftError,
   DeliveryNoteNotIssuedError,
   DeliveryNoteWarehouseRequiredError,
   ItemVerifierRequiredError,
   SameVerifierAndIssuerError,
+  WarrantyDeliveryNoteError,
 } from "./delivery-notes.errors.js"
 import type { ListDeliveryNotesQuery, SetDispatchBody, SetItemVerifierBody } from "./delivery-notes.schema.js"
 
-// A note is made as a draft when a sales or warranty invoice is finalized, and cancelled with it (invoices.service.ts).
-// Here: a draft gets its item verifier and the warehouse the goods leave from (both can be changed while it's a draft),
-// then its item issuer, a different user, which issues it. The users come from their dropdowns (Admin → Dropdowns).
+// A note is made as a draft when a sales or warranty invoice is finalized (invoices.service.ts). Here: a draft gets its
+// item verifier and the warehouse the goods leave from (both can be changed while it's a draft), then its item issuer,
+// a different user, which issues it. The users come from their dropdowns (Admin → Dropdowns).
 // Issuing takes the invoice's goods (sold and committed when it was finalized) out of that warehouse; a warranty claim's
 // invoice's note also issues its claim (modules/after-sales/warranty-invoices). An issued note then gets its dispatch
 // date and delivery method (changeable until delivered) and is confirmed delivered, as in the old system; neither moves
-// stock.
+// stock. A draft with a mistake is cancelled: nothing moves (the invoice keeps its stock committed) and the invoice may
+// get a new note. An issued or delivered note moved goods and is never cancelled (docs/decisions/document-lifecycles.md).
 
 const person = { select: { id: true, name: true } } as const
 
@@ -100,6 +104,7 @@ const detailInclude = {
     },
   },
   creator: person,
+  canceller: person,
 } satisfies Prisma.DeliveryNoteInclude
 
 export function listDeliveryNotes({ q, since, status, invoiceId, ...page }: ListDeliveryNotesQuery) {
@@ -206,6 +211,27 @@ export async function setItemIssuer(id: number, userId: string, actor: Actor) {
     if (count === 0) await refuse(id)
     await takeGoodsOut(tx, note.invoiceId, deliveryNoteNumber, await pickedWarehouse(tx, warehouseId!), actor)
     if (claimId !== null) await issueWarrantyClaim(tx, claimId, note.invoiceId, deliveryNoteNumber, actor)
+  })
+  return getDeliveryNote(id)
+}
+
+/** Cancels a draft note with the reason. Nothing moves: the invoice keeps its stock committed and may get a new note. */
+export async function cancelDeliveryNote(id: number, reason: string, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const note = await tx.deliveryNote.findUnique({ where: { id }, select: { deliveryNoteNumber: true, invoiceId: true } })
+    if (!note) throw new NotFoundError("Delivery note", String(id))
+    // The invoice first, as issuing the note and cancelling the invoice lock it.
+    await tx.$executeRaw`SELECT 1 FROM "Invoice" WHERE id = ${note.invoiceId} FOR UPDATE`
+    await tx.$executeRaw`SELECT 1 FROM "DeliveryNote" WHERE id = ${id} FOR UPDATE`
+    const locked = await tx.deliveryNote.findUniqueOrThrow({ where: { id }, select: { status: true, invoice: { select: { warrantyClaimId: true } } } })
+    if (locked.status === "cancelled") throw new DeliveryNoteCancelledError(note.deliveryNoteNumber)
+    if (locked.status !== "draft") throw new DeliveryNoteMovedGoodsError(note.deliveryNoteNumber)
+    if (locked.invoice.warrantyClaimId !== null) throw new WarrantyDeliveryNoteError(note.deliveryNoteNumber)
+    const now = new Date()
+    await tx.deliveryNote.update({
+      where: { id },
+      data: { status: "cancelled", cancelReason: reason, cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now },
+    })
   })
   return getDeliveryNote(id)
 }

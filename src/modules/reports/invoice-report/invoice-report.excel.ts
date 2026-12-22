@@ -11,10 +11,12 @@ const paymentMethods: Record<string, string> = { cash: "Cash", credit: "Credit",
 
 const statusWords: Record<string, string> = {
   draft: "Draft",
+  prepared: "Prepared",
   paymentConfirmed: "Payment confirmed",
   creditConfirmed: "Credit confirmed",
   finalized: "Finalized",
   cancelled: "Cancelled",
+  cancelledAfterPrepared: "Cancelled after prepared",
   cancelledAfterFinalized: "Cancelled after finalized",
 }
 

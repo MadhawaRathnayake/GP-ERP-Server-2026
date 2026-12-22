@@ -386,14 +386,14 @@ async function assertLines(tx: Tx, lines: readonly Line[], transferId: number | 
       select: {
         invoiceNumber: true,
         status: true,
-        deliveryNote: { select: { status: true } },
+        deliveryNotes: { where: { status: "draft" }, select: { id: true } },
         items: { where: { productId: line.productId, isDeleted: false }, select: { quantity: true } },
       },
     })
     if (!invoice) throw new StockTransferInvoiceError(`Invoice ${line.invoiceId} doesn't exist`)
     const number = invoice.invoiceNumber ?? `Invoice ${line.invoiceId}`
     if (invoice.status !== "finalized") throw new StockTransferInvoiceError(`${number} isn't finalized, so it has no committed stock to move`)
-    if (invoice.deliveryNote?.status !== "draft") throw new StockTransferInvoiceError(`${number}'s delivery note is already issued or cancelled`)
+    if (invoice.deliveryNotes.length === 0) throw new StockTransferInvoiceError(`${number} has no draft delivery note: it is already issued or cancelled`)
     const sold = invoice.items.reduce((total, item) => total + item.quantity, 0)
     if (sold === 0) throw new StockTransferInvoiceError(`${sku} isn't on ${number}`)
     const elsewhere = await tx.stockTransferItem.findMany({

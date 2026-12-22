@@ -37,6 +37,7 @@ beforeAll(async () => {
     "DELIVERY_NOTES.SET_ISSUER",
     "DELIVERY_NOTES.SET_DISPATCH",
     "DELIVERY_NOTES.CONFIRM_DELIVERED",
+    "DELIVERY_NOTES.CANCEL",
   ])
   other = await signIn(app, [])
   viewer = await signIn(app, ["DELIVERY_NOTES.VIEW"])
@@ -194,5 +195,28 @@ describe("dispatch and delivered", () => {
     await db.deliveryNote.update({ where: { id: smallNoteId }, data: { status: "cancelled" } })
     expect((await deliver(user, smallNoteId)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
     expect((await dispatch(user, { dispatchDate: today, deliveryMethod: null }, smallNoteId)).json().error.code).toBe("DELIVERY_NOTE_NOT_ISSUED")
+  })
+})
+
+describe("cancel", () => {
+  const cancel = (who: TestUser, id: number, payload: object = { reason: "Test: wrong note" }) =>
+    app.inject({ method: "POST", url: `/api/v1/delivery-notes/${id}/cancel`, headers: { cookie: who.cookie }, payload })
+
+  it("needs DELIVERY_NOTES.CANCEL and a reason", async () => {
+    expect((await cancel(viewer, draftOnlyId)).statusCode).toBe(403)
+    expect((await cancel(user, draftOnlyId, { reason: " " })).statusCode).toBe(400)
+  })
+
+  it("never cancels a note that moved goods", async () => {
+    expect((await cancel(user, noteId)).json().error.code).toBe("DELIVERY_NOTE_MOVED_GOODS")
+    expect((await db.deliveryNote.findUniqueOrThrow({ where: { id: noteId } })).status).toBe("delivered")
+  })
+
+  it("cancels a draft with its reason, then refuses it again", async () => {
+    const res = await cancel(user, draftOnlyId)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ status: "cancelled", cancelReason: "Test: wrong note", cancelledBy: user.id, canceller: { id: user.id } })
+    expect(res.json().cancelledAt).not.toBeNull()
+    expect((await cancel(user, draftOnlyId)).json().error.code).toBe("DELIVERY_NOTE_CANCELLED")
   })
 })

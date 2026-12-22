@@ -5,7 +5,7 @@ import { paginate } from "#http/pagination.js"
 import type { ApprovalScreen } from "#modules/admin/approvals/approvals.rules.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
 import { parseOrderSearch } from "#modules/sales/sales-overview/sales-overview.rules.search.js"
-import { procurementStage, procurementSteps, type Recorded } from "./purchase-overview.rules.lifecycle.js"
+import { procurementStage, procurementSteps, type Approved } from "./purchase-overview.rules.lifecycle.js"
 import { countProcurementOrders, findProcurementOrderIds } from "./purchase-overview.service.query.js"
 import type { ListProcurementOrdersQuery } from "./purchase-overview.schema.js"
 
@@ -29,6 +29,7 @@ const summaryInclude = {
   goodsReceivedNotes: {
     where: { isDeleted: false },
     include: {
+      creator: person,
       items: { ...lines, select: { productId: true, orderedQuantity: true, receivedQuantity: true } },
       deliveries: { where: { isDeleted: false }, orderBy: { deliveryNo: "asc" }, include: { creator: person } },
     },
@@ -111,7 +112,7 @@ async function approvalsOf(orders: { id: number; purchaseOrder: { id: number } |
 
 type Approvals = Awaited<ReturnType<typeof approvalsOf>>
 
-const latestApproval = (decisions: ApprovalRow[]): Recorded | null => decisions.findLast((d) => d.decision === "approved") ?? null
+const latestApproval = (decisions: ApprovalRow[]): Approved | null => decisions.findLast((d) => d.decision === "approved") ?? null
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
 
@@ -158,7 +159,6 @@ function toSummary(order: SummaryRow, approvals: Approvals) {
     approved: latestApproval(approvals("INTERNAL_REQUISITIONS", order.id)),
     purchaseOrder: purchaseOrder && { ...purchaseOrder, approved: latestApproval(approvals("PURCHASE_ORDERS", purchaseOrder.id)) },
     goodsReceivedNote,
-    outstandingQuantity: quantities.outstanding,
   }
   const stage = procurementStage(lifecycle)
   const receivedDates = deliveries.map((d) => d.receivedDate.getTime())

@@ -74,7 +74,7 @@ const invoiceInclude = {
   salesOrder: { select: { id: true, orderNumber: true } },
   warrantyClaim: { select: { id: true, troubleshootNumber: true } },
   quotation: { select: { id: true, quotationNumber: true } },
-  deliveryNote: { select: { id: true, deliveryNoteNumber: true, status: true, issuedAt: true } },
+  deliveryNotes: { orderBy: { id: "desc" }, take: 1, select: { id: true, deliveryNoteNumber: true, status: true, issuedAt: true } },
   items: { where: { isDeleted: false }, orderBy: { lineNo: "asc" }, include: { product: { select: { sku: true, title: true } } } },
 } satisfies Prisma.InvoiceInclude
 
@@ -157,13 +157,14 @@ async function matchedUnitIds(invoiceIds: number[], patterns: string[]) {
  * The invoice as the finder shows it. A product's units go on its first line: a product is normally on one line, and a
  * unit doesn't record which of two lines of the same product it was sold on.
  */
-function toFoundInvoice({ items, ...invoice }: FoundRow, units: SoldUnit[], matchedIds: Set<number>) {
+function toFoundInvoice({ items, deliveryNotes, ...invoice }: FoundRow, units: SoldUnit[], matchedIds: Set<number>) {
   const ownUnits = units.filter((unit) => unit.invoiceId === invoice.id)
   const firstLineOf = new Map<string, number>()
   for (const item of items) if (!firstLineOf.has(item.productId)) firstLineOf.set(item.productId, item.id)
 
   return {
     ...invoice,
+    deliveryNote: deliveryNotes[0] ?? null,
     lines: items.map((item) => {
       const lineUnits = firstLineOf.get(item.productId) === item.id ? ownUnits.filter((unit) => unit.productId === item.productId) : []
       const matched = lineUnits.filter((unit) => matchedIds.has(unit.id))

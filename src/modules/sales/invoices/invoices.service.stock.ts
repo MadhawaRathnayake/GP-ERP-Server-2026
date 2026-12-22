@@ -37,11 +37,29 @@ export async function finalizeStock(
 }
 
 /**
- * Cancelling's stock, in the caller's transaction after it has locked the invoice, and its delivery note cancelled. A
- * finalized invoice's stock becomes available again: released when its delivery note wasn't issued (the goods never
- * left; what is on a stock transfer becomes available when the transfer gives it back), returned into the warehouse it
- * was issued from when it was; its units go back in stock. Any other's scanned units are released. Also used by
- * warranty invoices.
+ * A sales invoice's cancel, in the caller's transaction after it has checked that its delivery note is cancelled, so the
+ * goods never left. A finalized one's still-committed stock is released (what is on a stock transfer becomes available
+ * when the transfer gives it back) and its sold units go back in stock; any other's scanned units are released.
+ */
+export async function cancelSaleStock(
+  tx: Prisma.TransactionClient,
+  invoiceId: number,
+  invoice: { status: InvoiceStatus; invoiceNumber: string | null; items: readonly StockNeed[] },
+  actor: Actor,
+) {
+  if (invoice.status !== "finalized") return releaseAllPicks(tx, invoiceId, actor)
+  const needs = quantitiesByProduct(invoice.items)
+  const source = { invoiceId, reference: invoice.invoiceNumber, remarks: "Invoice cancelled" }
+  await lockProducts(tx, needs.map((need) => need.productId))
+  await release(tx, await stillCommitted(tx, invoiceId, needs), source, actor)
+  await returnSoldUnits(tx, invoiceId, invoice.invoiceNumber, null, actor)
+}
+
+/**
+ * A warranty invoice's cancel, in the caller's transaction after it has locked the invoice. A finalized one's stock
+ * becomes available again: released when its delivery note wasn't issued, returned into the warehouse it was issued
+ * from when it was (a reverse issue); its units go back in stock and its delivery note is cancelled with it. Any other's
+ * scanned units are released.
  */
 export async function cancelStock(
   tx: Prisma.TransactionClient,

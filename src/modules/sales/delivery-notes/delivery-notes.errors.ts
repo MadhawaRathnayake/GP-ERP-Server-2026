@@ -20,6 +20,26 @@ export class DeliveryNoteWarehouseRequiredError extends AppError {
   }
 }
 
+/** Rule 6 of docs/decisions/document-lifecycles.md: a note that moved goods is corrected by a return, never cancelled. */
+export class DeliveryNoteMovedGoodsError extends AppError {
+  constructor(deliveryNoteNumber: string) {
+    super(409, "DELIVERY_NOTE_MOVED_GOODS", `Delivery note ${deliveryNoteNumber} is issued: its goods have left the warehouse, so it can't be cancelled`)
+  }
+}
+
+export class DeliveryNoteCancelledError extends AppError {
+  constructor(deliveryNoteNumber: string) {
+    super(409, "DELIVERY_NOTE_CANCELLED", `Delivery note ${deliveryNoteNumber} is already cancelled`)
+  }
+}
+
+/** A warranty claim's note goes with its claim: the warranty invoice is cancelled instead. */
+export class WarrantyDeliveryNoteError extends AppError {
+  constructor(deliveryNoteNumber: string) {
+    super(409, "WARRANTY_DELIVERY_NOTE", `Delivery note ${deliveryNoteNumber} belongs to a warranty claim: cancel its warranty invoice instead`)
+  }
+}
+
 /** The dispatch details and Confirm Delivered are for an issued note only, as in the old system. */
 export class DeliveryNoteNotIssuedError extends AppError {
   constructor(id: number, status: string) {

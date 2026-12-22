@@ -119,7 +119,7 @@ describe("purchase orders", () => {
     expect(po.grandTotal).toBe(po.subtotal - po.discountTotal + po.taxTotal)
 
     const ir = (await send(user, "GET", `/internal-requisitions/${irId}`)).json()
-    expect(ir).toMatchObject({ status: "approved", purchaseOrder: { id, status: "pending" }, approvals: [{ decision: "approved" }] })
+    expect(ir).toMatchObject({ status: "poCreated", purchaseOrder: { id, status: "pending" }, approvals: [{ decision: "approved" }] })
   })
 
   it("refuses a second PO for the same IR", async () => {
@@ -146,20 +146,20 @@ describe("purchase orders", () => {
     expect(edit.json().error.code).toBe("PURCHASE_ORDER_NOT_EDITABLE")
   })
 
-  it("cancels an approved PO and its IR, once", async () => {
+  it("refuses to cancel the IR while its PO is alive, naming the PO", async () => {
+    const res = await send(user, "POST", `/internal-requisitions/${irId}/cancel`, { reason: "Duplicate" })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().error.message).toMatch(/has already been created\. Cancel it before cancelling this internal requisition\./)
+  })
+
+  it("cancels an approved PO once, leaving its IR; then the IR can be cancelled", async () => {
     const res = await send(user, "POST", `/purchase-orders/${id}/cancel`, { reason: "Supplier closed" })
     expect(res.statusCode).toBe(200)
     expect(res.json()).toMatchObject({ status: "cancelledAfterApproved", cancelReason: "Supplier closed" })
-    const ir = (await send(user, "GET", `/internal-requisitions/${irId}`)).json()
-    expect(ir).toMatchObject({ status: "cancelledAfterApproved", cancelReason: "Supplier closed" })
-    expect((await send(user, "POST", `/purchase-orders/${id}/cancel`, { reason: "Again" })).statusCode).toBe(409)
-  })
-
-  it("cancelling the IR cancels its pending PO", async () => {
-    const ir = await requisition()
-    const po = (await send(user, "POST", "/purchase-orders", { internalRequisitionId: ir.id, supplierId, items: lines() })).json()
-    expect((await send(user, "POST", `/internal-requisitions/${ir.id}/cancel`, { reason: "Duplicate" })).statusCode).toBe(200)
-    expect((await send(user, "GET", `/purchase-orders/${po.id}`)).json()).toMatchObject({ status: "cancelled", cancelReason: "Duplicate" })
+    expect((await send(user, "GET", `/internal-requisitions/${irId}`)).json().status).toBe("poCreated")
+    expect((await send(user, "POST", `/purchase-orders/${id}/cancel`, { reason: "Again" })).json().error.code).toBe("PURCHASE_ORDER_CANCELLED")
+    const ir = await send(user, "POST", `/internal-requisitions/${irId}/cancel`, { reason: "Supplier closed" })
+    expect(ir.json().status).toBe("cancelledAfterFinalized")
   })
 
   it("orders an IR approved on save, and approves the PO on save when approval isn't required", async () => {
@@ -170,7 +170,7 @@ describe("purchase orders", () => {
       expect(ir.status).toBe("approved")
       const res = await send(creatorOnly, "POST", "/purchase-orders", { internalRequisitionId: ir.id, supplierId, items: lines() })
       expect(res.statusCode).toBe(201)
-      expect(res.json()).toMatchObject({ status: "approved", approvals: [{ decision: "approved", isAutomatic: true }] })
+      expect(res.json()).toMatchObject({ status: "approved", approvedAutomatically: true, approvals: [{ decision: "approved", isAutomatic: true }] })
     } finally {
       await requireApproval("INTERNAL_REQUISITIONS", true)
       await requireApproval("PURCHASE_ORDERS", true)

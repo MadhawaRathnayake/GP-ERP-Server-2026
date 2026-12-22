@@ -77,10 +77,12 @@ export const ALLOWED_FROM = {
 
 export const STATUS_WORDS: Record<InvoiceStatus, string> = {
   draft: "a draft",
+  prepared: "prepared",
   paymentConfirmed: "payment confirmed",
   creditConfirmed: "credit confirmed",
   finalized: "finalized",
   cancelled: "cancelled",
+  cancelledAfterPrepared: "cancelled",
   cancelledAfterFinalized: "cancelled",
 }
 

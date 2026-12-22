@@ -22,7 +22,7 @@ beforeAll(async () => {
     db.user.findFirstOrThrow({ select: { id: true } }),
     db.product.findFirstOrThrow({ select: { id: true } }),
     // A fee is only ever on a claim's invoice (Invoice_service_charge_check), one live invoice per claim.
-    db.troubleshoot.findFirstOrThrow({ where: { invoices: { none: { status: { notIn: ["cancelled", "cancelledAfterFinalized"] } } } }, select: { id: true } }),
+    db.troubleshoot.findFirstOrThrow({ where: { invoices: { none: { status: { notIn: ["cancelled", "cancelledAfterFinalized", "cancelledAfterPrepared"] } } } }, select: { id: true } }),
   ])
   base = { customerId: customer.id, salesManagerId: user.id, productId: product.id, branchId: await mainBranchId(), claimId: claim.id }
 })

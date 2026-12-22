@@ -12,7 +12,10 @@ export const deliveryNoteIdParams = z.object({ id: intId })
 
 export const deliveryNoteStatus = z
   .enum(["draft", "issued", "delivered", "cancelled"])
-  .describe("draft (made on invoice finalize) → issued (verifier and issuer added) → delivered (confirmed); cancelled with its invoice")
+  .describe(
+    "draft (made on invoice finalize) → issued (verifier and issuer added) → delivered (confirmed). Only a draft can be " +
+      "cancelled (the invoice keeps its stock committed and may get a new note); an issued or delivered one never",
+  )
 
 const party = z.object({ id: z.string(), name: z.string() })
 
@@ -55,6 +58,9 @@ export const deliveryNoteSummary = z.object({
   deliveredAt: z.date().nullable().describe("When it was confirmed delivered"),
   deliveredById: z.string().nullable(),
   deliveredBy: party.nullable(),
+  cancelReason: z.string().nullable().describe("Why the draft was cancelled; null on notes cancelled with their invoice before these rules"),
+  cancelledBy: z.string().nullable(),
+  cancelledAt: z.date().nullable(),
   branchId: z.number().int().describe("The branch of the user who finalized its invoice; GET /branches has its name"),
   createdBy: z.string().nullable(),
   createdAt: z.date(),
@@ -103,6 +109,7 @@ export const deliveryNote = deliveryNoteSummary.extend({
       .describe("The units scanned on the invoice (every unit of its serial-tracked lines, any of the others)"),
   }),
   creator: party.nullable(),
+  canceller: party.nullable(),
 })
 
 export const deliveryNotePage = pageResult(deliveryNoteSummary)
@@ -148,6 +155,8 @@ export const setDispatchBody = z.object({
     .nullable()
     .describe("How the goods go, in words (e.g. Company lorry, Courier: Domex); empty or null for none"),
 })
+
+export const cancelDeliveryNoteBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
 
 export type ListDeliveryNotesQuery = z.infer<typeof listDeliveryNotesQuery>
 export type SetItemVerifierBody = z.infer<typeof setItemVerifierBody>

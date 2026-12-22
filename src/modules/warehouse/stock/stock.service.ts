@@ -95,6 +95,13 @@ export async function lockProducts(tx: Tx, productIds: readonly string[]) {
 export const receive = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "received", warehouseId, changes, source, actor)
 
+/**
+ * A GRN delivery already in stock is edited down or moved to another warehouse: on hand and available go down, recorded
+ * as an adjustment on the GRN (the GRN's own checks ran first: the goods are still free there).
+ */
+export const takeBackReceived = (tx: Tx, warehouseId: number, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
+  move(tx, "adjusted", warehouseId, changes.map((change) => ({ ...change, quantity: -change.quantity })), source, actor)
+
 /** An invoice is finalized, or a part is added to a repair: no longer available, but still on the shelf until issued. */
 export const commit = (tx: Tx, changes: readonly StockChange[], source: StockMovementSource, actor: Actor) =>
   move(tx, "committed", null, changes, source, actor)

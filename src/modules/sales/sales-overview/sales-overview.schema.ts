@@ -80,7 +80,7 @@ export const salesOrderSummary = z.object({
   customer: party.extend({ code: z.string() }),
   quotation: quotationRef.nullable().describe("null for a direct invoice"),
   invoice: invoiceRef.nullable().describe("The current invoice: the one that isn't cancelled, else the latest cancelled one"),
-  deliveryNote: deliveryNoteRef.nullable().describe("The current invoice's, unless it was cancelled with the invoice"),
+  deliveryNote: deliveryNoteRef.nullable().describe("The current invoice's latest note, unless it is cancelled"),
   amount: z.object({
     value: money,
     source: z.enum(["invoice", "quotation"]).describe("The live invoice's total, else the quotation's"),

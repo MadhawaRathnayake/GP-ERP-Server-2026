@@ -1,11 +1,12 @@
 import type { DeliveryNoteStatus, InvoiceStatus, QuotationStatus, SalesDocumentType } from "#generated/prisma/client.js"
 
 // How far a sales order has got, worked out from its documents on every read (nothing about it is stored):
-//   quotation → confirmed (payment or credit) → invoiceDraft → invoiced → verified → issued → delivered
-// A direct invoice has no quotation steps. Service orders end at invoiced (they get no delivery note), and so does an
-// invoice imported from the old system without one. Pure: no database.
+//   quotation → confirmed (payment or credit) → invoiceDraft → invoicePrepared → invoiced → verified → issued → delivered
+// A direct invoice has no quotation steps. Only a sale is prepared (an imported one wasn't). Service orders end at
+// invoiced (they get no delivery note), and so does an invoice imported from the old system without one. Statuses
+// follow docs/decisions/document-lifecycles.md. Pure: no database.
 
-export const SALES_STEPS = ["quotation", "confirmed", "invoiceDraft", "invoiced", "verified", "issued", "delivered"] as const
+export const SALES_STEPS = ["quotation", "confirmed", "invoiceDraft", "invoicePrepared", "invoiced", "verified", "issued", "delivered"] as const
 export type SalesStepKey = (typeof SALES_STEPS)[number]
 
 /** Where an order is, in one word; the client words it ("Payment confirmed in quotation"). */
@@ -14,15 +15,18 @@ export const SALES_STAGES = [
   "paymentConfirmed",
   "creditConfirmed",
   "quotationCancelled",
-  "quotationAutoCancelled", // active and untouched for 3 months (quotations.service.expiry.ts)
+  "quotationExpired", // active and untouched for 3 days; still open (quotations.service.expiry.ts)
   "cancelledAfterPayment",
   "cancelledAfterCredit",
-  "invoiceCancelled", // the invoice was cancelled, which reopened the confirmed quotation for a new one
+  "invoiceCancelled", // before these rules, cancelling an invoice reopened its confirmed quotation for a new one
   "invoiceNotLinked", // imported: the quotation says invoiced, but its old invoice wasn't found
   "invoiceDraft",
-  "cancelledAtDraft", // a direct invoice cancelled while a draft
+  "cancelledAtDraft", // the invoice was cancelled while a draft
+  "invoicePrepared",
+  "cancelledAtPrepared", // the invoice was cancelled while prepared
   "invoiced",
-  "cancelledAfterInvoiced", // a direct invoice cancelled after it was finalized
+  "cancelledAfterInvoiced", // the invoice was cancelled after it was finalized
+  "deliveryNoteCancelled", // its draft delivery note was cancelled; the invoice waits for a new one
   "deliveryVerified",
   "deliveryIssued",
   "delivered",
@@ -57,7 +61,8 @@ export interface LifecycleInvoice {
   creator: { name: string } | null
   finalizedAt: Date | null
   finalizer: { name: string } | null
-  deliveryNote: LifecycleDeliveryNote | null
+  itemPreparer: { name: string } | null
+  deliveryNotes: LifecycleDeliveryNote[] // the latest first; only it is read
 }
 
 export interface LifecycleDeliveryNote {
@@ -77,7 +82,8 @@ export interface LifecycleOrder<I extends LifecycleInvoice = LifecycleInvoice> {
   invoices: I[] // every invoice of the order, cancelled ones included
 }
 
-export const isCancelledInvoice = (status: InvoiceStatus) => status === "cancelled" || status === "cancelledAfterFinalized"
+export const isCancelledInvoice = (status: InvoiceStatus) =>
+  status === "cancelled" || status === "cancelledAfterPrepared" || status === "cancelledAfterFinalized"
 
 /**
  * The invoice an order shows: the one that isn't cancelled (at most one, index "Invoice_salesOrderId_live_key"), else
@@ -87,26 +93,19 @@ export function currentInvoice<I extends LifecycleInvoice>(invoices: I[]): I | n
   return invoices.find((i) => !isCancelledInvoice(i.status)) ?? invoices.toSorted((a, b) => b.id - a.id)[0] ?? null
 }
 
-/** The delivery note an order shows: the current invoice's, unless it was cancelled with the invoice. */
-export function liveDeliveryNote<N extends LifecycleDeliveryNote>(invoice: { deliveryNote: N | null } | null): N | null {
-  const note = invoice?.deliveryNote
+/** The delivery note an order shows: the current invoice's latest, unless it is cancelled. */
+export function liveDeliveryNote<N extends LifecycleDeliveryNote>(invoice: { deliveryNotes: N[] } | null): N | null {
+  const note = invoice?.deliveryNotes[0]
   return note && note.status !== "cancelled" ? note : null
 }
 
 export function salesStage(order: LifecycleOrder): SalesStage {
   const invoice = currentInvoice(order.invoices)
-  if (invoice && !isCancelledInvoice(invoice.status)) {
-    if (invoice.status === "draft") return "invoiceDraft"
-    const note = liveDeliveryNote(invoice)
-    if (note?.status === "delivered") return "delivered"
-    if (note?.status === "issued") return "deliveryIssued"
-    if (note && (note.itemVerifier || note.oldItemVerifierName)) return "deliveryVerified"
-    return "invoiced"
-  }
-  // Without a live invoice the quotation says where the order is: cancelling an invoice gives the quotation back the
-  // status it had before.
+  if (invoice && !isCancelledInvoice(invoice.status)) return liveInvoiceStage(invoice)
+  // A cancelled invoice never changes its quotation, which stays invoiceCreated (or is cancelled after it): the
+  // invoice says where the order stopped. Before these rules, cancelling one reopened the quotation (invoiceCancelled).
   const quotation = order.quotation
-  if (!quotation) return invoice?.status === "cancelled" ? "cancelledAtDraft" : "cancelledAfterInvoiced"
+  if (!quotation || (invoice && QUOTATION_FINISHED.includes(quotation.status))) return cancelledInvoiceStage(invoice?.status)
   switch (quotation.status) {
     case "active":
       return "quotationCreated"
@@ -116,15 +115,35 @@ export function salesStage(order: LifecycleOrder): SalesStage {
       return invoice ? "invoiceCancelled" : "creditConfirmed"
     case "cancelled":
       return "quotationCancelled"
-    case "autoCancelled":
-      return "quotationAutoCancelled"
+    case "expired":
+      return "quotationExpired"
     case "cancelledAfterPayment":
       return "cancelledAfterPayment"
     case "cancelledAfterCredit":
       return "cancelledAfterCredit"
     case "invoiceCreated":
+    case "cancelledAfterFinalized":
       return "invoiceNotLinked"
   }
+}
+
+const QUOTATION_FINISHED: readonly QuotationStatus[] = ["invoiceCreated", "cancelledAfterFinalized"]
+
+function liveInvoiceStage(invoice: LifecycleInvoice): SalesStage {
+  if (invoice.status === "draft") return "invoiceDraft"
+  if (invoice.status === "prepared") return "invoicePrepared"
+  const note = liveDeliveryNote(invoice)
+  if (note?.status === "delivered") return "delivered"
+  if (note?.status === "issued") return "deliveryIssued"
+  if (note && (note.itemVerifier || note.oldItemVerifierName)) return "deliveryVerified"
+  if (invoice.deliveryNotes[0]?.status === "cancelled") return "deliveryNoteCancelled"
+  return "invoiced"
+}
+
+function cancelledInvoiceStage(status: InvoiceStatus | undefined): SalesStage {
+  if (status === "cancelled") return "cancelledAtDraft"
+  if (status === "cancelledAfterPrepared") return "cancelledAtPrepared"
+  return "cancelledAfterInvoiced"
 }
 
 // The step each stage has reached, and whether the order stopped there.
@@ -133,15 +152,18 @@ const REACHED: Record<SalesStage, { step: SalesStepKey; stopped: boolean }> = {
   paymentConfirmed: { step: "confirmed", stopped: false },
   creditConfirmed: { step: "confirmed", stopped: false },
   quotationCancelled: { step: "quotation", stopped: true },
-  quotationAutoCancelled: { step: "quotation", stopped: true },
+  quotationExpired: { step: "quotation", stopped: false }, // only a mark: it can still be confirmed
   cancelledAfterPayment: { step: "confirmed", stopped: true },
   cancelledAfterCredit: { step: "confirmed", stopped: true },
   invoiceCancelled: { step: "confirmed", stopped: false },
   invoiceNotLinked: { step: "invoiced", stopped: false },
   invoiceDraft: { step: "invoiceDraft", stopped: false },
   cancelledAtDraft: { step: "invoiceDraft", stopped: true },
+  invoicePrepared: { step: "invoicePrepared", stopped: false },
+  cancelledAtPrepared: { step: "invoicePrepared", stopped: true },
   invoiced: { step: "invoiced", stopped: false },
   cancelledAfterInvoiced: { step: "invoiced", stopped: true },
+  deliveryNoteCancelled: { step: "invoiced", stopped: false },
   deliveryVerified: { step: "verified", stopped: false },
   deliveryIssued: { step: "issued", stopped: false },
   delivered: { step: "delivered", stopped: false },
@@ -152,15 +174,20 @@ export function salesSteps(order: LifecycleOrder, stage: SalesStage = salesStage
   const invoice = currentInvoice(order.invoices)
   const note = liveDeliveryNote(invoice)
   const delivers =
-    order.type !== "service" && stage !== "invoiceNotLinked" && !(invoice?.isImported && !invoice.deliveryNote)
+    order.type !== "service" && stage !== "invoiceNotLinked" && !(invoice?.isImported && invoice.deliveryNotes.length === 0)
+  const prepares = order.type === "sales" && !invoice?.isImported
   const keys = SALES_STEPS.filter(
-    (key) => (order.quotation || (key !== "quotation" && key !== "confirmed")) && (delivers || (key !== "verified" && key !== "issued" && key !== "delivered")),
+    (key) =>
+      (order.quotation || (key !== "quotation" && key !== "confirmed")) &&
+      (prepares || key !== "invoicePrepared") &&
+      (delivers || (key !== "verified" && key !== "issued" && key !== "delivered")),
   )
 
   const recorded: Record<SalesStepKey, Pick<SalesStep, "at" | "by">> = {
     quotation: { at: order.quotation?.createdAt ?? null, by: person(order.quotation?.creator) },
     confirmed: { at: null, by: person(order.quotation?.confirmedBy) }, // no confirmation date is stored yet
     invoiceDraft: { at: invoice?.createdAt ?? null, by: person(invoice?.creator) },
+    invoicePrepared: { at: null, by: person(invoice?.itemPreparer) }, // no date is stored
     invoiced: { at: invoice?.finalizedAt ?? null, by: person(invoice?.finalizer) },
     verified: { at: null, by: person(note?.itemVerifier) ?? note?.oldItemVerifierName ?? null }, // no date is stored
     issued: { at: note?.issuedAt ?? null, by: person(note?.itemIssuer) ?? note?.oldItemIssuerName ?? null },

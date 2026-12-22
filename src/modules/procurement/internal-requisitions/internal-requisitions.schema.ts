@@ -3,6 +3,7 @@ import { dateOnly } from "#http/fields.js"
 import { pageQuery, pageResult, documentListLimit, onlySearchesAbove100, searchText } from "#http/pagination.js"
 import { approvalList } from "#modules/admin/approvals/approvals.schema.js"
 import { purchaseOrderStatus } from "#modules/procurement/purchase-orders/purchase-orders.schema.js"
+import { goodsReceivedNoteStatus } from "#modules/procurement/goods-received-notes/goods-received-notes.schema.js"
 
 const supplierId = z.string().regex(/^SUP\d{5,}$/, "Must be a supplier id like SUP00001")
 const productId = z.string().regex(/^PROD\d{6,}$/, "Must be a product id like PROD000001")
@@ -12,10 +13,11 @@ const intId = z.coerce.number().int().positive().max(2147483647)
 export const internalRequisitionIdParams = z.object({ id: intId })
 
 export const internalRequisitionStatus = z
-  .enum(["pending", "approved", "rejected", "cancelled", "cancelledAfterApproved"])
+  .enum(["pending", "approved", "rejected", "poCreated", "grnCreated", "cancelled", "cancelledAfterApproved", "cancelledAfterFinalized"])
   .describe(
     "pending → approved | rejected (or approved on save when approval is off). Editing a rejected one → pending. " +
-      "Cancelling an approved one → cancelledAfterApproved, any other → cancelled",
+      "approved → poCreated (local, its PO made) or grnCreated (international, its GRN made). Cancelling: " +
+      "cancelled (pending or rejected), cancelledAfterApproved, cancelledAfterFinalized (once its PO or GRN is cancelled)",
   )
 
 const party = z.object({ id: z.string(), name: z.string() })
@@ -67,9 +69,13 @@ export const internalRequisition = internalRequisitionSummary.extend({
     .object({ id: z.number().int(), purchaseOrderNumber: z.string(), status: purchaseOrderStatus })
     .nullable()
     .describe("Local IRs: their purchase order, once made"),
+  goodsReceivedNotes: z
+    .array(z.object({ id: z.number().int(), grnNumber: z.string(), status: goodsReceivedNoteStatus }))
+    .describe("Its GRN, once made (at most one)"),
   items: z.array(internalRequisitionItem),
   canceller: party.nullable(),
   approvals: approvalList,
+  approvedAutomatically: z.boolean().describe("Saved while approval was off: it has no Approved step (decision 8)"),
 })
 
 export const internalRequisitionPage = pageResult(internalRequisitionSummary)

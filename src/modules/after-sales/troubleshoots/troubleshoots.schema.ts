@@ -154,7 +154,7 @@ export const troubleshoot = troubleshootSummary.extend({
         id: z.number().int(),
         draftNumber: z.string(),
         invoiceNumber: z.string().nullable(),
-        status: z.enum(["draft", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterFinalized"]),
+        status: z.enum(["draft", "prepared", "paymentConfirmed", "creditConfirmed", "finalized", "cancelled", "cancelledAfterPrepared", "cancelledAfterFinalized"]),
         grandTotal: money,
       }),
     )

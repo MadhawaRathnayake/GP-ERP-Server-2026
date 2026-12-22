@@ -1,14 +1,20 @@
 import { describe, expect, it } from "vitest"
-import { addSerialsBody, createGoodsReceivedNoteBody, deliveryBody } from "../goods-received-notes.schema.js"
+import { addSerialsBody, deliveryBody, reasonBody } from "../goods-received-notes.schema.js"
 
-const base = { internalRequisitionId: 1, warehouseId: 1 }
+const base = { warehouseId: 1 }
 const line = (productId: string, quantity = 1, more: object = {}) => ({ productId, quantity, ...more })
 
-describe("createGoodsReceivedNoteBody", () => {
+describe("deliveryBody", () => {
   it("defaults to no supplier invoice, no remarks and no date (today)", () => {
-    const body = createGoodsReceivedNoteBody.parse({ ...base, items: [line("PROD000001"), line("PROD000002", 0)] })
+    const body = deliveryBody.parse({ ...base, items: [line("PROD000001"), line("PROD000002", 0)] })
     expect(body).toMatchObject({ supplierInvoiceNumber: null, remarks: null, items: [{ remarks: null }, { remarks: null, quantity: 0 }] })
     expect(body.receivedDate).toBeUndefined()
+  })
+
+  it("takes a date and an excess reason", () => {
+    expect(
+      deliveryBody.parse({ warehouseId: 2, receivedDate: "2026-12-01", items: [line("PROD000001", 5, { excessReason: " Free units " })] }),
+    ).toMatchObject({ warehouseId: 2, receivedDate: new Date("2026-12-01T00:00:00.000Z"), items: [{ excessReason: "Free units" }] })
   })
 
   it.each([
@@ -17,20 +23,18 @@ describe("createGoodsReceivedNoteBody", () => {
     ["a product twice", { ...base, items: [line("PROD000001"), line("PROD000001")] }],
     ["a negative quantity", { ...base, items: [line("PROD000001", -1)] }],
     ["a part of a unit", { ...base, items: [line("PROD000001", 1.5)] }],
-    ["no internal requisition", { warehouseId: 1, items: [line("PROD000001")] }],
-    ["no warehouse", { internalRequisitionId: 1, items: [line("PROD000001")] }],
+    ["no warehouse", { items: [line("PROD000001")] }],
     ["a blank supplier invoice number", { ...base, supplierInvoiceNumber: " ", items: [line("PROD000001")] }],
+    ["a blank excess reason", { ...base, items: [line("PROD000001", 1, { excessReason: " " })] }],
   ])("rejects %s", (_, body) => {
-    expect(createGoodsReceivedNoteBody.safeParse(body).success).toBe(false)
+    expect(deliveryBody.safeParse(body).success).toBe(false)
   })
 })
 
-describe("deliveryBody", () => {
-  it("is the same delivery without the order", () => {
-    expect(deliveryBody.parse({ warehouseId: 2, receivedDate: "2026-12-01", items: [line("PROD000001")] })).toMatchObject({
-      warehouseId: 2,
-      receivedDate: new Date("2026-12-01T00:00:00.000Z"),
-    })
+describe("reasonBody", () => {
+  it("needs a reason", () => {
+    expect(reasonBody.safeParse({ reason: " " }).success).toBe(false)
+    expect(reasonBody.parse({ reason: " Supplier stopped the line " })).toEqual({ reason: "Supplier stopped the line" })
   })
 })
 

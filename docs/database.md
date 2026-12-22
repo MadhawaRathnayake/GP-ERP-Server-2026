@@ -35,6 +35,10 @@ The row Prisma returns from `create` already contains them, so the API response 
 | `Customer.totalInvoices` | invoices (not built yet) | `0` until the first invoice |
 | `Role.isSystem` | migration `20261103150000_system_role` and the seed | `true` only on Super Admin ([automatic.md](automatic.md#permissions)) |
 | `Role.parentRoleId` | migration `20261109150000_role_hierarchy` for existing roles; then the role's creator | the managing role; `NULL` only on Super Admin |
+| `GoodsReceivedNoteDelivery.stockedAt` | the GRN service, when the delivery's goods go into stock (mark partially completed, or a delivery added after it) | `NULL` while only entered on a draft |
+| `DeliveryNote.cancelledBy`, `cancelledAt` | the delivery note service, when a draft note is cancelled (`POST /delivery-notes/:id/cancel`) | `NULL` unless cancelled; notes cancelled with their invoice before `20261222110100_sales_lifecycles_data` have none |
+| `Invoice.quotationStatusBefore` | no longer written (cancelling an invoice never changes its quotation) | the value older invoices were given; kept as history |
+| `GoodsReceivedNoteItem.receivedQuantity` | the GRN service, after every delivery change | the line's deliveries added up; above `orderedQuantity` only with `excessReason` |
 
 None of them is in a request schema, so clients can't send them. The app only shows them.
 
@@ -65,6 +69,7 @@ zod removes every key a request schema doesn't list. The create and update schem
 | UserDropdown | the dropdown's code, e.g. `SALES_MANAGER` | `USER_DROPDOWNS` in `modules/admin/dropdowns/dropdowns.rules.ts` | `SALES_MANAGER` |
 | ApprovalRule | the screen's code, e.g. `INTERNAL_REQUISITIONS` | `APPROVAL_SCREENS` in `modules/admin/approvals/approvals.rules.ts` | `INTERNAL_REQUISITIONS` |
 | Approval | integer | `autoincrement()` | `1` |
+| StockAdjustment | integer | `autoincrement()` | `1` |
 | RolePermission | `roleId` + `permissionId` together | | |
 | UserDropdownUser, UserDropdownRole | `dropdownId` + `userId` / `roleId` together | | |
 
@@ -93,7 +98,7 @@ zod removes every key a request schema doesn't list. The create and update schem
 - **Audit columns last**, in this order: `createdBy`, `createdAt`, `modifiedBy`, `modifiedAt`, `isDeleted`. Only
   `Session` and the link tables (`RolePermission`, `UserDropdownUser`, `UserDropdownRole`) go without them.
   `test/schema.test.ts` fails otherwise. It checks `schema.prisma`, not
-  the database: in the database, `Role.isSystem`, `Role.branchCode` and `Role.parentRoleId` sit after them because they were added to a table with data.
+  the database: in the database, `Role.isSystem`, `Role.branchCode` and `Role.parentRoleId` sit after them because they were added to a table with data; so do the GRN columns added by `20261222100000_procurement_lifecycles`.
 - **Time:** `@db.Timestamptz(3)`, stored in UTC. The frontend shows it in the company timezone (`Setting.timezone`).
 - **Money:** `Decimal @db.Decimal(14, 2)`, sent as a JSON number through `money` from `#http/fields.js`.
 - **`passwordHash` is never loaded** unless a query asks for it (`omit: { passwordHash: false }`), set globally in

@@ -2,6 +2,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
+import { goodsReceivedNote } from "#modules/procurement/goods-received-notes/goods-received-notes.schema.js"
 import {
   cancelInternalRequisitionBody,
   createInternalRequisitionBody,
@@ -16,6 +17,7 @@ import {
 import {
   approveInternalRequisition,
   cancelInternalRequisition,
+  createGoodsReceivedNoteFromRequisition,
   createInternalRequisition,
   getInternalRequisition,
   listInternalRequisitions,
@@ -122,13 +124,30 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: cancelInternalRequisitionBody,
         response: { 200: internalRequisition },
         description:
-          "An approved IR → cancelledAfterApproved, any other → cancelled; its purchase order is cancelled too. 409 " +
-          "`INTERNAL_REQUISITION_CANCELLED`, `PURCHASE_ORDER_NOT_CANCELLABLE` when its purchase order is completed, or " +
-          "`GOODS_ALREADY_RECEIVED` once a GRN has been approved; an open GRN is cancelled with it.",
+          "Pending or rejected → cancelled, approved → cancelledAfterApproved, poCreated or grnCreated → " +
+          "cancelledAfterFinalized. Never touches its PO or GRN: 409 `INTERNAL_REQUISITION_NOT_CANCELLABLE` while one is " +
+          "alive (cancel it first), `INTERNAL_REQUISITION_CANCELLED` when already cancelled.",
       },
       config: { permission: "INTERNAL_REQUISITIONS.CANCEL" },
     },
     (req) => cancelInternalRequisition(req.params.id, req.body.reason, actorOf(req)),
+  )
+
+  // "Create draft GRN" and "Finalize and create GRN": the same result; the client opens the GRN for the second.
+  app.post(
+    "/:id/goods-received-note",
+    {
+      schema: {
+        params: internalRequisitionIdParams,
+        response: { 201: goodsReceivedNote },
+        description:
+          "An approved international IR with no GRN: makes its draft GRN (nothing in stock) and sets the IR to " +
+          "grnCreated. 409 `INTERNAL_REQUISITION_SOURCE` for a local IR (its GRN comes from its PO), " +
+          "`GOODS_RECEIVED_NOTE_SOURCE` when it isn't approved or already has a GRN.",
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.CREATE" },
+    },
+    async (req, reply) => reply.status(201).send(await createGoodsReceivedNoteFromRequisition(req.params.id, actorOf(req), readRequestKey(req.headers))),
   )
 }
 

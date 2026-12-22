@@ -20,3 +20,21 @@ export class InternalRequisitionCancelledError extends AppError {
     super(409, "INTERNAL_REQUISITION_CANCELLED", `Internal requisition ${id} is already cancelled`)
   }
 }
+
+/** Its purchase order or GRN is alive: that one is cancelled first (decision 4). */
+export class InternalRequisitionNotCancellableError extends AppError {
+  constructor(nextDocumentNumber: string) {
+    super(
+      409,
+      "INTERNAL_REQUISITION_NOT_CANCELLABLE",
+      `${nextDocumentNumber} has already been created. Cancel it before cancelling this internal requisition.`,
+    )
+  }
+}
+
+/** A GRN is created from an international IR only; a local IR's comes from its purchase order. */
+export class InternalRequisitionSourceError extends AppError {
+  constructor(message: string) {
+    super(409, "INTERNAL_REQUISITION_SOURCE", message)
+  }
+}

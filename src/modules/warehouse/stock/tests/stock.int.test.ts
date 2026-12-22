@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { dbEvents } from "#cache/db-events.plugin.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepApprovalRule, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 import { STOCK_CHANGE_CHANNEL } from "../stock.events.js"
 import { checkStock } from "../stock.service.js"
 
@@ -11,6 +11,7 @@ let user: TestUser // can view, create and edit products, and adjust their stock
 let outsider: TestUser // signed in, no product permissions
 let productId: string
 let mainId: number // the Main warehouse's id
+let restoreAdjustmentRule: () => Promise<void>
 
 /** The product's stock as GET /stock and the live event send it, with `onHand` in Main. */
 const stockOf = (onHand: number, stockVersion: unknown) => ({
@@ -48,6 +49,7 @@ beforeAll(async () => {
   mainId = await mainWarehouseId()
   user = await signIn(app, ["PRODUCTS.VIEW", "PRODUCTS.CREATE", "PRODUCTS.EDIT", "PRODUCTS.ADJUST_STOCK"])
   outsider = await signIn(app, ["DASHBOARD.VIEW"])
+  restoreAdjustmentRule = await keepApprovalRule("STOCK_ADJUSTMENTS", false)
   const categoryId = (await db.category.create({ data: { name: `TEST-${Date.now()}` } })).id
   const res = await app.inject({
     method: "POST",
@@ -60,7 +62,9 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  await restoreAdjustmentRule()
   const testProduct = { product: { sku: { startsWith: "TEST-" } } }
+  await db.stockAdjustment.deleteMany({ where: testProduct })
   await db.priceMovement.deleteMany({ where: testProduct })
   await db.costMovement.deleteMany({ where: testProduct })
   await db.stockMovement.deleteMany({ where: testProduct })
@@ -94,9 +98,10 @@ describe("stock", () => {
 
     const res = await adjustStock(-2)
     expect(res.statusCode).toBe(200)
-    expect(res.json().stockVersion).toBeGreaterThan(before)
-    expect(res.json()).toMatchObject(stockOf(3, res.json().stockVersion))
-    expect(await announced).toEqual(stockOf(3, res.json().stockVersion))
+    const { product } = res.json()
+    expect(product.stockVersion).toBeGreaterThan(before)
+    expect(product).toMatchObject(stockOf(3, product.stockVersion))
+    expect(await announced).toEqual(stockOf(3, product.stockVersion))
   })
 
   it("keeps the version when an edit doesn't change stock", async () => {
@@ -122,7 +127,7 @@ describe("stock", () => {
     // The stream is open once the retry line arrives; only then is the change sure to reach it.
     while (!text.includes("retry:")) text += decoder.decode((await reader.read()).value, { stream: true })
 
-    const saved = (await adjustStock(4)).json()
+    const saved = (await adjustStock(4)).json().product
     const expected = `event: stock\ndata: ${JSON.stringify(stockOf(7, saved.stockVersion))}\n\n`
     while (!text.includes(expected)) text += decoder.decode((await reader.read()).value, { stream: true })
     await reader.cancel()

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import { checkStock } from "#modules/warehouse/stock/stock.service.js"
-import { cleanupTestUsers, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepApprovalRule, mainWarehouseId, replacementWarehouseId, signIn, startApp, type TestUser } from "#test/helpers.js"
 
 // Uses ERP-DB like every integration test, and also uses up IR, PO and GRN numbers. Changes the real
 // INTERNAL_REQUISITIONS and PURCHASE_ORDERS approval rules; afterAll puts them back.
@@ -14,7 +14,7 @@ let user: TestUser // every IR, PO and GRN permission
 let supplierId: string
 let productId: string // counted by quantity
 let serialProductId: string // tracked by serial number
-let savedRules: Awaited<ReturnType<typeof db.approvalRule.findMany>>
+const restoreRules: (() => Promise<void>)[] = []
 const stamp = Date.now()
 const serial = (n: number) => `TEST-GRN-${stamp}-${n}`
 
@@ -30,13 +30,13 @@ beforeAll(async () => {
     "PURCHASE_ORDERS.CANCEL",
     "GOODS_RECEIVED_NOTES.VIEW",
     "GOODS_RECEIVED_NOTES.CREATE",
+    "GOODS_RECEIVED_NOTES.EDIT",
+    "GOODS_RECEIVED_NOTES.COMPLETE",
+    "GOODS_RECEIVED_NOTES.CANCEL",
     "GOODS_RECEIVED_NOTES.ADD_SERIALS",
   ])
-  savedRules = await db.approvalRule.findMany({ where: { id: { in: [...SCREENS] } } })
   // IRs and POs are approved on save, so each test starts from an approved order.
-  for (const screen of SCREENS) {
-    await db.approvalRule.upsert({ where: { id: screen }, create: { id: screen, isRequired: false }, update: { isRequired: false } })
-  }
+  for (const screen of SCREENS) restoreRules.push(await keepApprovalRule(screen, false))
   // Test rows' names and codes start with TEST-, so afterAll can remove them.
   const categoryId = (await db.category.create({ data: { name: `TEST-${stamp}` } })).id
   const product = (sku: string, trackingType: "quantity" | "serial") =>
@@ -48,11 +48,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  for (const screen of SCREENS) {
-    const saved = savedRules.find((rule) => rule.id === screen)
-    if (saved) await db.approvalRule.update({ where: { id: screen }, data: saved })
-    else await db.approvalRule.deleteMany({ where: { id: screen } })
-  }
+  for (const restore of restoreRules) await restore()
   const byRequisition = { internalRequisition: { supplierId } }
   const ids = async <T extends { id: number }>(rows: Promise<T[]>) => (await rows).map((row) => row.id)
   const orders = await ids(db.purchaseOrder.findMany({ where: byRequisition, select: { id: true } }))
@@ -81,7 +77,7 @@ afterAll(async () => {
   await app.close()
 })
 
-const send = (method: "GET" | "POST", url: string, payload?: object) =>
+const send = (method: "GET" | "POST" | "PUT", url: string, payload?: object) =>
   app.inject({ method, url: `/api/v1${url}`, headers: { cookie: user.cookie }, ...(payload && { payload }) })
 
 const stockAvailable = async (id: string) => (await db.product.findUniqueOrThrow({ where: { id }, select: { stockAvailable: true } })).stockAvailable
@@ -114,57 +110,94 @@ const delivery = (counted: number, serials: number, more: object = {}) => ({
   ...more,
 })
 
+/** The draft GRN of an approved order, made through its PO (local) or its IR (international). */
+async function draftOf(order: { irId: number; poId: number | null }) {
+  const url = order.poId ? `/purchase-orders/${order.poId}/goods-received-note` : `/internal-requisitions/${order.irId}/goods-received-note`
+  const res = await send("POST", url)
+  expect(res.statusCode).toBe(201)
+  return res.json().id as number
+}
+
 describe("goods received notes", () => {
   let irId: number
   let poId: number | null
   let id: number
 
-  it("shows what the order has outstanding", async () => {
+  it("makes a draft GRN from the approved PO, which becomes grnCreated", async () => {
     const order = await approvedOrder()
     irId = order.irId
     poId = order.poId
-    const res = await send("GET", `/goods-received-notes/orders/${irId}`)
-    expect(res.statusCode).toBe(200)
-    expect(res.json()).toMatchObject({
-      purchaseOrder: { id: poId, status: "approved" },
-      lines: [
-        { productId, orderedQuantity: 8, receivedQuantity: 0, outstandingQuantity: 8 },
-        { productId: serialProductId, orderedQuantity: 3, receivedQuantity: 0, outstandingQuantity: 3 },
-      ],
-      goodsReceivedNote: null,
-      blockedReason: null,
-    })
-  })
-
-  it("refuses more than is outstanding", async () => {
-    const res = await send("POST", "/goods-received-notes", { internalRequisitionId: irId, ...delivery(9, 0) })
-    expect(res.statusCode).toBe(409)
-    expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_QUANTITY")
-  })
-
-  it("records the first delivery: makes the GRN and puts every product in stock at once", async () => {
-    const res = await send("POST", "/goods-received-notes", { internalRequisitionId: irId, receivedDate: "2026-11-10", ...delivery(5, 2) })
-    expect(res.statusCode).toBe(201)
-    id = res.json().id
+    id = await draftOf(order)
+    const res = await send("GET", `/goods-received-notes/${id}`)
     expect(res.json()).toMatchObject({
       grnNumber: expect.stringMatching(/^GR\d{2}[A-Z]{3}01\d{6}$/),
-      status: "partiallyCompleted",
+      status: "draft",
       items: [
-        { productId, orderedQuantity: 8, receivedQuantity: 5, outstandingQuantity: 3, serialsMissing: 0 },
-        { productId: serialProductId, orderedQuantity: 3, receivedQuantity: 2, outstandingQuantity: 1, serialsEntered: 0, serialsMissing: 2 },
+        { productId, orderedQuantity: 8, receivedQuantity: 0, shortQuantity: 8, excessQuantity: 0 },
+        { productId: serialProductId, orderedQuantity: 3, receivedQuantity: 0, shortQuantity: 3 },
       ],
-      deliveries: [{ deliveryNo: 1, receivedDate: "2026-11-10", supplierInvoiceNumber: "INV-1", items: [{ productId, quantity: 5 }, { productId: serialProductId, quantity: 2 }] }],
+      deliveries: [],
     })
-    expect(await stockAvailable(productId)).toBe(5)
-    // Serial numbers are optional: the serial product's goods are in stock without them.
-    expect(await stockAvailable(serialProductId)).toBe(2)
-    const movement = await db.stockMovement.findFirstOrThrow({ where: { productId } })
-    expect(movement).toMatchObject({ quantity: 5, balanceAfter: 5, reference: res.json().grnNumber })
+    expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: poId! } })).status).toBe("grnCreated")
+    expect((await db.internalRequisition.findUniqueOrThrow({ where: { id: irId } })).status).toBe("poCreated")
   })
 
   it("allows one GRN per order", async () => {
-    const res = await send("POST", "/goods-received-notes", { internalRequisitionId: irId, ...delivery(1, 0) })
+    const res = await send("POST", `/purchase-orders/${poId}/goods-received-note`)
     expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_SOURCE")
+  })
+
+  it("enters a delivery on the draft without touching stock", async () => {
+    const res = await send("POST", `/goods-received-notes/${id}/deliveries`, { receivedDate: "2026-11-10", ...delivery(5, 2) })
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ status: "draft", deliveries: [{ deliveryNo: 1, stockedAt: null }], items: [{ receivedQuantity: 5, stockedQuantity: 0 }, {}] })
+    expect(await stockAvailable(productId)).toBe(0)
+  })
+
+  it("refuses an excess without a reason, and takes it with one", async () => {
+    const refused = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(9, 2))
+    expect(refused.json().error.code).toBe("GOODS_RECEIVED_NOTE_QUANTITY")
+    const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, {
+      ...delivery(9, 2),
+      items: [{ productId, quantity: 9, excessReason: "One free unit" }, { productId: serialProductId, quantity: 2 }],
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.json().items[0]).toMatchObject({ receivedQuantity: 9, excessQuantity: 1, excessReason: "One free unit" })
+    await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(5, 2))
+  })
+
+  it("refuses to cancel the PO while its GRN is alive, naming it", async () => {
+    const res = await send("POST", `/purchase-orders/${poId}/cancel`, { reason: "Changed our mind" })
+    expect(res.statusCode).toBe(409)
+    expect(res.json().error.message).toMatch(/has already been created\. Cancel it before cancelling this purchase order\./)
+  })
+
+  it("puts the entered goods in stock when marked partially completed", async () => {
+    const res = await send("POST", `/goods-received-notes/${id}/mark-partially-completed`)
+    expect(res.statusCode).toBe(200)
+    expect(res.json()).toMatchObject({ status: "partiallyCompleted", items: [{ stockedQuantity: 5 }, { stockedQuantity: 2 }] })
+    expect(await stockAvailable(productId)).toBe(5)
+    expect(await stockAvailable(serialProductId)).toBe(2)
+    expect(await checkStock([productId, serialProductId])).toEqual([])
+  })
+
+  it("refuses to cancel a GRN whose goods are in stock", async () => {
+    const res = await send("POST", `/goods-received-notes/${id}/cancel`, { reason: "Mistake" })
+    expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_STATUS")
+  })
+
+  it("moves the stock with an edited delivery: fewer, then another warehouse", async () => {
+    const fewer = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(4, 2))
+    expect(fewer.statusCode).toBe(200)
+    expect(await stockAvailable(productId)).toBe(4)
+
+    const replacementId = await replacementWarehouseId()
+    const moved = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(5, 2, { warehouseId: replacementId }))
+    expect(moved.statusCode).toBe(200)
+    const levels = await db.stockLevel.findMany({ where: { productId }, select: { warehouseId: true, onHand: true } })
+    expect(levels).toEqual(expect.arrayContaining([{ warehouseId: mainId, onHand: 0 }, { warehouseId: replacementId, onHand: 5 }]))
+    expect(await checkStock([productId, serialProductId])).toEqual([])
+    await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(5, 2))
   })
 
   it("adds serials to goods already in stock; refuses more than are missing", async () => {
@@ -174,154 +207,214 @@ describe("goods received notes", () => {
       units: [{ serialNumber: serial(1) }, { serialNumber: serial(2) }, { serialNumber: serial(3) }],
     })
     expect(tooMany.json().error.code).toBe("GOODS_RECEIVED_NOTE_SERIALS")
-
     const res = await send("POST", `/goods-received-notes/${id}/serials`, {
       warehouseId: mainId,
       productId: serialProductId,
       units: [{ serialNumber: serial(1) }, { serialNumber: serial(2) }],
     })
-    expect(res.statusCode).toBe(200)
-    expect(res.json()).toMatchObject({ status: "partiallyCompleted", items: [{}, { serialsEntered: 2, serialsMissing: 0 }] })
-    expect(await stockAvailable(serialProductId)).toBe(2)
-    const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(1) }, include: { goodsReceivedNoteDelivery: true } })
-    expect(unit).toMatchObject({ status: "inStock", goodsReceivedNoteDelivery: { goodsReceivedNoteId: id, deliveryNo: 1 } })
+    expect(res.json()).toMatchObject({ missesSerials: false, items: [{}, { serialsEntered: 2, serialsMissing: 0 }] })
   })
 
-  it("refuses serials for a counted line", async () => {
-    const res = await send("POST", `/goods-received-notes/${id}/serials`, { warehouseId: mainId, productId, units: [{ serialNumber: serial(9) }] })
-    expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_SERIALS")
+  it("refuses to take back fewer units than have serial numbers", async () => {
+    const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(5, 1))
+    expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_STOCK")
   })
 
-  it("refuses to cancel the order once goods have arrived", async () => {
-    const res = await send("POST", `/purchase-orders/${poId}/cancel`, { reason: "Changed our mind" })
-    expect(res.statusCode).toBe(409)
-    expect(res.json().error.code).toBe("GOODS_ALREADY_RECEIVED")
-  })
-
-  it("refuses a warehouse that doesn't exist", async () => {
-    const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { warehouseId: 2147483647 }))
-    expect(res.statusCode).toBe(400)
-  })
-
-  it("records the rest in a later delivery, finalized without S/Ns until the last serial is added", async () => {
-    const replacementId = await replacementWarehouseId()
-    const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { warehouseId: replacementId, supplierInvoiceNumber: "INV-2" }))
-    expect(res.statusCode).toBe(200)
-    expect(res.json()).toMatchObject({
-      status: "finalizedWithoutSerials",
-      deliveries: [{ deliveryNo: 1, warehouseId: mainId }, { deliveryNo: 2, warehouseId: replacementId }],
-    })
+  it("refuses to complete while goods are short, then completes once everything arrived", async () => {
+    expect((await send("POST", `/goods-received-notes/${id}/complete`)).json().error.code).toBe("GOODS_RECEIVED_NOTE_QUANTITY")
+    const later = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(3, 1, { supplierInvoiceNumber: "INV-2" }))
+    expect(later.json().deliveries[1].stockedAt).toBeNull()
+    expect(await stockAvailable(productId)).toBe(5)
+    const res = await send("POST", `/goods-received-notes/${id}/complete`)
+    expect(res.json()).toMatchObject({ status: "completed", missesSerials: true })
+    expect(res.json().deliveries[1].stockedAt).not.toBeNull()
     expect(await stockAvailable(productId)).toBe(8)
-    expect(await stockAvailable(serialProductId)).toBe(3)
-    expect((await db.purchaseOrder.findUniqueOrThrow({ where: { id: poId! } })).status).toBe("completed")
-
-    const done = await send("POST", `/goods-received-notes/${id}/serials`, {
-      warehouseId: replacementId,
-      productId: serialProductId,
-      units: [{ serialNumber: serial(3) }],
-    })
-    expect(done.json().status).toBe("completed")
-    expect(await stockAvailable(serialProductId)).toBe(3)
-    const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(3) }, include: { goodsReceivedNoteDelivery: true } })
-    expect(unit.goodsReceivedNoteDelivery?.deliveryNo).toBe(2)
-    // The first delivery went into Main, the second into Replacement, and the figures add up.
-    expect(unit.warehouseId).toBe(replacementId)
-    expect(unit.goodsReceivedNoteDelivery?.warehouseId).toBe(replacementId)
-    const levels = await db.stockLevel.findMany({
-      where: { productId: { in: [productId, serialProductId] } },
-      select: { productId: true, warehouseId: true, onHand: true },
-    })
-    expect(levels).toEqual(
-      expect.arrayContaining([
-        { productId, warehouseId: mainId, onHand: 5 },
-        { productId, warehouseId: replacementId, onHand: 3 },
-        { productId: serialProductId, warehouseId: mainId, onHand: 2 },
-        { productId: serialProductId, warehouseId: replacementId, onHand: 1 },
-      ]),
-    )
-    expect(levels).toHaveLength(4)
-    expect(await checkStock([productId, serialProductId])).toEqual([])
-  })
-
-  it("refuses a delivery once everything has arrived", async () => {
-    const res = await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(1, 0))
-    expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_SOURCE")
-    const order = await send("GET", `/goods-received-notes/orders/${irId}`)
-    expect(order.json()).toMatchObject({ goodsReceivedNote: { id, status: "completed" }, blockedReason: expect.any(String) })
   })
 
   it("lists and finds a GRN by a supplier invoice number", async () => {
     const res = await send("GET", `/goods-received-notes?q=INV-2&supplierId=${supplierId}`)
     expect(res.json()).toMatchObject({ total: 1, data: [{ id, status: "completed" }] })
   })
+})
 
-  it("receives an approved international IR, which has no PO", async () => {
+describe("an international order's GRN", () => {
+  it("is made from the IR, cancelled as a draft, and then the IR can be cancelled", async () => {
     const order = await approvedOrder(true)
-    const res = await send("POST", "/goods-received-notes", { internalRequisitionId: order.irId, ...delivery(8, 0) })
-    expect(res.statusCode).toBe(201)
-    expect(res.json()).toMatchObject({ status: "partiallyCompleted", internalRequisition: { isInternational: true, purchaseOrder: null } })
+    const id = await draftOf(order)
+    expect((await db.internalRequisition.findUniqueOrThrow({ where: { id: order.irId } })).status).toBe("grnCreated")
+
+    const refused = await send("POST", `/internal-requisitions/${order.irId}/cancel`, { reason: "Not needed" })
+    expect(refused.json().error.code).toBe("INTERNAL_REQUISITION_NOT_CANCELLABLE")
+
+    const cancelled = await send("POST", `/goods-received-notes/${id}/cancel`, { reason: "Made by mistake" })
+    expect(cancelled.json()).toMatchObject({ status: "cancelled", cancelReason: "Made by mistake" })
+    const ir = await send("POST", `/internal-requisitions/${order.irId}/cancel`, { reason: "Not needed" })
+    expect(ir.json().status).toBe("cancelledAfterFinalized")
+  })
+
+  it("is closed as completed incomplete with a reason", async () => {
+    const order = await approvedOrder(true)
+    const id = await draftOf(order)
+    await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(4, 0))
+    await send("POST", `/goods-received-notes/${id}/mark-partially-completed`)
+    const res = await send("POST", `/goods-received-notes/${id}/complete-incomplete`, { reason: "Supplier stopped the model" })
+    expect(res.json()).toMatchObject({ status: "completedIncomplete", incompleteReason: "Supplier stopped the model" })
   })
 })
 
 describe("a delivery saved twice with one Idempotency-Key", () => {
   let id: number
-  let createKey: string
 
-  const keyed = (url: string, payload: object, key?: string) =>
+  const addDelivery = (key?: string) =>
     app.inject({
       method: "POST",
-      url: `/api/v1/goods-received-notes${url}`,
+      url: `/api/v1/goods-received-notes/${id}/deliveries`,
       headers: key ? { cookie: user.cookie, "idempotency-key": key } : { cookie: user.cookie },
-      payload,
+      payload: delivery(1, 0),
     })
-  const addDelivery = (key?: string) => keyed(`/${id}/deliveries`, delivery(1, 0), key)
   const onHandInMain = async () =>
     (await db.stockLevel.findUnique({ where: { productId_warehouseId: { productId, warehouseId: mainId } }, select: { onHand: true } }))?.onHand ?? 0
   const movements = () => db.stockMovement.count({ where: { goodsReceivedNoteId: id, productId } })
 
   beforeAll(async () => {
-    const { irId } = await approvedOrder()
-    createKey = crypto.randomUUID()
-    const res = await keyed("", { internalRequisitionId: irId, ...delivery(1, 0) }, createKey)
-    expect(res.statusCode).toBe(201)
-    id = res.json().id
+    id = await draftOf(await approvedOrder())
+    await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(1, 0))
+    await send("POST", `/goods-received-notes/${id}/mark-partially-completed`)
   })
 
-  it("records each delivery once: no key as before, one key twice in a row or at once, and another key's delivery too", async () => {
+  it("records each delivery once: no key as before, one key twice in a row or at once", async () => {
     const onHand = await onHandInMain()
-
     expect((await addDelivery()).statusCode).toBe(200)
 
     const key = crypto.randomUUID()
     const first = await addDelivery(key)
     const again = await addDelivery(key)
-    expect([first.statusCode, again.statusCode]).toEqual([200, 200])
     expect(again.json()).toEqual(first.json())
 
     const together = crypto.randomUUID()
     const [a, b] = await Promise.all([addDelivery(together), addDelivery(together)])
     expect([a.statusCode, b.statusCode]).toEqual([200, 200])
-
-    const other = await addDelivery(crypto.randomUUID())
-    expect(other.json()).toMatchObject({
-      status: "partiallyCompleted",
-      items: [{ productId, orderedQuantity: 8, receivedQuantity: 5, outstandingQuantity: 3 }, { productId: serialProductId, receivedQuantity: 0 }],
-    })
-    expect(other.json().deliveries.map((row: { deliveryNo: number }) => row.deliveryNo)).toEqual([1, 2, 3, 4, 5])
+    expect(await movements()).toBe(1)
+    expect((await send("POST", `/goods-received-notes/${id}/mark-partially-completed`)).statusCode).toBe(200)
 
     expect(await db.goodsReceivedNoteDelivery.count({ where: { requestKey: { in: [key, together] } } })).toBe(2)
-    expect(await movements()).toBe(5)
-    expect(await onHandInMain()).toBe(onHand + 4)
+    expect(await movements()).toBe(4)
+    expect(await onHandInMain()).toBe(onHand + 3)
+    expect(await checkStock([productId, serialProductId])).toEqual([])
+  })
+})
+
+// Commitments, transfer reservations and sold units are set straight on the test rows (and put back), so each check
+// is tested on its own without making invoices or transfers.
+describe("editing a delivery already in stock", () => {
+  let id: number
+  let replacementId: number
+
+  const commit = (quantity: number) =>
+    db.product.update({ where: { id: productId }, data: { stockCommitted: { increment: quantity }, stockAvailable: { decrement: quantity } } })
+  const reserve = (quantity: number) =>
+    db.stockLevel.update({
+      where: { productId_warehouseId: { productId, warehouseId: mainId } },
+      data: { reserved: { increment: quantity } },
+    })
+  const levelsOf = (id: string) => db.stockLevel.findMany({ where: { productId: id }, select: { warehouseId: true, onHand: true } })
+
+  beforeAll(async () => {
+    replacementId = await replacementWarehouseId()
+    id = await draftOf(await approvedOrder())
+    await send("POST", `/goods-received-notes/${id}/deliveries`, delivery(4, 2))
+    await send("POST", `/goods-received-notes/${id}/mark-partially-completed`)
+  })
+
+  it("adds nothing when marked partially completed a second time", async () => {
+    const movements = await db.stockMovement.count({ where: { goodsReceivedNoteId: id } })
+    const again = await send("POST", `/goods-received-notes/${id}/mark-partially-completed`)
+    expect(again.statusCode).toBeGreaterThanOrEqual(400)
+    expect(await db.stockMovement.count({ where: { goodsReceivedNoteId: id } })).toBe(movements)
+  })
+
+  it("puts an increase into stock with one movement per product", async () => {
+    const before = await db.stockMovement.count({ where: { goodsReceivedNoteId: id, productId } })
+    const onHand = (await levelsOf(productId)).find((level) => level.warehouseId === mainId)?.onHand ?? 0
+    const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(6, 2))
+    expect(res.statusCode).toBe(200)
+    const movements = await db.stockMovement.findMany({ where: { goodsReceivedNoteId: id, productId }, orderBy: { id: "asc" } })
+    expect(movements).toHaveLength(before + 1)
+    expect(movements.at(-1)).toMatchObject({ quantity: 2, warehouseId: mainId })
+    expect((await levelsOf(productId)).find((level) => level.warehouseId === mainId)?.onHand).toBe(onHand + 2)
     expect(await checkStock([productId, serialProductId])).toEqual([])
   })
 
-  it("doesn't record the first delivery again when the create's retry arrives as a later delivery", async () => {
-    const onHand = await onHandInMain()
-    const retry = await keyed(`/${id}/deliveries`, delivery(1, 0), createKey)
-    expect(retry.statusCode).toBe(200)
-    expect(retry.json().deliveries).toHaveLength(5)
-    expect(retry.json().items[0].receivedQuantity).toBe(5)
-    expect(await movements()).toBe(5)
-    expect(await onHandInMain()).toBe(onHand)
+  it("refuses a decrease while the stock is committed to an invoice", async () => {
+    const available = await stockAvailable(productId)
+    await commit(available)
+    try {
+      const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(4, 2))
+      expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_STOCK")
+    } finally {
+      await commit(-available)
+    }
+  })
+
+  it("refuses a decrease while the stock is reserved for a transfer", async () => {
+    const level = await db.stockLevel.findUniqueOrThrow({ where: { productId_warehouseId: { productId, warehouseId: mainId } } })
+    const free = level.onHand - level.reserved
+    await reserve(free)
+    try {
+      const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(4, 2))
+      expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_STOCK")
+    } finally {
+      await reserve(-free)
+    }
+  })
+
+  it("moves to another warehouse while the product's stock is committed elsewhere", async () => {
+    const available = await stockAvailable(productId)
+    await commit(available)
+    try {
+      const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(6, 2, { warehouseId: replacementId }))
+      expect(res.statusCode).toBe(200)
+      expect(res.json().deliveries[0].warehouseId).toBe(replacementId)
+    } finally {
+      await commit(-available)
+    }
+    await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(6, 2))
+    expect(await checkStock([productId, serialProductId])).toEqual([])
+  })
+
+  it("refuses a warehouse move once a serial unit was sold", async () => {
+    await send("POST", `/goods-received-notes/${id}/serials`, { warehouseId: mainId, productId: serialProductId, units: [{ serialNumber: serial(50) }] })
+    const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(50) } })
+    const invoice = await db.invoice.findFirstOrThrow({ select: { id: true } })
+    await db.serialItem.update({ where: { id: unit.id }, data: { status: "sold", invoiceId: invoice.id } })
+    try {
+      const res = await send("PUT", `/goods-received-notes/${id}/deliveries/1`, delivery(6, 2, { warehouseId: replacementId }))
+      expect(res.json().error.code).toBe("GOODS_RECEIVED_NOTE_STOCK")
+    } finally {
+      await db.serialItem.update({ where: { id: unit.id }, data: { status: "inStock", invoiceId: null } })
+    }
+  })
+})
+
+describe("making a GRN twice with one Idempotency-Key", () => {
+  const make = (url: string, key: string) =>
+    app.inject({ method: "POST", url: `/api/v1${url}`, headers: { cookie: user.cookie, "idempotency-key": key } })
+
+  it("returns the same GRN from a PO", async () => {
+    const { poId } = await approvedOrder()
+    const key = crypto.randomUUID()
+    const first = await make(`/purchase-orders/${poId}/goods-received-note`, key)
+    const again = await make(`/purchase-orders/${poId}/goods-received-note`, key)
+    expect(first.statusCode).toBe(201)
+    expect(again.json().id).toBe(first.json().id)
+  })
+
+  it("returns the same GRN from an international IR", async () => {
+    const { irId } = await approvedOrder(true)
+    const key = crypto.randomUUID()
+    const first = await make(`/internal-requisitions/${irId}/goods-received-note`, key)
+    const again = await make(`/internal-requisitions/${irId}/goods-received-note`, key)
+    expect(first.statusCode).toBe(201)
+    expect(again.json().id).toBe(first.json().id)
   })
 })

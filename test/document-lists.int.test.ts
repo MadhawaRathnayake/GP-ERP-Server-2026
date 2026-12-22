@@ -124,8 +124,8 @@ describe("quotations list", () =>
     path: "quotations",
     expected: async () =>
       (await db.quotation.count({ where: recent })) +
-      (await db.quotation.count({ where: { ...older, status: { in: ["active", "creditConfirmed", "paymentConfirmed"] } } })),
-    isOpen: (row) => ["active", "creditConfirmed", "paymentConfirmed"].includes(row.status),
+      (await db.quotation.count({ where: { ...older, status: { in: ["active", "expired", "creditConfirmed", "paymentConfirmed"] } } })),
+    isOpen: (row) => ["active", "expired", "creditConfirmed", "paymentConfirmed"].includes(row.status),
     numberOf: (row) => row.quotationNumber,
     nameOf: (row) => row.customer.name,
   }))
@@ -161,12 +161,12 @@ describe("internal requisitions list", () =>
     path: "internal-requisitions",
     expected: async () =>
       (await db.internalRequisition.count({ where: recent })) +
-      (await db.internalRequisition.count({ where: { ...older, status: "pending" } })) +
+      (await db.internalRequisition.count({ where: { ...older, status: { in: ["pending", "approved"] } } })) +
       (await db.internalRequisition.count({
-        where: { ...older, status: "approved", goodsReceivedNotes: { none: { status: { in: ["finalizedWithoutSerials", "completed"] }, isDeleted: false } } },
+        where: { ...older, status: { in: ["poCreated", "grnCreated"] }, goodsReceivedNotes: { none: { status: { in: ["completed", "completedIncomplete", "cancelled"] }, isDeleted: false } } },
       })),
-    // An old approved one is open only while goods are still to arrive, which the row doesn't show; the count checks it.
-    isOpen: (row) => ["pending", "approved"].includes(row.status),
+    // An old one past approval is open only while goods are still to arrive, which the row doesn't show; the count checks it.
+    isOpen: (row) => ["pending", "approved", "poCreated", "grnCreated"].includes(row.status),
     numberOf: (row) => row.internalRequisitionNumber,
     nameOf: (row) => row.supplier.name,
   }))
@@ -176,8 +176,11 @@ describe("purchase orders list", () =>
     path: "purchase-orders",
     expected: async () =>
       (await db.purchaseOrder.count({ where: recent })) +
-      (await db.purchaseOrder.count({ where: { ...older, status: { in: ["pending", "approved"] } } })),
-    isOpen: (row) => ["pending", "approved"].includes(row.status),
+      (await db.purchaseOrder.count({ where: { ...older, status: { in: ["pending", "approved"] } } })) +
+      (await db.purchaseOrder.count({
+        where: { ...older, status: "grnCreated", internalRequisition: { goodsReceivedNotes: { none: { status: { in: ["completed", "completedIncomplete", "cancelled"] }, isDeleted: false } } } },
+      })),
+    isOpen: (row) => ["pending", "approved", "grnCreated"].includes(row.status),
     numberOf: (row) => row.purchaseOrderNumber,
     nameOf: (row) => row.supplier.name,
   }))
@@ -187,8 +190,8 @@ describe("goods received notes list", () =>
     path: "goods-received-notes",
     expected: async () =>
       (await db.goodsReceivedNote.count({ where: recent })) +
-      (await db.goodsReceivedNote.count({ where: { ...older, status: { not: "completed" } } })),
-    isOpen: (row) => row.status !== "completed",
+      (await db.goodsReceivedNote.count({ where: { ...older, status: { in: ["draft", "partiallyCompleted"] } } })),
+    isOpen: (row) => ["draft", "partiallyCompleted"].includes(row.status),
     numberOf: (row) => row.grnNumber,
     nameOf: (row) => row.supplier.name,
   }))

@@ -4,6 +4,7 @@ import { db } from "#core/db.js"
 import { checkStock } from "#modules/warehouse/stock/stock.service.js"
 import {
   cleanupTestUsers,
+  keepApprovalRule,
   keepUserDropdown,
   mainBranchId,
   mainWarehouseId,
@@ -29,6 +30,7 @@ let productId: string // quantity-tracked, 10 in Main
 let serialProductId: string // serial-tracked, 3 units in Main
 let customerId: string
 let savedRule: Awaited<ReturnType<typeof db.approvalRule.findUnique>>
+let restoreAdjustmentRule: () => Promise<void>
 let restoreVerifiers: () => Promise<void>
 let restoreIssuers: () => Promise<void>
 const transferIds: number[] = []
@@ -54,6 +56,7 @@ beforeAll(async () => {
     "INVOICES.APPROVE_CANCEL",
     "DELIVERY_NOTES.SET_VERIFIER",
     "DELIVERY_NOTES.SET_ISSUER",
+    "DELIVERY_NOTES.CANCEL",
   ])
   viewer = await signIn(app, ["STOCK_TRANSFERS.VIEW"])
   mainId = await mainWarehouseId()
@@ -61,6 +64,7 @@ beforeAll(async () => {
   branchId = await mainBranchId()
   savedRule = await db.approvalRule.findUnique({ where: { id: "STOCK_TRANSFERS" } })
   await db.approvalRule.upsert({ where: { id: "STOCK_TRANSFERS" }, create: { id: "STOCK_TRANSFERS", isRequired: true }, update: { isRequired: true } })
+  restoreAdjustmentRule = await keepApprovalRule("STOCK_ADJUSTMENTS", false)
   restoreVerifiers = await keepUserDropdown("ITEM_VERIFIER")
   restoreIssuers = await keepUserDropdown("ITEM_ISSUER")
   for (const code of ["ITEM_VERIFIER", "ITEM_ISSUER"]) await pickDropdownUsers(code, [user.id, viewer.id])
@@ -87,6 +91,7 @@ afterAll(async () => {
   await db.stockTransferReceipt.deleteMany({ where: transfer })
   await db.serialItemMovement.deleteMany({ where: { serialItem: { product: { sku } } } })
   await db.serialItem.deleteMany({ where: { product: { sku } } })
+  await db.stockAdjustment.deleteMany({ where: { product: { sku } } })
   await db.stockMovement.deleteMany({ where: { product: { sku } } })
   await db.stockTransferItem.deleteMany({ where: transfer })
   await db.stockTransfer.deleteMany({ where: { id: { in: transferIds } } })
@@ -103,6 +108,7 @@ afterAll(async () => {
   await db.category.deleteMany({ where: { name: `TEST-${stamp}` } })
   if (savedRule) await db.approvalRule.update({ where: { id: savedRule.id }, data: savedRule })
   else await db.approvalRule.deleteMany({ where: { id: "STOCK_TRANSFERS" } })
+  await restoreAdjustmentRule()
   await restoreVerifiers()
   await restoreIssuers()
   await cleanupTestUsers()
@@ -311,7 +317,7 @@ describe("moving an invoice's stock", () => {
     })
     expect(draft.statusCode).toBe(201)
     const invoiceId: number = draft.json().id
-    await db.invoice.update({ where: { id: invoiceId }, data: { itemPreparerId: user.id } }) // a sale is finalized with its preparer
+    await db.invoice.update({ where: { id: invoiceId }, data: { itemPreparerId: user.id, status: "prepared" } }) // a sale is finalized once prepared
     expect((await app.inject({ method: "POST", url: `/api/v1/invoices/${invoiceId}/finalize`, headers: { cookie: user.cookie } })).statusCode).toBe(200)
     return invoiceId
   }
@@ -359,6 +365,9 @@ describe("moving an invoice's stock", () => {
     const { id } = made.json()
 
     const invoices = (url: string, payload?: object) => app.inject({ method: "POST", url: `/api/v1/invoices/${invoiceId}${url}`, headers: { cookie: user.cookie }, payload })
+    const noteId = (await deliveryNote(invoiceId)).id
+    const noteCancelled = await app.inject({ method: "POST", url: `/api/v1/delivery-notes/${noteId}/cancel`, headers: { cookie: user.cookie }, payload: { reason: "Test" } })
+    expect(noteCancelled.json().status).toBe("cancelled")
     let cancelled = await invoices("/cancel", { reason: "Test" })
     // Whether invoice cancellations need approval is the admin's setting (Admin → Approvals).
     if (cancelled.json().cancelRequestedAt && cancelled.json().status === "finalized") cancelled = await invoices("/cancel/approve")

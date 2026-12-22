@@ -4,6 +4,7 @@ import { approvalScreenParams, rejectBody, updateApprovalRuleBody } from "../app
 describe("approvalScreenParams", () => {
   it("accepts only screens defined in approvals.rules.ts", () => {
     expect(approvalScreenParams.safeParse({ screen: "INTERNAL_REQUISITIONS" }).success).toBe(true)
+    expect(approvalScreenParams.safeParse({ screen: "STOCK_ADJUSTMENTS" }).success).toBe(true)
     expect(approvalScreenParams.safeParse({ screen: "INVOICES" }).success).toBe(false)
   })
 })

@@ -2,6 +2,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { actorOf } from "#security/auth.plugin.js"
 import { dropdownUserList } from "#modules/admin/dropdowns/dropdowns.schema.js"
 import {
+  cancelDeliveryNoteBody,
   deliveryNote,
   deliveryNoteIdParams,
   deliveryNoteIdsQuery,
@@ -13,6 +14,7 @@ import {
   setItemVerifierBody,
 } from "./delivery-notes.schema.js"
 import {
+  cancelDeliveryNote,
   confirmDelivered,
   getDeliveryNote,
   listDeliveryNotes,
@@ -24,7 +26,7 @@ import {
   setItemVerifier,
 } from "./delivery-notes.service.js"
 
-// Notes are made and cancelled by their invoice (finalize / cancel), so there's no create or delete here.
+// Notes are made by their invoice (finalize, or a new note after a cancelled one), so there's no create or delete here.
 const routes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     "/",
@@ -134,12 +136,28 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         params: deliveryNoteIdParams,
         response: { 200: deliveryNote },
         description:
-          "Confirms the note delivered, with when and by whom; no stock moves. Issued notes only (409 `DELIVERY_NOTE_NOT_ISSUED`). " +
-          "Cancelling the invoice afterwards still returns its goods.",
+          "Confirms the note delivered, with when and by whom; no stock moves. Issued notes only (409 `DELIVERY_NOTE_NOT_ISSUED`).",
       },
       config: { permission: "DELIVERY_NOTES.CONFIRM_DELIVERED" },
     },
     (req) => confirmDelivered(req.params.id, actorOf(req)),
+  )
+
+  app.post(
+    "/:id/cancel",
+    {
+      schema: {
+        params: deliveryNoteIdParams,
+        body: cancelDeliveryNoteBody,
+        response: { 200: deliveryNote },
+        description:
+          "Cancels a draft note with a reason. Nothing moves: the invoice keeps its stock committed and may get a new note " +
+          "(POST /invoices/:id/delivery-note). 409 `DELIVERY_NOTE_MOVED_GOODS` (issued or delivered: never cancelled), " +
+          "`DELIVERY_NOTE_CANCELLED`, `WARRANTY_DELIVERY_NOTE`.",
+      },
+      config: { permission: "DELIVERY_NOTES.CANCEL" },
+    },
+    (req) => cancelDeliveryNote(req.params.id, req.body.reason, actorOf(req)),
   )
 }
 

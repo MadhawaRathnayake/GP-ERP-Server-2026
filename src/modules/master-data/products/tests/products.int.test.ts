@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { App } from "#app.js"
 import { db } from "#core/db.js"
-import { cleanupTestUsers, mainWarehouseId, putStockInMain, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
+import { cleanupTestUsers, keepApprovalRule, mainWarehouseId, putStockInMain, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 
 let app: App
 let user: TestUser // can view, create, edit and delete products, and adjust their stock
 let outsider: TestUser // signed in, no product permissions
 let categoryId: string
+let restoreAdjustmentRule: () => Promise<void>
 const sku = `TEST-${Date.now()}`
 
 beforeAll(async () => {
@@ -14,10 +15,13 @@ beforeAll(async () => {
   user = await signIn(app, ["PRODUCTS.VIEW", "PRODUCTS.CREATE", "PRODUCTS.EDIT", "PRODUCTS.DELETE", "PRODUCTS.ADJUST_STOCK"])
   outsider = await signIn(app, ["DASHBOARD.VIEW"])
   categoryId = (await db.category.create({ data: { name: `TEST-${Date.now()}` } })).id
+  restoreAdjustmentRule = await keepApprovalRule("STOCK_ADJUSTMENTS", false)
 })
 
 afterAll(async () => {
+  await restoreAdjustmentRule()
   const testProduct = { product: { sku: { startsWith: "TEST-" } } }
+  await db.stockAdjustment.deleteMany({ where: testProduct })
   await db.priceMovement.deleteMany({ where: testProduct })
   await db.costMovement.deleteMany({ where: testProduct })
   await db.stockMovement.deleteMany({ where: testProduct })
@@ -27,6 +31,9 @@ afterAll(async () => {
   await cleanupTestUsers()
   await app.close()
 })
+
+const setAdjustmentApproval = (isRequired: boolean) =>
+  db.approvalRule.upsert({ where: { id: "STOCK_ADJUSTMENTS" }, create: { id: "STOCK_ADJUSTMENTS", isRequired }, update: { isRequired } })
 
 describe("products", () => {
   let id: string
@@ -93,8 +100,8 @@ describe("products", () => {
     })
 
     it("add and take stock, each recorded with its reason", async () => {
-      expect((await adjust(id, { quantity: 5, reason: "Opening count" })).json()).toMatchObject({ stockAvailable: 5, modifiedBy: user.id })
-      expect((await adjust(id, { quantity: -2, reason: "Damaged" })).json()).toMatchObject({ stockAvailable: 3 })
+      expect((await adjust(id, { quantity: 5, reason: "Opening count" })).json().product).toMatchObject({ stockAvailable: 5, modifiedBy: user.id })
+      expect((await adjust(id, { quantity: -2, reason: "Damaged" })).json().product).toMatchObject({ stockAvailable: 3 })
       const stock = await db.stockMovement.findMany({ where: { productId: id }, orderBy: { id: "asc" } })
       expect(stock.map((m) => [m.quantity, m.balanceAfter, m.remarks, m.reference, m.createdBy])).toEqual([
         [5, 5, "Opening count", null, user.id],
@@ -150,7 +157,7 @@ describe("products", () => {
       it("add units: stock goes up by as many, each unit with a movement", async () => {
         const res = await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(1) }, { serialNumber: serial(2), palletNumber: "P1" }] })
         expect(res.statusCode).toBe(200)
-        expect(res.json().stockAvailable).toBe(2)
+        expect(res.json().product.stockAvailable).toBe(2)
         const units = await db.serialItem.findMany({ where: { productId: serialId }, include: { movements: true }, orderBy: { id: "asc" } })
         expect(units.map((u) => [u.serialNumber, u.palletNumber, u.status])).toEqual([
           [serial(1), null, "inStock"],
@@ -169,7 +176,7 @@ describe("products", () => {
       it("remove units in stock: stock goes down by as many", async () => {
         const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(1) } })
         const res = await adjust(serialId, { reason: "Damaged", remove: [unit.id] })
-        expect(res.json().stockAvailable).toBe(1)
+        expect(res.json().product.stockAvailable).toBe(1)
         expect((await db.serialItem.findUniqueOrThrow({ where: { id: unit.id } })).status).toBe("removed")
         const again = await adjust(serialId, { reason: "Damaged", remove: [unit.id] })
         expect(again.json().error.code).toBe("SERIAL_ITEMS_NOT_AVAILABLE")
@@ -181,7 +188,7 @@ describe("products", () => {
 
         await putStockInMain(serialId, 3) // old stock without serials
         const res = await adjust(serialId, { reason: "Old stock", register: [{ serialNumber: serial(4) }] })
-        expect(res.json().stockAvailable).toBe(3)
+        expect(res.json().product.stockAvailable).toBe(3)
         expect(await db.serialItem.count({ where: { productId: serialId, status: "inStock" } })).toBe(2)
       })
 
@@ -192,8 +199,8 @@ describe("products", () => {
         expect(refused.json().error).toMatchObject({ code: "SERIALS_NEEDED", details: { short: 1 } })
         expect((await db.product.findUniqueOrThrow({ where: { id: serialId } })).stockAvailable).toBe(3)
 
-        expect((await adjust(serialId, { quantity: -1, reason: "Count" })).json().stockAvailable).toBe(2)
-        expect((await adjust(serialId, { quantity: 1, reason: "Count" })).json().stockAvailable).toBe(3)
+        expect((await adjust(serialId, { quantity: -1, reason: "Count" })).json().product.stockAvailable).toBe(2)
+        expect((await adjust(serialId, { quantity: 1, reason: "Count" })).json().product.stockAvailable).toBe(3)
       })
 
       it("let the tracking type change while the product has units, keeping them", async () => {
@@ -204,13 +211,175 @@ describe("products", () => {
 
       it("remove the units of a product now counted by quantity, but add none", async () => {
         const unit = await db.serialItem.findFirstOrThrow({ where: { productId: serialId, status: "inStock" } })
-        expect((await adjust(serialId, { reason: "Damaged", remove: [unit.id] })).json().stockAvailable).toBe(2)
+        expect((await adjust(serialId, { reason: "Damaged", remove: [unit.id] })).json().product.stockAvailable).toBe(2)
         expect((await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(8) }] })).json().error.code).toBe("TRACKING_MISMATCH")
       })
     })
 
     it("404 for an unknown product", async () => {
       expect((await adjust("PROD9999999", { quantity: 1, reason: "Count" })).statusCode).toBe(404)
+    })
+
+    it("are approved automatically while approval is off", async () => {
+      const res = await adjust(id, { quantity: 1, reason: "Count" })
+      expect(res.json().adjustment).toMatchObject({ status: "approved", stockChange: 1, change: { quantity: 1 } })
+      expect(res.json().approvals).toMatchObject([{ decision: "approved", isAutomatic: true }])
+      expect((await adjust(id, { quantity: -1, reason: "Count" })).json().product.stockAvailable).toBe(3)
+    })
+
+    describe("when they need approval", () => {
+      let approver: TestUser
+      const decide = (adjustmentId: number, action: string, who: TestUser, payload?: object) =>
+        app.inject({ method: "POST", url: `/api/v1/products/stock-adjustments/${adjustmentId}/${action}`, headers: { cookie: who.cookie }, payload })
+      const stockOf = async (productId: string) => (await db.product.findUniqueOrThrow({ where: { id: productId } })).stockAvailable
+
+      beforeAll(async () => {
+        approver = await signIn(app, ["STOCK_ADJUSTMENTS.VIEW", "STOCK_ADJUSTMENTS.APPROVE", "STOCK_ADJUSTMENTS.REJECT", "PRODUCTS.ADJUST_STOCK"])
+        await setAdjustmentApproval(true)
+      })
+
+      afterAll(() => setAdjustmentApproval(false))
+
+      it("wait as pending without moving stock, then move it when approved", async () => {
+        const asked = await adjust(id, { quantity: 2, reason: "Found" })
+        expect(asked.statusCode).toBe(200)
+        expect(asked.json().adjustment).toMatchObject({ status: "pending", stockChange: 2, creator: { id: user.id } })
+        expect(await stockOf(id)).toBe(3)
+
+        const listed = await app.inject({ url: `/api/v1/products/stock-adjustments?status=pending&productId=${id}`, headers: { cookie: approver.cookie } })
+        expect(listed.json().data.map((row: { id: number }) => row.id)).toContain(asked.json().adjustment.id)
+
+        const approved = await decide(asked.json().adjustment.id, "approve", approver)
+        expect(approved.json().adjustment.status).toBe("approved")
+        expect(approved.json().approvals).toMatchObject([{ decision: "approved", isAutomatic: false, creator: { id: approver.id } }])
+        expect(approved.json().product.stockAvailable).toBe(5)
+        expect((await decide(asked.json().adjustment.id, "approve", approver)).json().error.code).toBe("STOCK_ADJUSTMENT_NOT_PENDING")
+      })
+
+      it("check the stock again when approved, and stay pending when it isn't there any more", async () => {
+        const asked = await adjust(id, { quantity: -5, reason: "Damaged" })
+        expect(asked.json().adjustment.status).toBe("pending")
+        await putStockInMain(id, 4) // one sold meanwhile
+        const refused = await decide(asked.json().adjustment.id, "approve", approver)
+        expect(refused.statusCode).toBe(409)
+        expect(refused.json().error.code).toBe("NOT_ENOUGH_STOCK")
+        expect(await stockOf(id)).toBe(4)
+        expect((await db.stockAdjustment.findUniqueOrThrow({ where: { id: asked.json().adjustment.id } })).status).toBe("pending")
+        expect((await decide(asked.json().adjustment.id, "reject", approver, { reason: "Count again" })).json().adjustment.status).toBe("rejected")
+      })
+
+      it("are rejected with a reason, leaving stock as it is", async () => {
+        const asked = await adjust(id, { quantity: 1, reason: "Found" })
+        expect((await decide(asked.json().adjustment.id, "reject", approver, {})).statusCode).toBe(400)
+        const rejected = await decide(asked.json().adjustment.id, "reject", approver, { reason: "No proof" })
+        expect(rejected.json().adjustment.status).toBe("rejected")
+        expect(rejected.json().approvals).toMatchObject([{ decision: "rejected", reason: "No proof" }])
+        expect(await stockOf(id)).toBe(4)
+      })
+
+      it("are cancelled only by the one who asked", async () => {
+        const asked = await adjust(id, { quantity: 1, reason: "Found" })
+        const byOther = await decide(asked.json().adjustment.id, "cancel", approver)
+        expect(byOther.statusCode).toBe(403)
+        expect(byOther.json().error.code).toBe("NOT_ADJUSTMENT_REQUESTER")
+        const cancelled = await decide(asked.json().adjustment.id, "cancel", user)
+        expect(cancelled.json().adjustment.status).toBe("cancelled")
+        expect(cancelled.json().approvals).toMatchObject([{ decision: "withdrawn" }])
+        expect(await stockOf(id)).toBe(4)
+      })
+
+      it("are seen by their requester, by STOCK_ADJUSTMENTS.VIEW, and by nobody else", async () => {
+        const asked = (await adjust(id, { quantity: 1, reason: "Shelf recount zq7" })).json().adjustment.id
+        const otherAdjuster = await signIn(app, ["PRODUCTS.ADJUST_STOCK"])
+        const listOf = async (who: TestUser, query: string) =>
+          (await app.inject({ url: `/api/v1/products/stock-adjustments?${query}`, headers: { cookie: who.cookie } })).json().data.map((row: { id: number }) => row.id)
+        const open = (who: TestUser) => app.inject({ url: `/api/v1/products/stock-adjustments/${asked}`, headers: { cookie: who.cookie } })
+
+        expect(await listOf(user, `productId=${id}`)).toContain(asked)
+        expect(await listOf(approver, "q=recount zq7")).toEqual([asked])
+        expect(await listOf(otherAdjuster, `productId=${id}`)).toEqual([])
+        expect((await open(user)).statusCode).toBe(200)
+        expect((await open(approver)).statusCode).toBe(200)
+        expect((await open(otherAdjuster)).statusCode).toBe(404)
+        expect((await open(outsider)).statusCode).toBe(403)
+        expect((await open(user)).json().product).not.toHaveProperty("cost")
+        expect((await open(user)).json().product).not.toHaveProperty("price")
+        expect((await decide(asked, "cancel", otherAdjuster)).statusCode).toBe(404)
+        await decide(asked, "cancel", user)
+      })
+
+      it("can't be decided again once rejected or cancelled", async () => {
+        const rejected = (await adjust(id, { quantity: 1, reason: "Found" })).json().adjustment.id
+        await decide(rejected, "reject", approver, { reason: "No proof" })
+        expect((await decide(rejected, "approve", approver)).json().error.code).toBe("STOCK_ADJUSTMENT_NOT_PENDING")
+        expect((await decide(rejected, "reject", approver, { reason: "Again" })).json().error.code).toBe("STOCK_ADJUSTMENT_NOT_PENDING")
+
+        const cancelled = (await adjust(id, { quantity: 1, reason: "Found" })).json().adjustment.id
+        await decide(cancelled, "cancel", user)
+        expect((await decide(cancelled, "approve", approver)).statusCode).toBe(409)
+        expect((await decide(cancelled, "reject", approver, { reason: "Late" })).statusCode).toBe(409)
+        expect((await decide(cancelled, "cancel", user)).statusCode).toBe(409)
+        expect(await stockOf(id)).toBe(4)
+      })
+
+      it("are refused at once when today's stock can't cover them", async () => {
+        const tooMany = await adjust(id, { quantity: -5, reason: "Damaged" })
+        expect(tooMany.statusCode).toBe(409)
+        expect(tooMany.json().error.code).toBe("NOT_ENOUGH_STOCK")
+        expect(await db.stockAdjustment.count({ where: { productId: id, status: "pending" } })).toBe(0)
+      })
+
+      describe("of a serial-tracked product", () => {
+        let serialId: string
+        const serial = (n: number) => `TEST-SA-${sku}-${n}`
+
+        beforeAll(async () => {
+          const payload = { sku: `TEST-SA-${Date.now()}`, title: "Serial item", categoryId, warrantyMonths: 12, trackingType: "serial" }
+          serialId = (await app.inject({ method: "POST", url: "/api/v1/products", headers: { cookie: user.cookie }, payload })).json().id
+        })
+
+        afterAll(async () => {
+          const units = { serialItem: { productId: serialId } }
+          await db.serialItemMovement.deleteMany({ where: units })
+          await db.serialItemAccessory.deleteMany({ where: units })
+          await db.serialItem.deleteMany({ where: { productId: serialId } })
+        })
+
+        it("add units only when approved", async () => {
+          const asked = await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(1) }, { serialNumber: serial(2) }] })
+          expect(asked.json().adjustment).toMatchObject({ status: "pending", stockChange: 2 })
+          expect(await db.serialItem.count({ where: { productId: serialId } })).toBe(0)
+
+          const approved = await decide(asked.json().adjustment.id, "approve", approver)
+          expect(approved.json().product.stockAvailable).toBe(2)
+          expect(await db.serialItem.count({ where: { productId: serialId, status: "inStock" } })).toBe(2)
+        })
+
+        it("refuse at once a serial already used, or a unit not in stock", async () => {
+          const used = await adjust(serialId, { reason: "Found", add: [{ serialNumber: serial(1) }] })
+          expect(used.json().error.code).toBe("SERIAL_NUMBERS_TAKEN")
+          const notInStock = await adjust(serialId, { reason: "Damaged", remove: [2147483647] })
+          expect(notInStock.json().error.code).toBe("SERIAL_ITEMS_NOT_AVAILABLE")
+        })
+
+        it("remove units only when approved", async () => {
+          const unit = await db.serialItem.findFirstOrThrow({ where: { serialNumber: serial(1) } })
+          const asked = await adjust(serialId, { reason: "Damaged", remove: [unit.id] })
+          expect(asked.json().adjustment).toMatchObject({ status: "pending", stockChange: -1 })
+          expect((await db.serialItem.findUniqueOrThrow({ where: { id: unit.id } })).status).toBe("inStock")
+
+          const approved = await decide(asked.json().adjustment.id, "approve", approver)
+          expect(approved.json().product.stockAvailable).toBe(1)
+          expect((await db.serialItem.findUniqueOrThrow({ where: { id: unit.id } })).status).toBe("removed")
+        })
+      })
+
+      it("need STOCK_ADJUSTMENTS.APPROVE to approve", async () => {
+        const asked = await adjust(id, { quantity: 1, reason: "Found" })
+        const res = await decide(asked.json().adjustment.id, "approve", user)
+        expect(res.statusCode).toBe(403)
+        await decide(asked.json().adjustment.id, "cancel", user)
+      })
     })
   })
 

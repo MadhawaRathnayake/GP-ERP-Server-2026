@@ -15,10 +15,20 @@ export class PurchaseOrderNotPendingError extends AppError {
   }
 }
 
-/** A completed or already cancelled PO can't be cancelled. */
+export class PurchaseOrderCancelledError extends AppError {
+  constructor(id: number) {
+    super(409, "PURCHASE_ORDER_CANCELLED", `Purchase order ${id} is already cancelled`)
+  }
+}
+
+/** Its GRN is alive: that one is cancelled first (decision 4). */
 export class PurchaseOrderNotCancellableError extends AppError {
-  constructor(id: number, status: PurchaseOrderStatus) {
-    super(409, "PURCHASE_ORDER_NOT_CANCELLABLE", `Purchase order ${id} is ${status}, so it can't be cancelled`)
+  constructor(goodsReceivedNoteNumber: string) {
+    super(
+      409,
+      "PURCHASE_ORDER_NOT_CANCELLABLE",
+      `${goodsReceivedNoteNumber} has already been created. Cancel it before cancelling this purchase order.`,
+    )
   }
 }
 

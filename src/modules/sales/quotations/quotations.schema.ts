@@ -19,12 +19,15 @@ export const quotationStatus = z
     "creditConfirmed",
     "paymentConfirmed",
     "invoiceCreated",
-    "autoCancelled",
+    "expired",
+    "cancelledAfterFinalized",
   ])
   .describe(
     "New quotations are active. Cancelling a credit- or payment-confirmed quotation stores cancelledAfterCredit or " +
-      "cancelledAfterPayment. invoiceCreated is set by the invoice feature and locks the quotation. autoCancelled is set " +
-      "by the server on an active quotation nobody has dated or changed in 3 months; it reopens like cancelled",
+      "cancelledAfterPayment. invoiceCreated is its last step, set when an invoice is made from it; it stays so when that " +
+      "invoice is cancelled, and can then only be cancelled (cancelledAfterFinalized, which never reopens). expired is set " +
+      "by the server on an active quotation nobody has dated or changed in 3 days; it is only a mark: an expired quotation " +
+      "is edited, confirmed or cancelled like an active one",
   )
 
 // An invoice's type. Quotations are for sales only; invoices, delivery notes and sales orders show the type.
@@ -82,7 +85,7 @@ export const quotationSummary = z.object({
   status: quotationStatus,
   confirmedById: z.string().nullable().describe("Who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened"),
   confirmedBy: party.nullable(),
-  cancelReason: z.string().nullable().describe("Why it was last cancelled (the server's reason when autoCancelled); kept when reopened"),
+  cancelReason: z.string().nullable().describe("Why it was last cancelled (the server's reason when expired); kept when reopened"),
   cancelledBy: z.string().nullable(),
   cancelledAt: z.date().nullable(),
   subtotal: money,

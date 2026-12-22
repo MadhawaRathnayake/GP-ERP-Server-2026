@@ -24,6 +24,13 @@ of the three sends a live event when a row changes (`<name>.events.ts`).
   `PriceMovement` / `CostMovement` in the same transaction.
 - **Stock adjustment** (`POST /products/:id/stock-adjustments`, `PRODUCTS.ADJUST_STOCK`) is the only stock change in
   this area. It calls the warehouse stock module (`adjust`) and, for serial products, adds, registers or removes units.
+  It needs approval (Admin → Approvals, screen `STOCK_ADJUSTMENTS`; `products.service.adjustments.ts`): each one is a
+  `StockAdjustment` row, saved `pending` with the change as sent and no stock moved, then `approved` (stock moves,
+  checked again against the stock of that moment), `rejected` with a reason, or `cancelled` by who asked. With approval
+  off it is saved `approved` and applied at once, with an automatic `Approval`. Routes: `GET /products/stock-adjustments`
+  (paged, `status`, `productId`) and `GET /products/stock-adjustments/:adjustmentId` (`STOCK_ADJUSTMENTS.VIEW`),
+  `POST …/:adjustmentId/approve` (`STOCK_ADJUSTMENTS.APPROVE`), `…/reject` with a reason (`STOCK_ADJUSTMENTS.REJECT`),
+  `…/cancel` (`PRODUCTS.ADJUST_STOCK`, only who asked). Each answers `{ adjustment, approvals, product }`.
 - A product holding stock can't be deleted (`409 PRODUCT_HAS_STOCK`); a category used by active products can't either.
 - A customer's `isActive`, `isDormant`, `lastInvoiceDate` and `totalInvoices` are set by the system from invoices.
 - Product images go straight from the browser to Cloudflare R2 (`products.images.ts` gives a signed upload URL).

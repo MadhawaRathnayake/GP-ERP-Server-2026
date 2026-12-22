@@ -30,14 +30,20 @@ describe("permissionsForChange", () => {
     expect(statusChange("paymentConfirmed", "creditConfirmed")).toEqual(["QUOTATIONS.UNDO_CONFIRMATION", "QUOTATIONS.CONFIRM_CREDIT"])
   })
 
+  it("confirms an expired quotation with only the confirm key: expired is only a mark", () => {
+    expect(statusChange("expired", "paymentConfirmed")).toEqual(["QUOTATIONS.CONFIRM_PAYMENT"])
+    expect(statusChange("expired", "creditConfirmed")).toEqual(["QUOTATIONS.CONFIRM_CREDIT"])
+  })
+
   it("needs only CANCEL to cancel, confirmed or not", () => {
     expect(statusChange("active", "cancelled")).toEqual(["QUOTATIONS.CANCEL"])
     expect(statusChange("creditConfirmed", "cancelledAfterCredit")).toEqual(["QUOTATIONS.CANCEL"])
+    expect(statusChange("invoiceCreated", "cancelledAfterFinalized")).toEqual(["QUOTATIONS.CANCEL"])
   })
 
   it("needs REOPEN to reopen, and UNDO_CONFIRMATION too when it was confirmed before cancelling", () => {
     expect(statusChange("cancelled", "active")).toEqual(["QUOTATIONS.REOPEN"])
-    expect(statusChange("autoCancelled", "active")).toEqual(["QUOTATIONS.REOPEN"])
+    expect(statusChange("expired", "active")).toEqual(["QUOTATIONS.REOPEN"])
     expect(statusChange("cancelledAfterPayment", "active")).toEqual(["QUOTATIONS.REOPEN", "QUOTATIONS.UNDO_CONFIRMATION"])
     expect(statusChange("cancelled", "paymentConfirmed")).toEqual(["QUOTATIONS.REOPEN", "QUOTATIONS.CONFIRM_PAYMENT"])
   })

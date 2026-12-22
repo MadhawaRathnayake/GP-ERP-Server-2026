@@ -4,13 +4,18 @@ import { BadRequestError, NotFoundError } from "#http/errors.js"
 import { paginate, searchWords } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
-import { assertNoGoodsReceived } from "#modules/procurement/goods-received-notes/goods-received-notes.service.js"
+import {
+  createDraftGoodsReceivedNote,
+  getGoodsReceivedNote,
+} from "#modules/procurement/goods-received-notes/goods-received-notes.service.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
-import { cancelPurchaseOrderOfRequisition } from "#modules/procurement/purchase-orders/purchase-orders.service.js"
+import { CANCELLED_PURCHASE_ORDER_STATUSES } from "#modules/procurement/purchase-orders/purchase-orders.service.js"
 import {
   InternalRequisitionCancelledError,
+  InternalRequisitionNotCancellableError,
   InternalRequisitionNotEditableError,
   InternalRequisitionNotPendingError,
+  InternalRequisitionSourceError,
 } from "./internal-requisitions.errors.js"
 import type {
   CreateInternalRequisitionBody,
@@ -21,11 +26,12 @@ import type {
 import { documentMadeWith } from "#http/requestKey.js"
 
 // A request to buy products from one supplier, the first step of IR → purchase order → GRN. It doesn't move stock.
-// Saving starts it as pending, or as approved (an automatic Approval row) when Admin → Approvals says internal
-// requisitions don't need approval. A pending IR is approved or rejected (modules/admin/approvals keeps every decision); a
-// pending or rejected one can be edited, and editing a rejected one submits it again. Cancelling needs a reason, and
-// cancels the IR's purchase order (modules/procurement/purchase-orders) too; it's refused once goods have been received (the order
-// has a GRN, modules/procurement/goods-received-notes). A local IR is approved by saving its purchase order.
+// docs/decisions/document-lifecycles.md. Saving starts it as pending, or as approved (an automatic Approval row) when
+// Admin → Approvals says internal requisitions don't need approval. A pending IR is approved or rejected
+// (modules/admin/approvals keeps every decision); a pending or rejected one can be edited, and editing a rejected one
+// submits it again. Its last step makes the next document: a local IR's purchase order (→ poCreated, by the PO
+// service), an international IR's draft GRN (→ grnCreated, here). Cancelling never touches the next document: it's
+// refused while that document is alive.
 
 const SCREEN = "INTERNAL_REQUISITIONS"
 
@@ -56,6 +62,7 @@ const detailInclude = {
     },
   },
   purchaseOrder: { select: { id: true, purchaseOrderNumber: true, status: true } },
+  goodsReceivedNotes: { where: { isDeleted: false }, select: { id: true, grnNumber: true, status: true } },
   items: {
     where: { isDeleted: false },
     orderBy: { lineNo: "asc" },
@@ -64,14 +71,17 @@ const detailInclude = {
   canceller: person,
 } satisfies Prisma.InternalRequisitionInclude
 
-const cancelledStatuses: InternalRequisitionStatus[] = ["cancelled", "cancelledAfterApproved"]
+const cancelledStatuses: InternalRequisitionStatus[] = ["cancelled", "cancelledAfterApproved", "cancelledAfterFinalized"]
 
-// IRs still under way: waiting for approval, or approved with goods still to arrive (no GRN yet, or one still
-// receiving). `since` keeps them in a list however old they are. A rejected one brings no goods, so it isn't.
+// IRs still under way: waiting for approval or for their next document, or with goods still to arrive (no GRN yet, or
+// one still open). `since` keeps them in a list however old they are. A rejected one brings no goods, so it isn't.
 const openInternalRequisition: Prisma.InternalRequisitionWhereInput = {
   OR: [
-    { status: "pending" },
-    { status: "approved", goodsReceivedNotes: { none: { status: { in: ["finalizedWithoutSerials", "completed"] }, isDeleted: false } } },
+    { status: { in: ["pending", "approved"] } },
+    {
+      status: { in: ["poCreated", "grnCreated"] },
+      goodsReceivedNotes: { none: { status: { in: ["completed", "completedIncomplete", "cancelled"] }, isDeleted: false } },
+    },
   ],
 }
 
@@ -113,7 +123,7 @@ export async function getInternalRequisition(id: number) {
     listApprovals(SCREEN, id),
   ])
   if (!requisition || requisition.isDeleted) throw new NotFoundError("Internal requisition", String(id))
-  return { ...requisition, approvals }
+  return { ...requisition, approvals, approvedAutomatically: approvals.some((approval) => approval.isAutomatic) }
 }
 
 export async function createInternalRequisition({ items, ...data }: CreateInternalRequisitionBody, actor: Actor, requestKey?: string) {
@@ -179,23 +189,45 @@ export function rejectInternalRequisition(id: number, reason: string, actor: Act
 }
 
 /**
- * Cancels a pending or rejected IR (→ cancelled) or an approved one (→ cancelledAfterApproved) and its purchase order.
- * Refused once goods have been received (the order has a GRN).
+ * "Create draft GRN" and "Finalize and create GRN" of an approved international IR: makes its draft GRN and sets the
+ * IR to grnCreated, its last step. A local IR's GRN comes from its purchase order.
+ */
+export async function createGoodsReceivedNoteFromRequisition(id: number, actor: Actor, requestKey?: string) {
+  const goodsReceivedNoteId = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "GoodsReceivedNote", requestKey)
+    if (made) return made
+    const requisition = await lockRequisition(tx, id)
+    if (!requisition.isInternational) {
+      throw new InternalRequisitionSourceError(`${requisition.internalRequisitionNumber} is local: its GRN is created from its purchase order`)
+    }
+
+    const created = await createDraftGoodsReceivedNote(tx, id, actor, requestKey)
+    await tx.internalRequisition.update({ where: { id }, data: { status: "grnCreated", modifiedBy: actor.id, modifiedAt: new Date() } })
+    return created
+  })
+  return getGoodsReceivedNote(goodsReceivedNoteId)
+}
+
+/**
+ * Cancels the IR: pending or rejected → cancelled, approved → cancelledAfterApproved, poCreated or grnCreated →
+ * cancelledAfterFinalized. Refused while its purchase order or GRN is alive: that one is cancelled first.
  */
 export async function cancelInternalRequisition(id: number, reason: string, actor: Actor) {
   await db.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${id} FOR UPDATE`
-    const requisition = await tx.internalRequisition.findUnique({ where: { id }, select: { status: true, isDeleted: true } })
-    if (!requisition || requisition.isDeleted) throw new NotFoundError("Internal requisition", String(id))
+    const requisition = await lockRequisition(tx, id)
+    const { purchaseOrder } = requisition
+    const note = requisition.goodsReceivedNotes[0]
     if (cancelledStatuses.includes(requisition.status)) throw new InternalRequisitionCancelledError(id)
-    await cancelPurchaseOrderOfRequisition(tx, id, reason, actor)
-    await assertNoGoodsReceived(tx, id)
+    if (purchaseOrder && !CANCELLED_PURCHASE_ORDER_STATUSES.includes(purchaseOrder.status)) {
+      throw new InternalRequisitionNotCancellableError(purchaseOrder.purchaseOrderNumber)
+    }
+    if (note && note.status !== "cancelled") throw new InternalRequisitionNotCancellableError(note.grnNumber)
 
     const now = new Date()
     await tx.internalRequisition.update({
       where: { id },
       data: {
-        status: requisition.status === "approved" ? "cancelledAfterApproved" : "cancelled",
+        status: cancelledStatusOf(requisition.status),
         cancelReason: reason,
         cancelledBy: actor.id,
         cancelledAt: now,
@@ -223,6 +255,33 @@ async function decide(id: number, decision: "approved" | "rejected", reason: str
     await recordApproval(tx, { screen: SCREEN, documentId: id, decision, ...(reason !== undefined && { reason }) }, actor)
   })
   return getInternalRequisition(id)
+}
+
+/**
+ * Locks the IR row (every write about an IR, its PO and its GRN locks it first) and returns it with its PO and GRN.
+ * 404 when it doesn't exist or is deleted.
+ */
+async function lockRequisition(tx: Prisma.TransactionClient, id: number) {
+  await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${id} FOR UPDATE`
+  const requisition = await tx.internalRequisition.findUnique({
+    where: { id },
+    select: {
+      internalRequisitionNumber: true,
+      status: true,
+      isInternational: true,
+      isDeleted: true,
+      purchaseOrder: { select: { purchaseOrderNumber: true, status: true } },
+      goodsReceivedNotes: { where: { isDeleted: false }, select: { grnNumber: true, status: true } },
+    },
+  })
+  if (!requisition || requisition.isDeleted) throw new NotFoundError("Internal requisition", String(id))
+  return requisition
+}
+
+function cancelledStatusOf(status: InternalRequisitionStatus): InternalRequisitionStatus {
+  if (status === "approved") return "cancelledAfterApproved"
+  if (status === "poCreated" || status === "grnCreated") return "cancelledAfterFinalized"
+  return "cancelled"
 }
 
 /** Each line numbered, with the product's available stock copied as it is now (the line's stockInHand). */

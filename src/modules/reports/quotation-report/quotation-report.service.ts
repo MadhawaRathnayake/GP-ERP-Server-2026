@@ -1,5 +1,6 @@
 import { db } from "#core/db.js"
 import { Prisma } from "#generated/prisma/client.js"
+import { cancelledInvoiceStatuses } from "#modules/sales/invoices/invoices.rules.js"
 import { checkAmountRange, checkPeriod, checkRowCount } from "./quotation-report.rules.js"
 import type { QuotationReportQuery } from "./quotation-report.schema.js"
 
@@ -58,7 +59,7 @@ export async function quotationReportDetails(query: QuotationReportQuery) {
       branch: party,
       // The invoice made from it, if any (at most one isn't cancelled).
       invoices: {
-        where: { isDeleted: false, status: { notIn: ["cancelled", "cancelledAfterFinalized"] } },
+        where: { isDeleted: false, status: { notIn: cancelledInvoiceStatuses } },
         select: { invoiceNumber: true },
         take: 1,
       },

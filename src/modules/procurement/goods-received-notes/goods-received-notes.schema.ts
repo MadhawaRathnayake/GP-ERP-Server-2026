@@ -14,11 +14,13 @@ export const goodsReceivedNoteIdParams = z.object({ id: intId })
 
 export const orderParams = z.object({ internalRequisitionId: intId })
 
+export const deliveryNoParams = goodsReceivedNoteIdParams.extend({ deliveryNo: intId })
+
 export const goodsReceivedNoteStatus = z
-  .enum(["partiallyCompleted", "finalizedWithoutSerials", "completed"])
+  .enum(["draft", "partiallyCompleted", "completed", "completedIncomplete", "cancelled"])
   .describe(
-    "Worked out by the server: partiallyCompleted while something ordered is still to come, else " +
-      "finalizedWithoutSerials while a serial-tracked line has fewer serials than it received (optional), else completed",
+    "draft: deliveries entered, nothing in stock; partiallyCompleted: marked, what was entered is in stock, still " +
+      "editable; completed / completedIncomplete (with incompleteReason): final; cancelled: a draft that was cancelled",
   )
 
 const party = z.object({ id: z.string(), name: z.string() })
@@ -35,13 +37,16 @@ export const goodsReceivedNoteItem = z.object({
   productId: z.string(),
   product,
   orderedQuantity: z.number().int().describe("The order line's quantity (the PO's, or the international IR's)"),
-  receivedQuantity: z.number().int().describe("Received so far, over every delivery"),
-  outstandingQuantity: z.number().int().describe("orderedQuantity − receivedQuantity, at least 0"),
+  receivedQuantity: z.number().int().describe("Entered so far, over every delivery, in stock or not yet"),
+  stockedQuantity: z.number().int().describe("Of receivedQuantity, what is in stock (deliveries marked partially completed or completed)"),
+  shortQuantity: z.number().int().describe("orderedQuantity − receivedQuantity when less arrived, else 0 (shown as Short −N)"),
+  excessQuantity: z.number().int().describe("receivedQuantity − orderedQuantity when more arrived, else 0 (shown as Excess +N)"),
+  excessReason: z.string().nullable().describe("Why more than ordered arrived; set whenever excessQuantity > 0"),
   serialsEntered: z.number().int().describe("Serial-tracked: units entered so far (0 for a quantity-tracked line)"),
   serialsMissing: z
     .number()
     .int()
-    .describe("Serial-tracked: the serials that can still be added (optional), receivedQuantity − serialsEntered, leaving out imported deliveries"),
+    .describe("Serial-tracked: the serials that can still be added (optional), stockedQuantity − serialsEntered, leaving out imported deliveries"),
 })
 
 export const goodsReceivedNoteDelivery = z.object({
@@ -50,7 +55,8 @@ export const goodsReceivedNoteDelivery = z.object({
   receivedDate: dateOnly,
   supplierInvoiceNumber: z.string().nullable(),
   remarks: z.string().nullable(),
-  isImported: z.boolean().describe("Recorded in the old system: already in stock there, so its units aren't asked for serials"),
+  isImported: z.boolean().describe("Recorded in the old system: already in stock there, so its units aren't asked for serials, and it can't be edited"),
+  stockedAt: z.date().nullable().describe("When its goods went into stock; null while it is only entered (no stock moved)"),
   warehouseId: z.number().int().describe("Where the goods arrived (GET /warehouses has its name)"),
   items: z.array(
     z.object({
@@ -109,6 +115,11 @@ export const goodsReceivedNote = goodsReceivedNoteSummary.extend({
   }),
   items: z.array(goodsReceivedNoteItem),
   deliveries: z.array(goodsReceivedNoteDelivery),
+  missesSerials: z.boolean().describe("A serial-tracked line has fewer serials than it has in stock (optional, blocks nothing)"),
+  incompleteReason: z.string().nullable().describe("Why it was completed with goods still short (completedIncomplete only)"),
+  cancelReason: z.string().nullable(),
+  canceller: party.nullable(),
+  cancelledAt: z.date().nullable(),
 })
 
 export const goodsReceivedNotePage = pageResult(goodsReceivedNoteSummary)
@@ -137,16 +148,15 @@ export const orderReceipt = z.object({
         productId: z.string(),
         product,
         orderedQuantity: z.number().int(),
-        receivedQuantity: z.number().int().describe("Received so far on the order's GRN"),
-        outstandingQuantity: z.number().int().describe("orderedQuantity − receivedQuantity"),
+        receivedQuantity: z.number().int().describe("Entered so far on the order's GRN"),
       }),
     )
     .describe("The PO's lines (local IR; none until it has one) or the IR's (international), in order"),
   goodsReceivedNote: z
     .object({ id: z.number().int(), grnNumber: z.string(), status: goodsReceivedNoteStatus })
     .nullable()
-    .describe("The order's GRN, once its first delivery is recorded"),
-  blockedReason: z.string().nullable().describe("Why a delivery can't be recorded for the order now; null when it can"),
+    .describe("The order's GRN, once it is created"),
+  blockedReason: z.string().nullable().describe("Why the order's GRN can't be created now; null when it can"),
 })
 
 export const listGoodsReceivedNotesQuery = pageQuery.extend({
@@ -154,7 +164,7 @@ export const listGoodsReceivedNotesQuery = pageQuery.extend({
   q: searchText
     .optional()
     .describe("Every word (3+ characters) must match part of the GRN, IR or PO number, the supplier's code or name, or a supplier invoice number"),
-  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (goods or serial numbers still to come): a list's usual window"),
+  since: dateOnly.optional().describe("Created on or after this day (UTC), plus every older one still open (draft or partially completed): a list's usual window"),
   status: goodsReceivedNoteStatus.optional(),
   supplierId: supplierId.optional(),
 }).refine(...onlySearchesAbove100)
@@ -162,12 +172,19 @@ export const listGoodsReceivedNotesQuery = pageQuery.extend({
 // What a client sends for a delivery: what came of each product (0 or more; lines with 0 aren't stored).
 export const deliveryItemInput = z.object({
   productId,
-  quantity: z.number().int().min(0).max(1_000_000).describe("At most what is still outstanding on the order"),
+  quantity: z.number().int().min(0).max(1_000_000).describe("Any quantity; more than ordered needs excessReason"),
   remarks: z.string().trim().min(1).max(500).nullable().default(null),
+  excessReason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .optional()
+    .describe("Why more than ordered arrived; required when the line's total goes over its ordered quantity (kept once given)"),
 })
 
 export const deliveryBody = z.object({
-  warehouseId: pickedWarehouseId.describe("Where the goods arrived; quantity-tracked goods go into its stock"),
+  warehouseId: pickedWarehouseId.describe("Where the goods arrived; they go into its stock when the GRN is marked partially completed or completed"),
   receivedDate: dateOnly.optional().describe("Defaults to today"),
   supplierInvoiceNumber: z.string().trim().min(1).max(100).nullable().default(null),
   remarks: z.string().trim().min(1).max(500).nullable().default(null),
@@ -179,14 +196,7 @@ export const deliveryBody = z.object({
     .refine((items) => items.some((item) => item.quantity > 0), "Receive at least one product"),
 })
 
-export const createGoodsReceivedNoteBody = deliveryBody.extend({
-  internalRequisitionId: z
-    .number()
-    .int()
-    .positive()
-    .max(2147483647)
-    .describe("A local IR whose purchase order is approved, or an approved international IR, with no GRN yet"),
-})
+export const reasonBody = z.object({ reason: z.string().trim().min(1, "Give a reason").max(500) })
 
 export const addSerialsBody = z.object({
   warehouseId: pickedWarehouseId.describe("Where the units are; each goes into its stock"),
@@ -195,10 +205,9 @@ export const addSerialsBody = z.object({
     .array(unitInput)
     .min(1)
     .max(500)
-    .describe("Serials for units of a serial-tracked line, at most its serials still missing; the goods are in stock already"),
+    .describe("Serials for units of a serial-tracked line already in stock, at most its serials still missing"),
 })
 
 export type ListGoodsReceivedNotesQuery = z.infer<typeof listGoodsReceivedNotesQuery>
 export type DeliveryBody = z.infer<typeof deliveryBody>
-export type CreateGoodsReceivedNoteBody = z.infer<typeof createGoodsReceivedNoteBody>
 export type AddSerialsBody = z.infer<typeof addSerialsBody>

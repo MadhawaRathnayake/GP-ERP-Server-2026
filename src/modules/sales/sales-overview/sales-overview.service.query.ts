@@ -42,8 +42,8 @@ export async function countSalesOrders(filter: SalesOrderFilter) {
   return row?.total ?? 0
 }
 
-// The order and its quotation, and when a sort or filter needs them, its current invoice and that invoice's delivery
-// note. The current invoice is the live one, else the latest cancelled one: currentInvoice() in
+// The order and its quotation, and when a sort or filter needs them, its current invoice and that invoice's latest
+// delivery note (a cancelled draft note can be followed by a new one). The current invoice is the live one, else the latest cancelled one: currentInvoice() in
 // sales-overview.rules.lifecycle.ts picks it the same way. Joining the invoice only when needed keeps the default list (newest
 // orders first) a plain walk down the primary key.
 function from(withInvoice: boolean) {
@@ -53,10 +53,16 @@ function from(withInvoice: boolean) {
         SELECT i."id", i."status", i."createdAt", i."finalizedAt"
         FROM "Invoice" AS i
         WHERE i."salesOrderId" = so."id" AND NOT i."isDeleted"
-        ORDER BY i."status" IN ('cancelled', 'cancelledAfterFinalized'), i."id" DESC
+        ORDER BY i."status" IN ('cancelled', 'cancelledAfterPrepared', 'cancelledAfterFinalized'), i."id" DESC
         LIMIT 1
       ) AS inv ON TRUE
-      LEFT JOIN "DeliveryNote" AS dn ON dn."invoiceId" = inv."id" AND NOT dn."isDeleted"`
+      LEFT JOIN LATERAL (
+        SELECT d."status", d."issuedAt", d."createdAt"
+        FROM "DeliveryNote" AS d
+        WHERE d."invoiceId" = inv."id" AND NOT d."isDeleted"
+        ORDER BY d."id" DESC
+        LIMIT 1
+      ) AS dn ON TRUE`
     : Prisma.empty
   return Prisma.sql`
     FROM "SalesOrder" AS so

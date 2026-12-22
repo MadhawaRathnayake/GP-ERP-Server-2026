@@ -2,6 +2,7 @@ import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod"
 import { readRequestKey } from "#http/requestKey.js"
 import { actorOf } from "#security/auth.plugin.js"
 import { rejectBody } from "#modules/admin/approvals/approvals.schema.js"
+import { goodsReceivedNote } from "#modules/procurement/goods-received-notes/goods-received-notes.schema.js"
 import {
   cancelPurchaseOrderBody,
   createPurchaseOrderBody,
@@ -16,6 +17,7 @@ import {
 import {
   approvePurchaseOrder,
   cancelPurchaseOrder,
+  createGoodsReceivedNoteFromPurchaseOrder,
   createPurchaseOrder,
   getPurchaseOrder,
   listPurchaseOrders,
@@ -66,8 +68,8 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         response: { 201: purchaseOrder },
         description:
           "From a local internal requisition with no PO (409 `PURCHASE_ORDER_SOURCE` otherwise). A pending IR is " +
-          "approved by this save, which also needs `INTERNAL_REQUISITIONS.APPROVE` (403). Saved as pending, or as approved " +
-          "when purchase orders don't need approval (Admin → Approvals).",
+          "approved by this save, which also needs `INTERNAL_REQUISITIONS.APPROVE` (403). The IR becomes poCreated. " +
+          "Saved as pending, or as approved when purchase orders don't need approval (Admin → Approvals).",
       },
       config: { permission: "PURCHASE_ORDERS.CREATE" },
     },
@@ -125,13 +127,29 @@ const routes: FastifyPluginAsyncZod = async (app) => {
         body: cancelPurchaseOrderBody,
         response: { 200: purchaseOrder },
         description:
-          "An approved PO → cancelledAfterApproved, a pending or rejected one → cancelled; its internal requisition is " +
-          "cancelled too, with the same reason. 409 `PURCHASE_ORDER_NOT_CANCELLABLE` when completed or already cancelled, " +
-          "`GOODS_ALREADY_RECEIVED` once a GRN has been approved; an open GRN is cancelled with it.",
+          "Pending or rejected → cancelled, approved → cancelledAfterApproved, grnCreated → cancelledAfterFinalized. " +
+          "Never touches its IR or GRN: 409 `PURCHASE_ORDER_NOT_CANCELLABLE` while its GRN is alive (cancel it first), " +
+          "`PURCHASE_ORDER_CANCELLED` when already cancelled.",
       },
       config: { permission: "PURCHASE_ORDERS.CANCEL" },
     },
     (req) => cancelPurchaseOrder(req.params.id, req.body.reason, actorOf(req)),
+  )
+
+  // "Create draft GRN" and "Finalize and create GRN": the same result; the client opens the GRN for the second.
+  app.post(
+    "/:id/goods-received-note",
+    {
+      schema: {
+        params: purchaseOrderIdParams,
+        response: { 201: goodsReceivedNote },
+        description:
+          "An approved PO whose order has no GRN: makes the draft GRN (nothing in stock) and sets the PO to grnCreated. " +
+          "409 `GOODS_RECEIVED_NOTE_SOURCE` when it isn't approved or the order already has a GRN.",
+      },
+      config: { permission: "GOODS_RECEIVED_NOTES.CREATE" },
+    },
+    async (req, reply) => reply.status(201).send(await createGoodsReceivedNoteFromPurchaseOrder(req.params.id, actorOf(req), readRequestKey(req.headers))),
   )
 }
 

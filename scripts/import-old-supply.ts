@@ -310,6 +310,7 @@ for (const old of oldOrders) {
   if (requisition.row.status !== "pending") {
     approvals.push({ screen: "INTERNAL_REQUISITIONS", documentId: requisition.row.id, decision: "approved", createdBy, createdAt })
   }
+  if (requisition.row.status === "approved") requisition.row.status = "poCreated"
   if (old.approvedAt) {
     approvals.push({ screen: "PURCHASE_ORDERS", documentId: order.row.id, decision: "approved", createdBy: userOf(old.approvedBy), createdAt: oldDate(old.approvedAt) })
   }
@@ -442,6 +443,7 @@ for (const [irNumber, olds] of [...grnsByIr].sort((a, b) => numberOf(a[1][0]!.gr
         receivedDate: dayOf(oldDate(old.date)),
         supplierInvoiceNumber: text(old.supplierInvoiceNumber),
         isImported: true,
+        stockedAt: oldDate(old.createdAt),
         createdBy: userOf(old.preparedBy),
         createdAt: oldDate(old.createdAt),
       },
@@ -456,8 +458,9 @@ for (const [irNumber, olds] of [...grnsByIr].sort((a, b) => numberOf(a[1][0]!.gr
   const over = grn.items.filter((item) => item.receivedQuantity! > item.orderedQuantity)
   if (over.length) issues.push(`received more than ordered: ${over.map((i) => `${products.find((p) => p.id === i.productId)?.sku} ${i.receivedQuantity} of ${i.orderedQuantity}`).join(", ")}`)
   grns.push(grn)
-  // A PO whose goods have all arrived is completed.
-  if (order && order.row.status === "approved" && grn.row.status === "completed") order.row.status = "completed"
+  // Making the GRN is the approved PO's last step, and an approved international IR's (docs/decisions/document-lifecycles.md).
+  if (order && order.row.status === "approved") order.row.status = "grnCreated"
+  if (!order && requisition.row.status === "approved") requisition.row.status = "grnCreated"
   olds.forEach((old, index) =>
     note("GRN", old.grnNumber, `${old.status} → ${grn.row.status}`, "yes", index === 0 ? issues : [`delivery ${index + 1} of ${first.grnNumber} (${irNumber})`]),
   )

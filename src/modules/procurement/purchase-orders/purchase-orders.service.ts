@@ -5,11 +5,15 @@ import { paginate, searchWords } from "#http/pagination.js"
 import type { Actor } from "#security/auth.plugin.js"
 import type { PermissionKey } from "#security/permissions.js"
 import { approveOnSave, listApprovals, recordApproval, savedStatus } from "#modules/admin/approvals/approvals.service.js"
-import { assertNoGoodsReceived } from "#modules/procurement/goods-received-notes/goods-received-notes.service.js"
+import {
+  createDraftGoodsReceivedNote,
+  getGoodsReceivedNote,
+} from "#modules/procurement/goods-received-notes/goods-received-notes.service.js"
 import { nextDocumentNumber } from "#modules/system/numbers/numbers.service.js"
 import { lineAmounts, quotationTotals, roundMoney } from "#money/lineAmounts.js"
 import { getSettings, today } from "#modules/admin/settings/settings.service.js"
 import {
+  PurchaseOrderCancelledError,
   PurchaseOrderNotCancellableError,
   PurchaseOrderNotEditableError,
   PurchaseOrderNotPendingError,
@@ -24,15 +28,14 @@ import type {
 import { documentMadeWith } from "#http/requestKey.js"
 
 // An order to the supplier for a local internal requisition (international IRs have none), the second step of
-// IR → purchase order → GRN. It doesn't move stock. Saving the first PO of a pending IR approves the IR in the same
-// transaction ("Approve & create purchase order"); an IR approved on its own gets its PO from "Create purchase order".
-// The lines are the IR's products, repriced, discounted, with other quantities or fewer of them; never others. The
-// server works out every amount (#money/lineAmounts.ts) with the VAT rate from the settings.
+// IR → purchase order → GRN (docs/decisions/document-lifecycles.md). It doesn't move stock. Saving the PO is the IR's
+// last step (→ poCreated); saving the first PO of a pending IR approves the IR in the same transaction ("Approve &
+// create purchase order"). The lines are the IR's products, repriced, discounted, with other quantities or fewer of
+// them; never others. The server works out every amount (#money/lineAmounts.ts) with the VAT rate from the settings.
 // Saving starts the PO as pending, or as approved when Admin → Approvals says purchase orders don't need approval. A
 // pending PO is approved or rejected; a pending or rejected one can be edited, and editing a rejected one submits it
-// again. Cancelling needs a reason and cancels the IR too, as in the old system (and cancelling the IR cancels its PO);
-// it's refused once goods have been received (the order has a GRN). Both lock the IR row first, then the PO's.
-// An approved PO becomes completed when its GRN has received every line in full (modules/procurement/goods-received-notes).
+// again. Its last step makes the draft GRN (→ grnCreated). Cancelling never touches the IR or the GRN: it's refused
+// while the GRN is alive. Every write locks the IR row first, then the PO's.
 
 const SCREEN = "PURCHASE_ORDERS"
 
@@ -71,11 +74,19 @@ const detailInclude = {
   canceller: person,
 } satisfies Prisma.PurchaseOrderInclude
 
-const cancelledStatuses: PurchaseOrderStatus[] = ["cancelled", "cancelledAfterApproved"]
+export const CANCELLED_PURCHASE_ORDER_STATUSES: PurchaseOrderStatus[] = ["cancelled", "cancelledAfterApproved", "cancelledAfterFinalized"]
 
-// POs still under way: waiting for approval, or approved with goods still to arrive (completed once everything has).
+// POs still under way: waiting for approval or for their GRN, or with goods still to arrive (their GRN still open).
 // `since` keeps them in a list however old they are. A rejected one brings no goods, so it isn't.
-const openPurchaseOrderStatuses: PurchaseOrderStatus[] = ["pending", "approved"]
+const openPurchaseOrder: Prisma.PurchaseOrderWhereInput = {
+  OR: [
+    { status: { in: ["pending", "approved"] } },
+    {
+      status: "grnCreated",
+      internalRequisition: { goodsReceivedNotes: { none: { status: { in: ["completed", "completedIncomplete", "cancelled"] }, isDeleted: false } } },
+    },
+  ],
+}
 
 export function listPurchaseOrders({ q, since, status, supplierId, ...page }: ListPurchaseOrdersQuery) {
   const where: Prisma.PurchaseOrderWhereInput = {
@@ -92,7 +103,7 @@ export function listPurchaseOrders({ q, since, status, supplierId, ...page }: Li
           ],
         }
       }),
-      since ? { OR: [{ createdAt: { gte: since } }, { status: { in: openPurchaseOrderStatuses } }] } : {},
+      since ? { OR: [{ createdAt: { gte: since } }, openPurchaseOrder] } : {},
     ],
     ...(status && { status }),
     ...(supplierId && { supplierId }),
@@ -116,7 +127,7 @@ export async function getPurchaseOrder(id: number) {
     listApprovals(SCREEN, id),
   ])
   if (!order || order.isDeleted) throw new NotFoundError("Purchase order", String(id))
-  return { ...order, approvals }
+  return { ...order, approvals, approvedAutomatically: approvals.some((approval) => approval.isAutomatic) }
 }
 
 /**
@@ -152,13 +163,14 @@ export async function createPurchaseOrder(
     const number = requisition.internalRequisitionNumber
     if (requisition.isInternational) throw new PurchaseOrderSourceError(`${number} is international, so it has no purchase order`)
     if (requisition.purchaseOrder) throw new PurchaseOrderSourceError(`${number} already has purchase order ${requisition.purchaseOrder.purchaseOrderNumber}`)
-    if (requisition.status === "pending") {
-      if (!permissions.includes("INTERNAL_REQUISITIONS.APPROVE")) throw new ForbiddenError("INTERNAL_REQUISITIONS.APPROVE")
-      await tx.internalRequisition.update({ where: { id: internalRequisitionId }, data: { status: "approved", modifiedBy: actor.id, modifiedAt: new Date() } })
-      await recordApproval(tx, { screen: "INTERNAL_REQUISITIONS", documentId: internalRequisitionId, decision: "approved" }, actor)
-    } else if (requisition.status !== "approved") {
-      throw new PurchaseOrderSourceError(`${number} is ${requisition.status}; a purchase order needs a pending or approved one`)
+    if (requisition.status !== "pending" && requisition.status !== "approved") {
+      throw new PurchaseOrderSourceError(`${number} must be pending or approved to get a purchase order`)
     }
+    if (requisition.status === "pending" && !permissions.includes("INTERNAL_REQUISITIONS.APPROVE")) throw new ForbiddenError("INTERNAL_REQUISITIONS.APPROVE")
+    if (requisition.status === "pending") {
+      await recordApproval(tx, { screen: "INTERNAL_REQUISITIONS", documentId: internalRequisitionId, decision: "approved" }, actor)
+    }
+    await tx.internalRequisition.update({ where: { id: internalRequisitionId }, data: { status: "poCreated", modifiedBy: actor.id, modifiedAt: new Date() } })
 
     const lines = buildLines(items, new Set(requisition.items.map((item) => item.productId)), vatRate)
     const status = await savedStatus(SCREEN, tx)
@@ -226,56 +238,50 @@ export function rejectPurchaseOrder(id: number, reason: string, actor: Actor) {
 }
 
 /**
- * Cancels the PO (an approved one → cancelledAfterApproved, any other → cancelled) and its IR. Not once goods have been
- * received (the order has a GRN).
+ * "Create draft GRN" and "Finalize and create GRN" of an approved PO: makes the order's draft GRN and sets the PO to
+ * grnCreated, its last step.
  */
-export async function cancelPurchaseOrder(id: number, reason: string, actor: Actor) {
-  await db.$transaction(async (tx) => {
-    const found = await tx.purchaseOrder.findUnique({ where: { id }, select: { internalRequisitionId: true, isDeleted: true } })
-    if (!found || found.isDeleted) throw new NotFoundError("Purchase order", String(id))
-    // The IR first, then the PO: the order the IR's cancel locks them in.
-    await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${found.internalRequisitionId} FOR UPDATE`
-    await tx.$executeRaw`SELECT 1 FROM "PurchaseOrder" WHERE id = ${id} FOR UPDATE`
-    const order = await tx.purchaseOrder.findUniqueOrThrow({ where: { id }, select: { id: true, status: true } })
-    if (cancelledStatuses.includes(order.status)) throw new PurchaseOrderNotCancellableError(id, order.status)
-    const cancel = await cancelRow(tx, order, reason, actor)
-    await assertNoGoodsReceived(tx, found.internalRequisitionId)
+export async function createGoodsReceivedNoteFromPurchaseOrder(id: number, actor: Actor, requestKey?: string) {
+  const goodsReceivedNoteId = await db.$transaction(async (tx) => {
+    const made = await documentMadeWith(tx, "GoodsReceivedNote", requestKey)
+    if (made) return made
+    const order = await lockPurchaseOrder(tx, id)
 
-    // As in the old system, the IR goes with it (it's approved: a PO is made only from an approved IR).
-    await tx.internalRequisition.updateMany({
-      where: { id: found.internalRequisitionId, status: "approved" },
-      data: { ...cancel, status: "cancelledAfterApproved" },
-    })
+    const created = await createDraftGoodsReceivedNote(tx, order.internalRequisitionId, actor, requestKey)
+    await tx.purchaseOrder.update({ where: { id }, data: { status: "grnCreated", modifiedBy: actor.id, modifiedAt: new Date() } })
+    return created
   })
-  return getPurchaseOrder(id)
+  return getGoodsReceivedNote(goodsReceivedNoteId)
 }
 
 /**
- * For the IR's cancel, in its transaction with the IR row locked: cancels the IR's PO, if it has one that isn't
- * cancelled. Throws if the PO is completed.
+ * Cancels the PO: pending or rejected → cancelled, approved → cancelledAfterApproved, grnCreated →
+ * cancelledAfterFinalized. Refused while its GRN is alive. Its IR stays as it is (decision 3).
  */
-export async function cancelPurchaseOrderOfRequisition(
-  tx: Prisma.TransactionClient,
-  internalRequisitionId: number,
-  reason: string,
-  actor: Actor,
-) {
-  await tx.$executeRaw`SELECT 1 FROM "PurchaseOrder" WHERE "internalRequisitionId" = ${internalRequisitionId} FOR UPDATE`
-  const order = await tx.purchaseOrder.findUnique({ where: { internalRequisitionId }, select: { id: true, status: true } })
-  if (!order || cancelledStatuses.includes(order.status)) return
-  await cancelRow(tx, order, reason, actor)
-}
+export async function cancelPurchaseOrder(id: number, reason: string, actor: Actor) {
+  await db.$transaction(async (tx) => {
+    const order = await lockPurchaseOrder(tx, id)
+    const note = await tx.goodsReceivedNote.findFirst({
+      where: { internalRequisitionId: order.internalRequisitionId, isDeleted: false },
+      select: { grnNumber: true, status: true },
+    })
+    if (CANCELLED_PURCHASE_ORDER_STATUSES.includes(order.status)) throw new PurchaseOrderCancelledError(id)
+    if (note && note.status !== "cancelled") throw new PurchaseOrderNotCancellableError(note.grnNumber)
 
-/** Sets a locked PO that isn't cancelled to cancelled or cancelledAfterApproved; returns the cancel columns it set. */
-async function cancelRow(tx: Prisma.TransactionClient, order: { id: number; status: PurchaseOrderStatus }, reason: string, actor: Actor) {
-  if (order.status === "completed") throw new PurchaseOrderNotCancellableError(order.id, order.status)
-  const now = new Date()
-  const cancel = { cancelReason: reason, cancelledBy: actor.id, cancelledAt: now, modifiedBy: actor.id, modifiedAt: now }
-  await tx.purchaseOrder.update({
-    where: { id: order.id },
-    data: { ...cancel, status: order.status === "approved" ? "cancelledAfterApproved" : "cancelled" },
+    const now = new Date()
+    await tx.purchaseOrder.update({
+      where: { id },
+      data: {
+        status: cancelledStatusOf(order.status),
+        cancelReason: reason,
+        cancelledBy: actor.id,
+        cancelledAt: now,
+        modifiedBy: actor.id,
+        modifiedAt: now,
+      },
+    })
   })
-  return cancel
+  return getPurchaseOrder(id)
 }
 
 /** Approves or rejects a pending PO and records the decision in the same transaction. */
@@ -294,6 +300,21 @@ async function decide(id: number, decision: "approved" | "rejected", reason: str
     await recordApproval(tx, { screen: SCREEN, documentId: id, decision, ...(reason !== undefined && { reason }) }, actor)
   })
   return getPurchaseOrder(id)
+}
+
+/** Locks the PO's IR, then the PO, and returns the PO. 404 when it doesn't exist or is deleted. */
+async function lockPurchaseOrder(tx: Prisma.TransactionClient, id: number) {
+  const found = await tx.purchaseOrder.findUnique({ where: { id }, select: { internalRequisitionId: true, isDeleted: true } })
+  if (!found || found.isDeleted) throw new NotFoundError("Purchase order", String(id))
+  await tx.$executeRaw`SELECT 1 FROM "InternalRequisition" WHERE id = ${found.internalRequisitionId} FOR UPDATE`
+  await tx.$executeRaw`SELECT 1 FROM "PurchaseOrder" WHERE id = ${id} FOR UPDATE`
+  return tx.purchaseOrder.findUniqueOrThrow({ where: { id }, select: { status: true, internalRequisitionId: true } })
+}
+
+function cancelledStatusOf(status: PurchaseOrderStatus): PurchaseOrderStatus {
+  if (status === "approved") return "cancelledAfterApproved"
+  if (status === "grnCreated") return "cancelledAfterFinalized"
+  return "cancelled"
 }
 
 /** Each line numbered, checked to be one of the IR's products, with the VAT rate and its amounts. */

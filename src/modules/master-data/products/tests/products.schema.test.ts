@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { createProductBody, stockAdjustmentBody, updateProductBody } from "../products.schema.js"
+import { stockChangeOf } from "../products.rules.js"
+import { createProductBody, stockAdjustmentBody, stockAdjustmentChange, updateProductBody } from "../products.schema.js"
 
 const required = { sku: "A", title: "A", categoryId: "CAT0001", warrantyMonths: 12, trackingType: "quantity" }
 
@@ -48,5 +49,22 @@ describe("stock adjustment body", () => {
     ["a blank serial", { reason: "Count", add: [{ serialNumber: " " }] }],
   ])("rejects %s", (_, body) => {
     expect(stockAdjustmentBody.safeParse(body).success).toBe(false)
+  })
+})
+
+describe("stock adjustment change", () => {
+  it("is what an adjustment keeps: exactly one change, without warehouse or reason", () => {
+    expect(stockAdjustmentChange.parse({ quantity: 2 })).toEqual({ quantity: 2 })
+    expect(stockAdjustmentChange.safeParse({ quantity: 2, remove: [1] }).success).toBe(false)
+    expect(stockAdjustmentChange.safeParse({}).success).toBe(false)
+  })
+})
+
+describe("stock change of an adjustment", () => {
+  it("is the signed quantity, units added, units removed, or nothing for registered serials", () => {
+    expect(stockChangeOf({ quantity: -3 })).toBe(-3)
+    expect(stockChangeOf({ add: [{ serialNumber: "A", palletNumber: null, accessories: [] }] })).toBe(1)
+    expect(stockChangeOf({ remove: [1, 2] })).toBe(-2)
+    expect(stockChangeOf({ register: [{ serialNumber: "A", palletNumber: null, accessories: [] }] })).toBe(0)
   })
 })

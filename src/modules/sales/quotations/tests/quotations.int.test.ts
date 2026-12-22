@@ -3,7 +3,7 @@ import type { App } from "#app.js"
 import { db } from "#core/db.js"
 import { cleanupTestUsers, keepUserDropdown, pickDropdownUsers, signIn, startApp, waitForChange, type TestUser } from "#test/helpers.js"
 import { getSettings } from "#modules/admin/settings/settings.service.js"
-import { AUTO_CANCEL_REASON, autoCancelOldQuotations } from "../quotations.service.expiry.js"
+import { EXPIRY_REASON, expireOldQuotations } from "../quotations.service.expiry.js"
 
 let app: App
 let user: TestUser // every quotation permission
@@ -56,9 +56,10 @@ afterAll(async () => {
     where: { OR: [{ quotation: { customerId } }, { invoices: { some: { customer: { code: { startsWith: `TEST-${stamp}` } } } } }] },
     select: { id: true },
   })
+  // Invoices before quotations: an invoice points at its quotation.
+  await db.invoice.deleteMany({ where: { customer: { code: { startsWith: `TEST-${stamp}` } } } })
   await db.quotationItem.deleteMany({ where: { quotation: { customerId } } })
   await db.quotation.deleteMany({ where: { customerId } })
-  await db.invoice.deleteMany({ where: { customer: { code: { startsWith: `TEST-${stamp}` } } } })
   await db.salesOrder.deleteMany({ where: { id: { in: orders.map((order) => order.id) } } })
   await restoreSalesManagers()
   await db.customer.deleteMany({ where: { code: { startsWith: `TEST-${stamp}` } } })
@@ -221,6 +222,31 @@ describe("quotations", () => {
     expect(del.statusCode).toBe(409)
   })
 
+  it("cancels an invoiced quotation only once its invoice is cancelled, and never reopens it", async () => {
+    const made = (await create(user, { customerId, items: [{ productId, quantity: 1 }] })).json()
+    const quotation = await db.quotation.update({ where: { id: made.id }, data: { status: "invoiceCreated" } })
+    const invoice = await db.invoice.create({
+      data: {
+        draftNumber: `TEST-${stamp}-QI-draft`,
+        quotationId: quotation.id,
+        salesOrderId: quotation.salesOrderId,
+        customerId,
+        salesManagerId: user.id,
+        dueDate: new Date(),
+        branchId: quotation.branchId,
+      },
+    })
+    const refused = await patch(user, quotation.id, { status: "cancelled", cancelReason: "Wrong order" })
+    expect(refused.json().error).toMatchObject({
+      code: "INVOICE_NOT_CANCELLED",
+      message: `Invoice ${invoice.draftNumber} has already been created. Cancel it before cancelling this quotation.`,
+    })
+    await db.invoice.update({ where: { id: invoice.id }, data: { status: "cancelled" } })
+    const res = await patch(user, quotation.id, { status: "cancelled", cancelReason: "Wrong order" })
+    expect(res.json()).toMatchObject({ status: "cancelledAfterFinalized", cancelReason: "Wrong order" })
+    expect((await patch(user, quotation.id, { status: "active" })).json().error.code).toBe("QUOTATION_INVOICED")
+  })
+
   it("filters the list by customer", async () => {
     const res = await app.inject({ url: `/api/v1/quotations?customerId=${customerId}`, headers: { cookie: user.cookie } })
     expect(res.statusCode).toBe(200)
@@ -289,32 +315,53 @@ describe("quotations", () => {
 
 // Also cancels the real old active quotations in ERP-DB, as the daily job does anyway.
 describe("automatic cancelling", () => {
-  it("cancels an active quotation no person dated or changed in 3 months, never a confirmed one; reopening gives 3 more", async () => {
+  it("marks expired an active quotation no person dated or changed in 3 days, never a confirmed one; reopening gives 3 more", async () => {
     const make = async () => (await create(user, { customerId, items: [{ productId, quantity: 1 }] })).json().id as number
     const [stale, imported, confirmed, editedLately] = [await make(), await make(), await make(), await make()]
     expect((await patch(user, confirmed, { status: "paymentConfirmed" })).statusCode).toBe(200)
     const longAgo = new Date()
-    longAgo.setUTCMonth(longAgo.getUTCMonth() - 4)
+    longAgo.setUTCDate(longAgo.getUTCDate() - 4)
     await db.quotation.updateMany({ where: { id: { in: [stale, confirmed] } }, data: { quotationDate: longAgo, createdAt: longAgo, modifiedAt: longAgo } })
     await db.quotation.update({ where: { id: editedLately }, data: { quotationDate: longAgo, createdAt: longAgo, modifiedAt: new Date(), modifiedBy: user.id } })
     // Touched lately by the import, not by a person.
     await db.quotation.update({ where: { id: imported }, data: { quotationDate: longAgo, createdAt: longAgo, modifiedAt: new Date(), modifiedBy: null } })
 
-    expect(await autoCancelOldQuotations()).toBeGreaterThanOrEqual(1)
+    expect(await expireOldQuotations()).toBeGreaterThanOrEqual(1)
     const statusOf = async (id: number) => (await db.quotation.findUniqueOrThrow({ where: { id } })).status
-    expect(await statusOf(stale)).toBe("autoCancelled")
-    expect(await statusOf(imported)).toBe("autoCancelled")
+    expect(await statusOf(stale)).toBe("expired")
+    expect(await statusOf(imported)).toBe("expired")
     expect(await statusOf(confirmed)).toBe("paymentConfirmed")
     expect(await statusOf(editedLately)).toBe("active")
     expect(await db.quotation.findUniqueOrThrow({ where: { id: stale } })).toMatchObject({
-      cancelReason: AUTO_CANCEL_REASON,
+      cancelReason: EXPIRY_REASON,
       cancelledAt: expect.any(Date),
     })
 
     expect((await patch(seller, stale, { status: "active" })).statusCode).toBe(403)
     expect((await patch(user, stale, { status: "active" })).json().status).toBe("active")
-    await autoCancelOldQuotations()
+    await expireOldQuotations()
     expect(await statusOf(stale)).toBe("active")
+  })
+
+  it("leaves alone one dated or changed 2 days ago", async () => {
+    const recent = (await create(user, { customerId, items: [{ productId, quantity: 1 }] })).json().id as number
+    const twoDaysAgo = new Date()
+    twoDaysAgo.setUTCDate(twoDaysAgo.getUTCDate() - 2)
+    await db.quotation.update({ where: { id: recent }, data: { quotationDate: twoDaysAgo, createdAt: twoDaysAgo, modifiedAt: twoDaysAgo } })
+    await expireOldQuotations()
+    expect((await db.quotation.findUniqueOrThrow({ where: { id: recent } })).status).toBe("active")
+  })
+
+  it("lets an expired quotation be edited and confirmed as if it were active", async () => {
+    const make = async () => (await create(user, { customerId, items: [{ productId, quantity: 1 }] })).json().id as number
+    const [paid, credited] = [await make(), await make()]
+    await db.quotation.updateMany({ where: { id: { in: [paid, credited] } }, data: { status: "expired" } })
+
+    const edited = await patch(user, paid, { notes: "still wanted" })
+    expect(edited.statusCode).toBe(200)
+    expect(edited.json().status).toBe("expired")
+    expect((await patch(user, paid, { status: "paymentConfirmed" })).json().status).toBe("paymentConfirmed")
+    expect((await patch(user, credited, { status: "creditConfirmed" })).json().status).toBe("creditConfirmed")
   })
 })
 

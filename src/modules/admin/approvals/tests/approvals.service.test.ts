@@ -6,7 +6,7 @@ import { approveOnSave, savedStatus } from "../approvals.service.js"
 
 vi.mock("#core/db.js", () => ({ db: {} }))
 
-const screens: ApprovalScreen[] = ["INTERNAL_REQUISITIONS", "PURCHASE_ORDERS", "STOCK_TRANSFERS"]
+const screens: ApprovalScreen[] = ["INTERNAL_REQUISITIONS", "PURCHASE_ORDERS", "STOCK_TRANSFERS", "STOCK_ADJUSTMENTS"]
 const actor = { id: "USER00001" } as Actor
 
 function fakeTx(rule: { isRequired: boolean } | null) {

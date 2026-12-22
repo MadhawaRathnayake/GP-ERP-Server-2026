@@ -165,6 +165,7 @@ model User {
   createdDeliveryNotes             DeliveryNote[]                  @relation("DeliveryNoteCreatedBy")
   modifiedDeliveryNotes            DeliveryNote[]                  @relation("DeliveryNoteModifiedBy")
   deliveredDeliveryNotes           DeliveryNote[]                  @relation("DeliveryNoteDeliveredBy")
+  cancelledDeliveryNotes           DeliveryNote[]                  @relation("DeliveryNoteCancelledBy")
   cancelledInternalRequisitions    InternalRequisition[]           @relation("InternalRequisitionCancelledBy")
   createdInternalRequisitions      InternalRequisition[]           @relation("InternalRequisitionCreatedBy")
   modifiedInternalRequisitions     InternalRequisition[]           @relation("InternalRequisitionModifiedBy")
@@ -177,6 +178,7 @@ model User {
   modifiedPurchaseOrderItems       PurchaseOrderItem[]             @relation("PurchaseOrderItemModifiedBy")
   createdGoodsReceivedNotes        GoodsReceivedNote[]             @relation("GoodsReceivedNoteCreatedBy")
   modifiedGoodsReceivedNotes       GoodsReceivedNote[]             @relation("GoodsReceivedNoteModifiedBy")
+  cancelledGoodsReceivedNotes      GoodsReceivedNote[]             @relation("GoodsReceivedNoteCancelledBy")
   createdGoodsReceivedNoteItems    GoodsReceivedNoteItem[]         @relation("GoodsReceivedNoteItemCreatedBy")
   modifiedGoodsReceivedNoteItems   GoodsReceivedNoteItem[]         @relation("GoodsReceivedNoteItemModifiedBy")
   createdGrnDeliveries             GoodsReceivedNoteDelivery[]     @relation("GoodsReceivedNoteDeliveryCreatedBy")
@@ -187,6 +189,8 @@ model User {
   modifiedApprovalRules            ApprovalRule[]                  @relation("ApprovalRuleModifiedBy")
   createdApprovals                 Approval[]                      @relation("ApprovalCreatedBy")
   modifiedApprovals                Approval[]                      @relation("ApprovalModifiedBy")
+  createdStockAdjustments          StockAdjustment[]               @relation("StockAdjustmentCreatedBy")
+  modifiedStockAdjustments         StockAdjustment[]               @relation("StockAdjustmentModifiedBy")
   createdSerialItems               SerialItem[]                    @relation("SerialItemCreatedBy")
   modifiedSerialItems              SerialItem[]                    @relation("SerialItemModifiedBy")
   createdSerialItemMovements       SerialItemMovement[]            @relation("SerialItemMovementCreatedBy")
@@ -298,6 +302,7 @@ model Warehouse {
   transfersOut              StockTransfer[]             @relation("StockTransferFrom")
   transfersIn               StockTransfer[]             @relation("StockTransferTo")
   repairParts               RepairPart[] // spare parts taken from here
+  stockAdjustments          StockAdjustment[]
   creator                   User?                       @relation("WarehouseCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy                 String?
   createdAt                 DateTime                    @default(now()) @db.Timestamptz(3)
@@ -452,6 +457,7 @@ model Product {
   troubleshoots            Troubleshoot[] // warranty claims for a faulty unit of this model
   repairParts              RepairPart[] // used as a spare part
   repairPicks              RepairSerialItem[]
+  stockAdjustments         StockAdjustment[]
   // From Contentful (modules/master-data/product-sync); NULL/default on a product Contentful hasn't synced.
   contentfulEntryId        String?                         @unique
   brand                    String?
@@ -887,8 +893,9 @@ enum QuotationStatus {
   cancelledAfterPayment // cancelled when it was paymentConfirmed
   creditConfirmed
   paymentConfirmed
-  invoiceCreated // turned into an invoice
-  autoCancelled // by the server: active and untouched for 3 months (modules/sales/quotations/quotations.service.expiry.ts)
+  invoiceCreated // its own last step: the invoice was made from it; stays so when that invoice is cancelled
+  expired // by the server: active and untouched for 3 months (modules/sales/quotations/quotations.service.expiry.ts)
+  cancelledAfterFinalized // cancelled when it was invoiceCreated, only once its invoice is cancelled
 }
 
 // How a line's discountValue is read. fixed = an amount off the whole line, not per unit.
@@ -945,7 +952,7 @@ model Quotation {
   isPreOrdered       Boolean         @default(false)
   confirmedById      String? // who set paymentConfirmed or creditConfirmed; kept when cancelled, cleared when reopened
   confirmedBy        User?           @relation("QuotationConfirmedBy", fields: [confirmedById], references: [id], onDelete: Restrict)
-  cancelReason       String? // why it was last cancelled (the server's for autoCancelled); kept when reopened
+  cancelReason       String? // why it was last cancelled (the server's when expired); kept when reopened
   canceller          User?           @relation("QuotationCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
   cancelledBy        String?
   cancelledAt        DateTime?       @db.Timestamptz(3)
@@ -1013,18 +1020,21 @@ model QuotationItem {
 
 // ─── Invoices ───────────────────────────────────────────────────────────────────
 
-// draft (editable, no stock moved) → finalized (numbered, stock taken out of stockInHand). Cancelling a draft stores
-// cancelled, a finalized one cancelledAfterFinalized, so the status shows how far it got. Cancelling gives the stock
-// back (finalized only) and the quotation its status before the invoice. A repair invoice is confirmed between draft and
+// draft (editable, no stock moved) → prepared (a sale's units scanned, item preparer added) → finalized (numbered, stock
+// committed; issuing its delivery note takes it out). Cancelling stores how far it got (cancelled, cancelledAfterPrepared,
+// cancelledAfterFinalized); a finalized one only once its delivery note is cancelled, and its committed stock is released.
+// Cancelling never changes the quotation (docs/decisions/document-lifecycles.md). A repair invoice is confirmed between draft and
 // finalized: paymentConfirmed or creditConfirmed (back to draft by undoing it); others never are (CHECK
 // Invoice_confirmation_check).
 enum InvoiceStatus {
   draft
+  prepared // a sale's units scanned and its item preparer added; ready to finalize
   paymentConfirmed
   creditConfirmed
   finalized
   cancelled // cancelled while draft
-  cancelledAfterFinalized // cancelled while finalized
+  cancelledAfterPrepared // cancelled while prepared
+  cancelledAfterFinalized // cancelled while finalized, only once its delivery note is cancelled
 }
 
 // How the customer pays. Required on sales and repair invoices, optional on warranty ones (checked by the API).
@@ -1060,7 +1070,7 @@ model Invoice {
   status                InvoiceStatus         @default(draft)
   quotationId           Int?
   quotation             Quotation?            @relation(fields: [quotationId], references: [id], onDelete: Restrict)
-  quotationStatusBefore QuotationStatus? // the quotation's status before it was invoiced; given back on cancel
+  quotationStatusBefore QuotationStatus? // no longer written: cancelling an invoice never changes its quotation (docs/decisions/document-lifecycles.md rule 3)
   salesOrderId          Int? // the quotation's order, or a new one for a direct invoice; none on a repair invoice
   salesOrder            SalesOrder?           @relation(fields: [salesOrderId], references: [id], onDelete: Restrict)
   repairId              Int? // a repair invoice: the completed Repair it bills (modules/after-sales/repair-invoices)
@@ -1114,7 +1124,7 @@ model Invoice {
   itemPreparer          User?                 @relation("InvoiceItemPreparer", fields: [itemPreparerId], references: [id], onDelete: Restrict)
   itemPreparerId        String?
   items                 InvoiceItem[]
-  deliveryNote          DeliveryNote?
+  deliveryNotes         DeliveryNote[] // at most one that isn't cancelled (DeliveryNote_invoiceId_live_key)
   serialItems           SerialItem[]
   serialItemMovements   SerialItemMovement[]
   serialPicks           InvoiceSerialItem[]
@@ -1245,15 +1255,16 @@ enum DeliveryNoteStatus {
   cancelled
 }
 
-// One per finalized invoice that has product lines (not service invoices); the products and quantities are the
-// invoice's lines, so the note has none of its own. The verifier and the issuer are picked from the ITEM_VERIFIER and
+// Made when an invoice with product lines is finalized (not service invoices). Only a draft can be cancelled (nothing
+// moves; the invoice then gets a new note through its own action); an issued or delivered one never is (rule 6 of
+// docs/decisions/document-lifecycles.md). The products and quantities are the invoice's lines, so the note has none of its own. The verifier and the issuer are picked from the ITEM_VERIFIER and
 // ITEM_ISSUER dropdowns (Admin → Dropdowns) and must be two different users.
 // Hand-written SQL (20261109090000_delivery_notes, 20261221160000_delivery_note_dispatch): the CHECKs
 // "DeliveryNote_people_check", "DeliveryNote_issued_check" and "DeliveryNote_delivered_check".
 model DeliveryNote {
   id                  Int                @id @default(autoincrement())
   deliveryNoteNumber  String             @unique // DN26DEC01000004-draft, the final DN26DEC01000002 when issued (modules/system/numbers); old GPDN-1
-  invoiceId           Int                @unique
+  invoiceId           Int // a cancelled draft note can be followed by a new one: at most one live note per invoice (DeliveryNote_invoiceId_live_key)
   invoice             Invoice            @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   status              DeliveryNoteStatus @default(draft)
   itemVerifierId      String?
@@ -1274,6 +1285,11 @@ model DeliveryNote {
   deliveredAt         DateTime?          @db.Timestamptz(3) // required once delivered: DeliveryNote_delivered_check
   deliveredById       String?
   deliveredBy         User?              @relation("DeliveryNoteDeliveredBy", fields: [deliveredById], references: [id], onDelete: Restrict)
+  // Only a draft is cancelled (an issued note moved goods); its invoice keeps its stock committed.
+  cancelReason        String?
+  canceller           User?              @relation("DeliveryNoteCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  cancelledBy         String?
+  cancelledAt         DateTime?          @db.Timestamptz(3)
   branchId            Int // the branch of the user who made it; never changes
   branch              Branch             @relation("DeliveryNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
   creator             User?              @relation("DeliveryNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1285,6 +1301,7 @@ model DeliveryNote {
   isDeleted           Boolean            @default(false)
 
   @@index([status, id]) // the list: filtered by status, newest first
+  @@index([invoiceId])
   @@index([itemVerifierId])
   @@index([itemIssuerId])
   @@index([warehouseId])
@@ -1359,19 +1376,54 @@ model Approval {
   @@index([screen, documentId])
 }
 
+// A stock adjustment by hand (POST /products/:id/stock-adjustments). pending: waiting for approval, stock unchanged →
+// approved (stock moved, checked again when approved) | rejected | cancelled (taken back by who asked). Saved as
+// approved, with an automatic Approval, when the STOCK_ADJUSTMENTS screen doesn't need approval. Who decided, when and
+// why: Approval rows (screen STOCK_ADJUSTMENTS).
+enum StockAdjustmentStatus {
+  pending
+  approved
+  rejected
+  cancelled
+}
+
+model StockAdjustment {
+  id          Int                   @id @default(autoincrement())
+  status      StockAdjustmentStatus
+  product     Product               @relation(fields: [productId], references: [id], onDelete: Restrict)
+  productId   String
+  warehouse   Warehouse             @relation(fields: [warehouseId], references: [id], onDelete: Restrict)
+  warehouseId Int
+  reason      String
+  change      Json // exactly one of quantity, add, remove or register, as sent (products.schema.ts stockAdjustmentChange)
+  creator     User?                 @relation("StockAdjustmentCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
+  createdBy   String?
+  createdAt   DateTime              @default(now()) @db.Timestamptz(3)
+  modifier    User?                 @relation("StockAdjustmentModifiedBy", fields: [modifiedBy], references: [id], onDelete: SetNull)
+  modifiedBy  String?
+  modifiedAt  DateTime?             @db.Timestamptz(3)
+  isDeleted   Boolean               @default(false)
+
+  @@index([status, id])
+  @@index([productId, id])
+  @@index([warehouseId])
+}
+
 // ─── Procurement ────────────────────────────────────────────────────────────────
 
-// pending (editable; waiting for approval) → approved | rejected. A rejected IR can be edited and resubmitted
-// (→ pending). Cancelling a pending IR stores cancelled, an approved one cancelledAfterApproved, so the status shows
-// how far it got. Who approved or rejected, when and why: Approval rows (screen INTERNAL_REQUISITIONS). Purchase
-// orders and GRNs have their own statuses. A local (not international) IR is approved by saving its purchase order
-// ("Approve & create purchase order"); one approved on save (no approval needed) gets its purchase order afterwards.
+// docs/decisions/document-lifecycles.md. pending (editable; waiting for approval) → approved | rejected; a rejected IR
+// can be edited and resubmitted (→ pending). approved → poCreated (local) or grnCreated (international), set by the
+// IR's own action that makes the next document. Cancelling stores how far it got; cancelledAfterFinalized only once its
+// PO (or its draft GRN) is cancelled. Who approved or rejected, when and why: Approval rows (screen INTERNAL_REQUISITIONS).
 enum InternalRequisitionStatus {
   pending
   approved
   rejected
-  cancelled // cancelled while pending
+  poCreated // local: its purchase order was made
+  grnCreated // international: its GRN was made
+  cancelled // cancelled while pending or rejected
   cancelledAfterApproved // cancelled while approved
+  cancelledAfterFinalized // cancelled after its PO or GRN was made, and cancelled
 }
 
 // A request to buy products from one supplier; the first step of IR → purchase order → GRN. It doesn't move stock.
@@ -1435,18 +1487,18 @@ model InternalRequisitionItem {
   @@index([productId])
 }
 
-// pending (editable; waiting for approval) → approved | rejected; approved → completed (set when its approved GRNs have
-// received every line in full). A rejected PO can be edited and resubmitted (→ pending). Cancelling an approved PO stores
-// cancelledAfterApproved, a pending or rejected one cancelled, so the status shows how far it got; it cancels the IR
-// too, as in the old system. Who approved or rejected, when and why: Approval rows (screen PURCHASE_ORDERS). The old IR
-// statuses poCreated / poApproved aren't copied: the IR shows its PO.
+// docs/decisions/document-lifecycles.md. pending (editable; waiting for approval) → approved | rejected; a rejected PO
+// can be edited and resubmitted (→ pending). approved → grnCreated, set by the PO's own "Create GRN" action. Cancelling
+// stores how far it got and never touches the IR; cancelledAfterFinalized only once its draft GRN is cancelled. Who
+// approved or rejected, when and why: Approval rows (screen PURCHASE_ORDERS).
 enum PurchaseOrderStatus {
   pending
   approved
   rejected
-  completed
+  grnCreated // its GRN was made
   cancelled // cancelled while pending or rejected
   cancelledAfterApproved // cancelled while approved
+  cancelledAfterFinalized // cancelled after its GRN was made, and cancelled
 }
 
 // An order to the supplier for a local internal requisition (one PO per IR; international IRs have none). Made by
@@ -1525,14 +1577,16 @@ model PurchaseOrderItem {
   @@index([productId])
 }
 
-// Worked out by the server after every delivery and every serial saved (docs/plans/serial-numbers.md §3.10):
-// needSerialNumbers when a serial-tracked line has fewer units than it received, else partiallyCompleted while
-// something ordered is still to come, else completed. There is no approval: a delivery puts its goods in stock when it
-// is saved. (Replaced pending / approved / rejected / cancelled in 20261112130000_grn_deliveries.)
+// docs/decisions/document-lifecycles.md. draft (deliveries entered, nothing in stock) → partiallyCompleted (the user
+// marks it: what was entered goes into stock; still editable) → completed | completedIncomplete (final, the second with
+// a reason). Only a draft can be cancelled: a GRN that put goods in stock is corrected by a return. No approval.
+// Missing serial numbers are a derived flag (missesSerials), not a status.
 enum GoodsReceivedNoteStatus {
-  partiallyCompleted // goods still to come
-  finalizedWithoutSerials // everything arrived; a serial-tracked line has fewer serials than it received (optional, blocks nothing)
+  draft
+  partiallyCompleted
   completed
+  completedIncomplete // finished with goods still short, with incompleteReason
+  cancelled // cancelled while draft
 }
 
 // The goods received against one order (a local IR's approved purchase order, or an approved international IR, which
@@ -1540,7 +1594,8 @@ enum GoodsReceivedNoteStatus {
 // in batches: each GoodsReceivedNoteDelivery (e.g. one container) adds to what has arrived. The PO, when there is one,
 // is internalRequisition.purchaseOrder, so it isn't stored twice. "Prepared by" is createdBy, as in the old system.
 // Hand-written SQL: the partial unique index GoodsReceivedNote_one_per_requisition and the quantity CHECKs
-// (20261112130000_grn_deliveries).
+// (20261112130000_grn_deliveries); GoodsReceivedNote_cancel_check and GoodsReceivedNote_incomplete_check
+// (20261222100000_procurement_lifecycles).
 model GoodsReceivedNote {
   id                    Int                         @id @default(autoincrement())
   grnNumber             String                      @unique // GR26DEC01000001 (modules/system/numbers); old GPGRN-0001
@@ -1555,6 +1610,11 @@ model GoodsReceivedNote {
   requestKey            String?                     @unique // the create request's Idempotency-Key, so a repeated create returns this document (platform/http/requestKey.ts)
   branchId              Int // the branch of the user who made it; never changes
   branch                Branch                      @relation("GoodsReceivedNoteBranch", fields: [branchId], references: [id], onDelete: Restrict)
+  incompleteReason      String? // why it was completed with goods still short (completedIncomplete only)
+  cancelReason          String?
+  canceller             User?                       @relation("GoodsReceivedNoteCancelledBy", fields: [cancelledBy], references: [id], onDelete: Restrict)
+  cancelledBy           String?
+  cancelledAt           DateTime?                   @db.Timestamptz(3)
   creator               User?                       @relation("GoodsReceivedNoteCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime                    @default(now()) @db.Timestamptz(3)
@@ -1571,9 +1631,9 @@ model GoodsReceivedNote {
 }
 
 // One line per line of the order (the PO's, or the international IR's), made with the GRN and never replaced.
-// receivedQuantity is the total of its deliveries, at most orderedQuantity (the service checks it; imported data can
-// have more, e.g. GPIR-0105, so the database doesn't). Hand-written: unique index "GoodsReceivedNoteItem_product_key"
-// on (goodsReceivedNoteId, productId) where not deleted (a product is on one line of a GRN).
+// receivedQuantity is the total of its deliveries, in stock or not yet. Any quantity may arrive: short and excess are
+// derived from orderedQuantity, and an excess needs excessReason. Hand-written: unique index
+// "GoodsReceivedNoteItem_product_key" on (goodsReceivedNoteId, productId) where not deleted (a product is on one line of a GRN).
 model GoodsReceivedNoteItem {
   id                  Int                             @id @default(autoincrement())
   goodsReceivedNoteId Int
@@ -1584,6 +1644,7 @@ model GoodsReceivedNoteItem {
   orderedQuantity     Int // the order line's quantity, copied; printed as "Ordered Qty"
   receivedQuantity    Int                             @default(0) // Σ its deliveries
   deliveryItems       GoodsReceivedNoteDeliveryItem[]
+  excessReason        String? // why more than ordered arrived; required while receivedQuantity > orderedQuantity
   creator             User?                           @relation("GoodsReceivedNoteItemCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy           String?
   createdAt           DateTime                        @default(now()) @db.Timestamptz(3)
@@ -1596,10 +1657,10 @@ model GoodsReceivedNoteItem {
   @@index([productId])
 }
 
-// One batch of goods that arrived (e.g. one container), with its date and the supplier's invoice. Saving it puts its
-// quantity-tracked goods in stock at once (StockMovement linked to the GRN); serial-tracked goods go into
-// stock as their serials are added (SerialItem.goodsReceivedNoteDeliveryId). Final once saved: a mistake is fixed
-// with a stock adjustment.
+// One batch of goods that arrived (e.g. one container), with its date and the supplier's invoice. Entered, it moves no
+// stock (stockedAt null); marking the GRN partially completed or completing it puts it in stock (StockMovement linked
+// to the GRN) and sets stockedAt. It stays editable until the GRN is completed: an edit of a stocked delivery moves the
+// difference, after checking the goods are still free in that warehouse.
 model GoodsReceivedNoteDelivery {
   id                    Int                             @id @default(autoincrement())
   goodsReceivedNoteId   Int
@@ -1617,6 +1678,7 @@ model GoodsReceivedNoteDelivery {
   // Recorded in the old system (scripts/import-old-supply.ts): its goods were put in stock there, so its serial-tracked
   // units aren't asked for serials here (adding them would count the stock twice).
   isImported            Boolean                         @default(false)
+  stockedAt             DateTime?                       @db.Timestamptz(3) // when its goods went into stock; null while only entered
   creator               User?                           @relation("GoodsReceivedNoteDeliveryCreatedBy", fields: [createdBy], references: [id], onDelete: SetNull)
   createdBy             String?
   createdAt             DateTime                        @default(now()) @db.Timestamptz(3)

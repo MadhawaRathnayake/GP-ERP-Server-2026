@@ -93,7 +93,7 @@ The ones taking a `tx` run inside the caller's transaction.
 | `documentAmounts`, `lineAmounts()`, `roundMoney()`: line and document amounts | `platform/money` | quotations, invoices, purchase-orders, repair-invoices, warranty-invoices |
 | `revenue(filter, client?)`, `checkInvoiceAmounts()` | `reports/revenue` | reports (no routes yet) |
 | `listProductAccessories()`, `setProductAccessories()` | `master-data/accessories` | products (`/products/:id/accessories`) |
-| `assertNoGoodsReceived(tx, …)` | `procurement/goods-received-notes` | internal-requisitions, purchase-orders (cancel) |
+| `createDraftGoodsReceivedNote(tx, …)` | `procurement/goods-received-notes` | internal-requisitions, purchase-orders (their create-GRN step) |
 | `dropdownUsers()`, `isDropdownUser()` | `admin/dropdowns` | quotations, invoices, delivery-notes, after-sales |
 | `isApprovalRequired()`, `listApprovals()`, `recordApproval()` | `admin/approvals` | internal-requisitions, purchase-orders, stock-transfers |
 | `getSettings()`, `today()` | `admin/settings` | most document modules, the overviews, numbers, revenue |

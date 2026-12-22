@@ -13,6 +13,9 @@ export const APPROVAL_SCREENS = {
   // Not a document's approval but its cancellation's: an invoice stays as it is while a request waits, and approving it
   // cancels the invoice (modules/sales/invoices/invoices.service.ts). Its permissions are INVOICES.APPROVE_CANCEL and REJECT_CANCEL.
   INVOICE_CANCELLATIONS: "Invoice cancellations",
+  // Stock changed by hand, with no document behind it: a pending StockAdjustment moves no stock until approved
+  // (modules/master-data/products/products.service.adjustments.ts).
+  STOCK_ADJUSTMENTS: "Stock adjustments",
 } as const satisfies Record<string, string>
 
 export type ApprovalScreen = keyof typeof APPROVAL_SCREENS

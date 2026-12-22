@@ -24,3 +24,16 @@ export class ProductHasStockError extends AppError {
     )
   }
 }
+
+/** Only a pending adjustment can be approved, rejected or cancelled: a decided one has already done what it does. */
+export class StockAdjustmentNotPendingError extends AppError {
+  constructor(id: number, status: string) {
+    super(409, "STOCK_ADJUSTMENT_NOT_PENDING", `Stock adjustment ${id} is ${status}, not waiting for approval`, { status })
+  }
+}
+
+export class NotAdjustmentRequesterError extends AppError {
+  constructor(id: number) {
+    super(403, "NOT_ADJUSTMENT_REQUESTER", `Only the one who asked for stock adjustment ${id} can cancel it`)
+  }
+}
